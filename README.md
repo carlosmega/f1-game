@@ -4,23 +4,50 @@ Simulador táctico de estrategia de Fórmula 1 basado en el **Reglamento F1 2026
 
 ## Características Implementadas
 
-- **Motor Físico F1 2026 en Web Worker** ([`src/engine/physics.ts`](src/engine/physics.ts), [`src/engine/raceSimulator.ts`](src/engine/raceSimulator.ts), [`src/worker/sim.worker.ts`](src/worker/sim.worker.ts)):
+- **Motor Físico F1 2026 en Web Worker** ([`src/domain/physics/physics.ts`](src/domain/physics/physics.ts), [`src/domain/race/raceSimulator.ts`](src/domain/race/raceSimulator.ts), [`src/sim/sim.worker.ts`](src/sim/sim.worker.ts)):
   - **Aerodinámica Activa (Modo Z / Modo X)**: Conmutación automática por rectas/curvas con restricción FIA en lluvia intensa y control manual desde el muro de boxes.
   - **Energía Híbrida 350kW + Botón Override**: Gestión de recarga/despliegue de batería MGU-K y activación táctica de Override cuando el piloto está a < 1.0s del rival.
   - **Degradación Térmica y Mecánica Diferenciada**: Ventanas óptimas de temperatura por compuesto (Blando C5, Medio C3, Duro C1, Intermedio, Lluvia Extrema), curva *cliff*, aire sucio (< 1.6s), combustible y penalizaciones de humedad.
   - **Eventos de Carrera**: Safety Car (SC), Virtual Safety Car (VSC), paradas en boxes con *double-stack*, proyecciones en vivo de salida de boxes y radar meteorológico por tramos.
-- **Motor Predictivo Monte Carlo** ([`src/engine/monteCarlo.ts`](src/engine/monteCarlo.ts)):
+- **Motor Predictivo Monte Carlo** ([`src/domain/strategy/monteCarlo.ts`](src/domain/strategy/monteCarlo.ts), en su propio worker [`src/sim/mc.worker.ts`](src/sim/mc.worker.ts)):
   - Simula cientos de escenarios estocásticos dentro del Web Worker sin bloquear los 60 fps para estimar ventanas óptimas de parada, compuesto recomendado y probabilidad de *undercut* / *overcut*.
 - **Presentación Híbrida 3D + 2D con Disciplina iOS**:
-  - **Vista 3D** ([`src/components/TrackScene3D.tsx`](src/components/TrackScene3D.tsx)): Three.js + React Three Fiber v9, `dpr={[1, 2]}`, `InstancedMesh` para los 20 monoplazas, lluvia y entorno, mutación directa de `refs` en `useFrame` (sin `setState`).
-  - **Coreografía Theatre.js** ([`src/choreography/theatre.ts`](src/choreography/theatre.ts)): `@theatre/core` (Apache-2.0) en producción para barridos de parrilla, pit stops y garaje; `@theatre/studio` (AGPL-3.0) importado dinámicamente solo en desarrollo (`import.meta.env.DEV`) y excluido del build final.
-  - **Garaje 3D** ([`src/components/Garage3D.tsx`](src/components/Garage3D.tsx)): Inspección interactiva del monoplaza 2026 con `frameloop="demand"` y prueba en vivo de alerones Modo Z / Modo X.
-  - **Vista Táctica 2D** ([`src/components/TacticalMap2D.tsx`](src/components/TacticalMap2D.tsx)): HTML5 Canvas 2D ultrarrápido con proyección de salida de boxes y modo ahorro de batería.
+  - **Vista 3D** ([`src/features/track3d/`](src/features/track3d/TrackScene3D.tsx)): Three.js + React Three Fiber v9, `dpr={[1, 2]}`, `InstancedMesh` para los 20 monoplazas, lluvia y entorno, mutación directa de `refs` en `useFrame` (sin `setState`).
+  - **Coreografía Theatre.js** ([`src/shared/theatre/theatre.ts`](src/shared/theatre/theatre.ts)): `@theatre/core` (Apache-2.0) en producción para barridos de parrilla, pit stops y garaje; `@theatre/studio` (AGPL-3.0) importado dinámicamente solo en desarrollo (`import.meta.env.DEV`) y excluido del build final.
+  - **Garaje 3D** ([`src/features/garage/Garage3D.tsx`](src/features/garage/Garage3D.tsx)): Inspección interactiva del monoplaza 2026 con `frameloop="demand"` y prueba en vivo de alerones Modo Z / Modo X.
+  - **Vista Táctica 2D** ([`src/features/tactical-map/TacticalMap2D.tsx`](src/features/tactical-map/TacticalMap2D.tsx)): HTML5 Canvas 2D ultrarrápido con proyección de salida de boxes y modo ahorro de batería.
 - **Telemetría uPlot, Editor de Ligas y Persistencia Offline-First**:
-  - Gráficas en vivo en Canvas 2D con **uPlot** ([`src/components/TelemetryPanel.tsx`](src/components/TelemetryPanel.tsx)).
-  - **Editor de Temporadas y Ligas Personalizadas** ([`src/components/LeagueEditor.tsx`](src/components/LeagueEditor.tsx)): Personaliza el calendario de rondas, escuderías, colores, ritmo de chasis y estadísticas de los 20 pilotos, con exportación/importación en JSON.
+  - Gráficas en vivo en Canvas 2D con **uPlot** ([`src/features/race-hud/TelemetryPanel.tsx`](src/features/race-hud/TelemetryPanel.tsx)).
+  - **Editor de Temporadas y Ligas Personalizadas** ([`src/features/season/LeagueEditor.tsx`](src/features/season/LeagueEditor.tsx)): Personaliza el calendario de rondas, escuderías, colores, ritmo de chasis y estadísticas de los 20 pilotos, con exportación/importación en JSON.
   - **Dexie.js (IndexedDB)** + respaldo completo **Exportar / Importar JSON** ([`src/storage/db.ts`](src/storage/db.ts)) y caché offline Workbox con **vite-plugin-pwa**.
-  - **Respuesta Háptica Multiplataforma** ([`src/utils/haptics.ts`](src/utils/haptics.ts)): Usa `Capacitor.Plugins.Haptics` automáticamente en iOS nativo y Web Vibration API en Android PWA.
+  - **Respuesta Háptica Multiplataforma** ([`src/shared/haptics.ts`](src/shared/haptics.ts)): Usa `Capacitor.Plugins.Haptics` automáticamente en iOS nativo y Web Vibration API en Android PWA.
+
+## Arquitectura
+
+El código está organizado en capas con dependencias en una sola dirección: `domain ← sim ← app ← features`.
+
+```
+src/
+  domain/      TypeScript puro (sin React/DOM/Three): física, carrera, Monte Carlo,
+               circuitos, roster, temporada, liga y tipos. Todo lo testeable vive aquí.
+  sim/         Protocolo tipado y versionado + workers (carrera y Monte Carlo) + cliente.
+  storage/     Solo persistencia (Dexie / IndexedDB) y respaldos JSON.
+  app/         Stores de Zustand (race, campaign, ui), casos de uso (actions.ts),
+               arranque (bootstrap.ts) y contenedores de layout.
+  features/    UI por funcionalidad: race-hud, track3d, tactical-map, garage, season, pre-race.
+  shared/      Código compartido: modelo GLB del RB22, Theatre.js, hápticos.
+  styles/      CSS global dividido por secciones (el orden de importación importa).
+```
+
+Decisiones clave:
+
+- **Roster explícito**: equipos y pilotos viajan dentro de `CreateRaceOptions` y `RaceState`; no hay estado global mutable. Las partidas guardadas conservan su propio roster (`domain/race/migrations.ts` migra las antiguas).
+- **Dos canales desde el worker** (`sim/protocol.ts`): un `FRAME` ligero a 20 Hz que la vista 3D/2D lee por `ref` a 60 fps, y un `SNAPSHOT` completo a ~5 Hz (y al instante ante cambios discretos) que alimenta React.
+- **Monte Carlo en su propio worker**, cancelable: el análisis nunca detiene la carrera.
+- **El motor muta el estado en sitio** (`stepRaceSimulation(...): void`) por rendimiento; está documentado en las firmas.
+- **Regresión golden** (`domain/__tests__/golden.test.ts`): carreras completas con semilla fija quedan fijadas en snapshots. Si cambias la simulación a propósito, actualízalos con `npx vitest run -u`.
+
+CI (GitHub Actions) ejecuta lint, pruebas y build en cada push a `main` y en cada PR.
 
 ## Comandos
 
@@ -28,6 +55,7 @@ Simulador táctico de estrategia de Fórmula 1 basado en el **Reglamento F1 2026
 npm install        # Instalar dependencias
 npm run dev        # Servidor de desarrollo (incluye acceso opcional a @theatre/studio)
 npm test           # Ejecutar suite de pruebas unitarias en Vitest
+npm run lint       # Lint con oxlint
 npm run build      # Compilación TypeScript + bundle de producción PWA en dist/
 npm run preview    # Previsualizar el build de producción localmente
 ```
@@ -45,7 +73,7 @@ El proyecto incluye [`vercel.json`](vercel.json) con cabeceras optimizadas para 
 2. Configura:
    - **Build command**: `npm run build`
    - **Build output directory**: `dist`
-3. Incluye [`public/_headers`](public/_headers) con cabeceras optimizadas para el Service Worker (`/sw.js` sin caché) y activos inmutables (`/assets/*`). Todos los activos generados en `dist/` pesan en conjunto ~1.55 MiB (muy por debajo del límite de 25 MiB por archivo).
+3. Incluye [`public/_headers`](public/_headers) con cabeceras optimizadas para el Service Worker (`/sw.js` sin caché) y activos inmutables (`/assets/*`). El build en `dist/` pesa ~15 MB: ~2 MB de código (`dist/assets/`) y ~13 MB de modelos GLB, texturas y HDRI. Ningún archivo supera el límite de 25 MiB por archivo.
 
 ## Empaquetado Nativo Futuro (Tiendas Oficiales)
 

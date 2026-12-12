@@ -1,0 +1,186 @@
+import { ChevronLeft, ChevronRight, Flag, ListOrdered, Sparkles, Trophy } from 'lucide-react';
+import { getCircuitById } from '../../domain/circuits/circuits';
+import { createDefaultRoster } from '../../domain/roster/roster';
+import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
+import { TimingTower } from '../../features/race-hud/TimingTower';
+import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
+import { TrackScene3D } from '../../features/track3d/TrackScene3D';
+import {
+  applyMonteCarloRecommendation,
+  runMonteCarlo,
+  selectDriver,
+  startRace,
+  triggerSafetyCar,
+  updateCommand,
+  updateSettings,
+} from '../actions';
+import { getSimClient } from '../simClient';
+import { useCampaignStore } from '../stores/campaignStore';
+import { useRaceStore } from '../stores/raceStore';
+import { ui, useUiStore } from '../stores/uiStore';
+
+/** Only used before the first snapshot arrives (the viewport is not mounted then anyway). */
+const FALLBACK_ROSTER = createDefaultRoster();
+
+/**
+ * Background 3D/2D track. Subscribes only to primitives / stable references so it does NOT
+ * re-render on every worker snapshot; renderers read live positions by ref from the sim client.
+ */
+function Viewport() {
+  const circuitId = useRaceStore((s) => s.raceState!.circuitId);
+  const status = useRaceStore((s) => s.raceState!.status);
+  const selectedDriverId = useRaceStore((s) => s.raceState!.selectedDriverId);
+  const roster = useRaceStore((s) => s.roster);
+  const simSpeed = useRaceStore((s) => s.simSpeed);
+  const settings = useCampaignStore((s) => s.settings);
+  const covered = useUiStore((s) => s.showPrototype || s.showSetup);
+
+  if (covered) {
+    return (
+      <div className="webgl-fallback">
+        <span>Vista de pista pausada mientras inspeccionas el monoplaza 3D</span>
+      </div>
+    );
+  }
+
+  if (settings.renderMode === '3D') {
+    return (
+      <TrackScene3D
+        simClient={getSimClient()}
+        circuitId={circuitId}
+        selectedDriverId={selectedDriverId}
+        cameraMode={settings.cameraMode}
+        simSpeed={simSpeed}
+        batterySaver={settings.batterySaver}
+        graphicsQuality={settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA')}
+        paused={simSpeed === 0 && status === 'RACING'}
+        roster={roster ?? FALLBACK_ROSTER}
+        onFallback2D={() => updateSettings({ renderMode: '2D' })}
+      />
+    );
+  }
+
+  return (
+    <TacticalMap2D
+      simClient={getSimClient()}
+      circuitId={circuitId}
+      selectedDriverId={selectedDriverId}
+      onSelectDriver={selectDriver}
+    />
+  );
+}
+
+function TowerOverlay() {
+  const showTower = useUiStore((s) => s.showTower);
+  const raceState = useRaceStore((s) => s.raceState!);
+
+  return (
+    <div className={`floating-tower-wrap ${showTower ? 'expanded' : 'collapsed'}`}>
+      <button
+        type="button"
+        className="tower-toggle-chip"
+        onClick={ui.toggleTower}
+        title={showTower ? 'Ocultar torre de tiempos para vista completa' : 'Mostrar torre de tiempos'}
+      >
+        <ListOrdered size={13} />
+        <span>Tiempos</span>
+        {showTower ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
+      </button>
+
+      {showTower && (
+        <div className="floating-tower-body">
+          <TimingTower
+            raceState={raceState}
+            selectedDriverId={raceState.selectedDriverId}
+            onSelectDriver={selectDriver}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PreRaceBanner() {
+  const circuitId = useRaceStore((s) => s.raceState!.circuitId);
+  const circuit = getCircuitById(circuitId);
+  return (
+    <div className="stage-banner">
+      <div>
+        <span className="ov-kicker">
+          {circuit.flag} {circuit.name} · {circuit.laps} VUELTAS
+        </span>
+        <strong>Parrilla formada — Ajusta estrategia o arranca el Gran Premio</strong>
+      </div>
+      <div className="ov-actions">
+        <button type="button" className="btn-secondary" onClick={() => ui.set({ showSetup: true })}>
+          <Sparkles size={14} /> Garaje 3D
+        </button>
+        <button type="button" className="btn-start-gp" onClick={startRace}>
+          <Flag size={14} /> INICIAR CARRERA
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function FinishBanner() {
+  const raceState = useRaceStore((s) => s.raceState!);
+  const podium = raceState.cars.slice(0, 3);
+  return (
+    <div className="stage-banner finish-banner">
+      <div>
+        <span className="ov-kicker">BANDERA A CUADROS · PUNTOS GUARDADOS EN TEMPORADA</span>
+        <div className="podium-strip">
+          {podium.map((c, i) => (
+            <span key={c.driverId} className="podium-chip">
+              <b>P{i + 1}</b> {c.code}
+            </span>
+          ))}
+        </div>
+      </div>
+      <div className="ov-actions">
+        <button type="button" className="btn-secondary" onClick={() => ui.set({ showSeason: true })}>
+          <Trophy size={14} /> Clasificación
+        </button>
+        <button type="button" className="btn-start-gp" onClick={() => ui.set({ showSetup: true })}>
+          Siguiente GP
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PitWall() {
+  const raceState = useRaceStore((s) => s.raceState!);
+  const mcResult = useRaceStore((s) => s.mcResult);
+  const mcLoading = useRaceStore((s) => s.mcLoading);
+  return (
+    <CompactPitWallDock
+      raceState={raceState}
+      selectedDriverId={raceState.selectedDriverId}
+      mcResult={mcResult}
+      mcLoading={mcLoading}
+      onSelectDriver={selectDriver}
+      onUpdateCommand={updateCommand}
+      onRunMonteCarlo={() => void runMonteCarlo()}
+      onApplyMonteCarlo={applyMonteCarloRecommendation}
+      onTriggerSafetyCar={triggerSafetyCar}
+    />
+  );
+}
+
+/** Full-bleed race stage: track viewport with floating broadcast HUD. */
+export function Stage() {
+  const status = useRaceStore((s) => s.raceState!.status);
+  return (
+    <main className="cinema-stage">
+      <section className="stage-viewport" aria-label="Visualización de Carrera a Pantalla Completa">
+        <Viewport />
+      </section>
+      <TowerOverlay />
+      {status === 'PRE_RACE' && <PreRaceBanner />}
+      {status === 'FINISHED' && <FinishBanner />}
+      <PitWall />
+    </main>
+  );
+}

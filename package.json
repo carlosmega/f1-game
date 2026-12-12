@@ -22,7 +22,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.187.0",
-    "uplot": "^1.6.32"
+    "uplot": "^1.6.32",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@theatre/studio": "^0.7.2",

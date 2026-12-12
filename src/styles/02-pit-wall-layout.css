@@ -1,0 +1,25 @@
+/* ==================== DESKTOP 3-COLUMN PIT WALL LAYOUT ==================== */
+
+.pitwall-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr) 360px;
+  gap: 10px;
+  padding: 10px;
+  overflow: hidden;
+}
+
+.col-timing,
+.col-center,
+.col-strategy {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-only-panel,
+.mobile-bottom-nav {
+  display: none;
+}

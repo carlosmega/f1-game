@@ -1,0 +1,17 @@
+/* Global styles. Order matters: later files override earlier ones (responsive rules sit
+   mid-cascade on purpose), so keep the numeric prefixes in sync with this import order. */
+@import './00-base.css';
+@import './01-app-shell.css';
+@import './02-pit-wall-layout.css';
+@import './03-timing-tower.css';
+@import './04-track-viewport.css';
+@import './05-analytics-dock.css';
+@import './06-strategy-deck.css';
+@import './07-monte-carlo.css';
+@import './08-telemetry-feed.css';
+@import './09-modals-garage.css';
+@import './10-season-modal.css';
+@import './11-responsive.css';
+@import './12-league-editor.css';
+@import './13-showroom-prototype.css';
+@import './14-cinema-stage.css';

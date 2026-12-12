@@ -1,0 +1,157 @@
+/* ==================== TIMING TOWER ==================== */
+
+.timing-tower {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.tower-header {
+  display: grid;
+  grid-template-columns: 26px 1fr 52px 52px 38px;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.tower-list {
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.tower-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 26px 1fr 52px 52px 38px;
+  gap: 4px;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.06);
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+
+.tower-row:hover {
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.tower-row.is-player {
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.tower-row.is-selected {
+  background: rgba(225, 6, 0, 0.14);
+  box-shadow: inset 2px 0 0 var(--accent-red);
+}
+
+.pos-col {
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.driver-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.team-stripe {
+  display: inline-block;
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.pit-tag {
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 700;
+  background: var(--accent-amber);
+  color: #090c12;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.gap-col {
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  text-align: right;
+}
+
+.tyre-col {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.tyre-dot {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid;
+  font-size: 0.62rem;
+  font-weight: 800;
+}
+
+.tyre-col small {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.wear-danger {
+  color: #f87171 !important;
+  font-weight: 700;
+}
+
+.aero-col {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.badge-aero,
+.badge-ovr {
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.aero-x {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+}
+
+.aero-z {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+}
+
+.badge-ovr {
+  background: #38bdf8;
+  color: #090c12;
+}
+
+.stops-cnt {
+  font-size: 0.62rem;
+  color: var(--text-muted);
+}

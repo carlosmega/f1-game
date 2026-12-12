@@ -1,13 +1,15 @@
-import { Environment, Lightformer, useGLTF } from '@react-three/drei';
+import { Environment, Lightformer, useGLTF, useTexture } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../choreography/theatre';
 import { getCircuitById, getInterpolatedTrackPose } from '../engine/circuits';
 import { COMPOUND_SPECS } from '../engine/physics';
+import { getDriverById, getTeamById } from '../engine/teams';
 import type { AppSettings, CircuitDefinition } from '../engine/types';
 import type { SimWorkerClient } from '../worker/simClient';
-import { getAsphaltTexture, getCarbonTexture, getKerbTexture } from './f1CarGeometries';
+import { getCarbonTexture, getKerbTexture } from './f1CarGeometries';
+import { RB22CarModel } from './RB22CarModel';
 
 /**
  * Scale the spline world up 2.6x so a 4.3km-7km F1 circuit has authentic proportions,
@@ -242,9 +244,23 @@ function CircuitEnvironment({
 }) {
   const gravelGeo = useMemo(() => buildTrackRibbonGeometry(circuit, 9.2, 0.005, 0.2), [circuit]);
   const kerbGeo = useMemo(() => buildTrackRibbonGeometry(circuit, 5.45, 0.025, 0.85), [circuit]);
-  const asphaltGeo = useMemo(() => buildTrackRibbonGeometry(circuit, 4.75, 0.055, 0.4), [circuit]);
+  const asphaltGeo = useMemo(() => buildTrackRibbonGeometry(circuit, 4.75, 0.055, 0.55), [circuit]);
 
-  const asphaltTex = useMemo(() => getAsphaltTexture(), []);
+  const [asphaltDiff, asphaltNor, asphaltRough] = useTexture([
+    '/textures/asphalt_diff.jpg',
+    '/textures/asphalt_nor.jpg',
+    '/textures/asphalt_rough.jpg',
+  ]);
+  useEffect(() => {
+    for (const tex of [asphaltDiff, asphaltNor, asphaltRough]) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+    }
+    asphaltDiff.colorSpace = THREE.SRGBColorSpace;
+  }, [asphaltDiff, asphaltNor, asphaltRough]);
+
   const kerbTex = useMemo(() => getKerbTexture(), []);
   const grassTex = useMemo(() => getGrassTexture(), []);
   const bridgeTex = useMemo(() => getSponsorBridgeTexture(), []);
@@ -417,12 +433,15 @@ function CircuitEnvironment({
         <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
 
-      {/* Wide Textured Track Asphalt with Racing Groove & White Track Limits */}
+      {/* Real Poly Haven CC0 Photographic Asphalt PBR Surface */}
       <mesh geometry={asphaltGeo}>
         <meshStandardMaterial
           ref={asphaltMatRef}
-          map={asphaltTex}
-          roughness={0.85}
+          map={asphaltDiff}
+          normalMap={asphaltNor}
+          normalScale={new THREE.Vector2(0.75, 0.75)}
+          roughnessMap={asphaltRough}
+          roughness={0.88}
           metalness={0.08}
         />
       </mesh>
@@ -526,10 +545,12 @@ function RacingCarsGLBInstanced({
   simClient,
   circuit,
   selectedDriverId,
+  batterySaver,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
   selectedDriverId: string;
+  batterySaver: boolean;
 }) {
   const gltf = useGLTF('/models/f1-2026-track.glb');
   const carbonTex = useMemo(() => getCarbonTexture(), []);
@@ -580,11 +601,21 @@ function RacingCarsGLBInstanced({
   const sidewallsRef = useRef<THREE.InstancedMesh | null>(null);
   const shadowsRef = useRef<THREE.InstancedMesh | null>(null);
 
+  const heroGroupRef = useRef<THREE.Group | null>(null);
   const highlightRef = useRef<THREE.Mesh | null>(null);
   const pitGhostRef = useRef<THREE.Mesh | null>(null);
 
   const selectedRef = useRef(selectedDriverId);
   selectedRef.current = selectedDriverId;
+
+  const heroTeam = useMemo(() => {
+    const driver = getDriverById(selectedDriverId);
+    return getTeamById(driver.teamId);
+  }, [selectedDriverId]);
+
+  const initialHeroCar = simClient.latestState?.cars.find((c) => c.driverId === selectedDriverId);
+  const heroCompound = initialHeroCar?.compound ?? 'MEDIUM';
+  const heroWet = (simClient.latestState?.trackWetness ?? 0) > 20;
 
   // Per-driver smooth lateral racing lane & wheel spin angle (mutated in useFrame, zero setState)
   const laneMapRef = useRef(new Map<string, number>());
@@ -593,6 +624,7 @@ function RacingCarsGLBInstanced({
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const partMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
+  const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
   const posVec = useMemo(() => new THREE.Vector3(), []);
   const scaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const quat = useMemo(() => new THREE.Quaternion(), []);
@@ -674,6 +706,39 @@ function RacingCarsGLBInstanced({
       partMat.compose(subPos, subQuat, new THREE.Vector3(2.1 * CAR_SCALE, 5.4 * CAR_SCALE, 1));
       shadowsRef.current.setMatrixAt(i, partMat);
       subEuler.order = 'XYZ';
+
+      if (car.driverId === selectedRef.current && highlightRef.current) {
+        const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.06;
+        highlightRef.current.position.set(cx, pose.y * TRACK_SCALE + 0.08, cz);
+        highlightRef.current.scale.set(pulse, pulse, 1);
+      }
+
+      // If this is the focused driver and the 280K-tri Hero RB22 GLB is mounted, position it directly
+      // and zero-scale the instanced LOD slot so there is zero double-rendering.
+      if (!batterySaver && car.driverId === selectedRef.current && heroGroupRef.current) {
+        heroGroupRef.current.position.set(cx, cy, cz);
+        heroGroupRef.current.rotation.set(0, pose.heading, 0);
+        chassisRef.current.setMatrixAt(i, zeroMat);
+        sidepodLRef.current.setMatrixAt(i, zeroMat);
+        sidepodRRef.current.setMatrixAt(i, zeroMat);
+        sharkFinRef.current.setMatrixAt(i, zeroMat);
+        floorRef.current.setMatrixAt(i, zeroMat);
+        haloRef.current.setMatrixAt(i, zeroMat);
+        frontWingMainRef.current.setMatrixAt(i, zeroMat);
+        frontWingFlapRef.current.setMatrixAt(i, zeroMat);
+        rearWingMainRef.current.setMatrixAt(i, zeroMat);
+        rearWingFlapRef.current.setMatrixAt(i, zeroMat);
+        rearEndLRef.current.setMatrixAt(i, zeroMat);
+        rearEndRRef.current.setMatrixAt(i, zeroMat);
+        helmetRef.current.setMatrixAt(i, zeroMat);
+        ersLightRef.current.setMatrixAt(i, zeroMat);
+        for (let w = 0; w < 4; w++) {
+          const wIdx = i * 4 + w;
+          wheelsRef.current.setMatrixAt(wIdx, zeroMat);
+          sidewallsRef.current.setMatrixAt(wIdx, zeroMat);
+        }
+        continue;
+      }
 
       // 2. Sculpted Glossy Bodywork
       chassisRef.current.setMatrixAt(i, carMat);
@@ -775,12 +840,6 @@ function RacingCarsGLBInstanced({
         sidewallsRef.current.setMatrixAt(wIdx, finalMat);
         colorTmp.set(compColor);
         sidewallsRef.current.setColorAt(wIdx, colorTmp);
-      }
-
-      if (car.driverId === selectedRef.current && highlightRef.current) {
-        const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.06;
-        highlightRef.current.position.set(cx, pose.y * TRACK_SCALE + 0.08, cz);
-        highlightRef.current.scale.set(pulse, pulse, 1);
       }
     }
 
@@ -894,6 +953,20 @@ function RacingCarsGLBInstanced({
       <instancedMesh frustumCulled={false} ref={sidewallsRef} args={[glbGeos.sidewall, undefined, 80]}>
         <meshBasicMaterial side={THREE.DoubleSide} />
       </instancedMesh>
+
+      {/* Photorealistic 280K-tri Hero Car for focused driver (loads asynchronously; LOD stays visible until ready) */}
+      {!batterySaver && (
+        <Suspense fallback={null}>
+          <group ref={heroGroupRef}>
+            <RB22CarModel
+              team={heroTeam}
+              compound={heroCompound}
+              wetMode={heroWet}
+              scale={CAR_SCALE}
+            />
+          </group>
+        </Suspense>
+      )}
 
       {/* Subtle Selection Halo */}
       <mesh ref={highlightRef} rotation={[-Math.PI / 2, 0, 0]}>
@@ -1086,12 +1159,15 @@ export function TrackScene3D({
             selectedDriverId={selectedDriverId}
             cameraMode={cameraMode}
           />
-          <CircuitEnvironment circuit={circuit} simClient={simClient} />
+          <Suspense fallback={null}>
+            <CircuitEnvironment circuit={circuit} simClient={simClient} />
+          </Suspense>
           <Suspense fallback={null}>
             <RacingCarsGLBInstanced
               simClient={simClient}
               circuit={circuit}
               selectedDriverId={selectedDriverId}
+              batterySaver={batterySaver}
             />
           </Suspense>
         </Canvas>

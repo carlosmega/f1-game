@@ -1,3 +1,4 @@
+import { REAL_CIRCUIT_GPS_POINTS } from './circuitGpsData';
 import type { CircuitDefinition, TrackPoint } from './types';
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -13,10 +14,10 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
 }
 
 /**
- * Generates an evenly parameterized dense track loop (default 240 samples)
- * with curvature and X-Mode straight zone annotations.
+ * Generates an evenly parameterized dense track loop (default 320 samples)
+ * from real-world FIA GPS coordinates with curvature and X-Mode straight zone annotations.
  */
-export function sampleCircuitTrack(circuit: CircuitDefinition, samples = 240): TrackPoint[] {
+export function sampleCircuitTrack(circuit: CircuitDefinition, samples = 320): TrackPoint[] {
   const pts = circuit.controlPoints;
   const n = pts.length;
   const raw: Array<{ x: number; y: number; z: number; isStraightHint: boolean }> = [];
@@ -70,8 +71,8 @@ export function sampleCircuitTrack(circuit: CircuitDefinition, samples = 240): T
 
   // Compute curvature and sector assignments
   return uniform.map((p, i) => {
-    const prev = uniform[(i - 2 + samples) % samples];
-    const next = uniform[(i + 2) % samples];
+    const prev = uniform[(i - 3 + samples) % samples];
+    const next = uniform[(i + 3) % samples];
     const v1x = p.x - prev.x;
     const v1z = p.z - prev.z;
     const v2x = next.x - p.x;
@@ -79,7 +80,7 @@ export function sampleCircuitTrack(circuit: CircuitDefinition, samples = 240): T
     const m1 = Math.hypot(v1x, v1z) || 1;
     const m2 = Math.hypot(v2x, v2z) || 1;
     const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1z * v2z) / (m1 * m2)));
-    const angle = Math.acos(dot); // radians
+    const angle = Math.acos(dot);
     const curvature = Math.min(1, angle / 0.55);
     const isStraight = p.isStraightHint || curvature < 0.14;
     const frac = i / samples;
@@ -112,21 +113,7 @@ const RAW_CIRCUITS: CircuitDefinition[] = [
     overtakingFactor: 0.78,
     baseTrackTemp: 39,
     rainChance: 0.25,
-    controlPoints: [
-      { x: -38, y: 0, z: 22, isStraight: true },
-      { x: 34, y: 0, z: 22, isStraight: true },
-      { x: 44, y: 0.2, z: 18 },
-      { x: 42, y: 0.4, z: 6 },
-      { x: 30, y: 0.3, z: 2 },
-      { x: 18, y: 0.2, z: -12, isStraight: true },
-      { x: 4, y: 0.2, z: -28, isStraight: true },
-      { x: -12, y: 0.5, z: -30 },
-      { x: -24, y: 0.8, z: -18 },
-      { x: -16, y: 0.6, z: -6 },
-      { x: -30, y: 0.4, z: -2 },
-      { x: -42, y: 0.2, z: 8 },
-      { x: -44, y: 0, z: 18 },
-    ],
+    controlPoints: REAL_CIRCUIT_GPS_POINTS.mexico,
   },
   {
     id: 'silverstone',
@@ -143,20 +130,7 @@ const RAW_CIRCUITS: CircuitDefinition[] = [
     overtakingFactor: 0.68,
     baseTrackTemp: 28,
     rainChance: 0.62,
-    controlPoints: [
-      { x: -32, y: 0, z: 26, isStraight: true },
-      { x: 20, y: 0.2, z: 26, isStraight: true },
-      { x: 38, y: 0.5, z: 18 },
-      { x: 42, y: 0.8, z: 4 },
-      { x: 26, y: 1.0, z: -4 },
-      { x: 34, y: 0.9, z: -16 },
-      { x: 18, y: 0.6, z: -30, isStraight: true },
-      { x: -16, y: 0.4, z: -30, isStraight: true },
-      { x: -34, y: 0.6, z: -22 },
-      { x: -26, y: 0.8, z: -10 },
-      { x: -42, y: 0.4, z: -2 },
-      { x: -42, y: 0.2, z: 16 },
-    ],
+    controlPoints: REAL_CIRCUIT_GPS_POINTS.silverstone,
   },
   {
     id: 'monza',
@@ -173,20 +147,7 @@ const RAW_CIRCUITS: CircuitDefinition[] = [
     overtakingFactor: 0.92,
     baseTrackTemp: 37,
     rainChance: 0.22,
-    controlPoints: [
-      { x: -42, y: 0, z: 24, isStraight: true },
-      { x: 36, y: 0, z: 24, isStraight: true },
-      { x: 44, y: 0.1, z: 20 },
-      { x: 38, y: 0.2, z: 10 },
-      { x: 44, y: 0.3, z: -6, isStraight: true },
-      { x: 38, y: 0.4, z: -24 },
-      { x: 20, y: 0.3, z: -28 },
-      { x: 4, y: 0.2, z: -18 },
-      { x: -22, y: 0.1, z: -24, isStraight: true },
-      { x: -40, y: 0.2, z: -18 },
-      { x: -44, y: 0.1, z: 2, isStraight: true },
-      { x: -46, y: 0, z: 16 },
-    ],
+    controlPoints: REAL_CIRCUIT_GPS_POINTS.monza,
   },
   {
     id: 'spa',
@@ -203,20 +164,7 @@ const RAW_CIRCUITS: CircuitDefinition[] = [
     overtakingFactor: 0.82,
     baseTrackTemp: 25,
     rainChance: 0.74,
-    controlPoints: [
-      { x: -34, y: 0.2, z: 28, isStraight: true },
-      { x: 8, y: 0.0, z: 28, isStraight: true },
-      { x: 22, y: 1.8, z: 18 },
-      { x: 38, y: 3.4, z: 4, isStraight: true },
-      { x: 44, y: 3.6, z: -16, isStraight: true },
-      { x: 30, y: 2.8, z: -28 },
-      { x: 10, y: 2.0, z: -22 },
-      { x: -4, y: 1.2, z: -30 },
-      { x: -24, y: 0.8, z: -20 },
-      { x: -38, y: 0.5, z: -8, isStraight: true },
-      { x: -44, y: 0.3, z: 14, isStraight: true },
-      { x: -42, y: 0.2, z: 24 },
-    ],
+    controlPoints: REAL_CIRCUIT_GPS_POINTS.spa,
   },
   {
     id: 'interlagos',
@@ -233,20 +181,7 @@ const RAW_CIRCUITS: CircuitDefinition[] = [
     overtakingFactor: 0.84,
     baseTrackTemp: 35,
     rainChance: 0.68,
-    controlPoints: [
-      { x: -36, y: 1.2, z: 24, isStraight: true },
-      { x: 26, y: 0.8, z: 24, isStraight: true },
-      { x: 38, y: 0.2, z: 14 },
-      { x: 28, y: 0.0, z: 2, isStraight: true },
-      { x: 38, y: 0.4, z: -16 },
-      { x: 22, y: 1.0, z: -26 },
-      { x: 6, y: 0.6, z: -14 },
-      { x: -10, y: 0.8, z: -24 },
-      { x: -26, y: 1.4, z: -16 },
-      { x: -18, y: 1.6, z: -2 },
-      { x: -34, y: 1.8, z: 8 },
-      { x: -42, y: 1.5, z: 18 },
-    ],
+    controlPoints: REAL_CIRCUIT_GPS_POINTS.interlagos,
   },
   {
     id: 'monaco',
@@ -263,26 +198,13 @@ const RAW_CIRCUITS: CircuitDefinition[] = [
     overtakingFactor: 0.22,
     baseTrackTemp: 34,
     rainChance: 0.3,
-    controlPoints: [
-      { x: -30, y: 0, z: 24, isStraight: true },
-      { x: 14, y: 0.3, z: 22 },
-      { x: 28, y: 1.6, z: 14 },
-      { x: 40, y: 2.2, z: 2 },
-      { x: 32, y: 1.4, z: -10 },
-      { x: 40, y: 0.8, z: -20 },
-      { x: 24, y: 0.4, z: -26 },
-      { x: 6, y: 0.2, z: -20, isStraight: true },
-      { x: -18, y: 0.1, z: -22, isStraight: true },
-      { x: -34, y: 0.0, z: -14 },
-      { x: -28, y: 0.0, z: -2 },
-      { x: -40, y: 0.0, z: 12 },
-    ],
+    controlPoints: REAL_CIRCUIT_GPS_POINTS.monaco,
   },
 ];
 
 export const CIRCUITS: CircuitDefinition[] = RAW_CIRCUITS.map((c) => ({
   ...c,
-  sampledPoints: sampleCircuitTrack(c, 240),
+  sampledPoints: sampleCircuitTrack(c, 320),
 }));
 
 export function getCircuitById(id: string): CircuitDefinition {
@@ -290,7 +212,7 @@ export function getCircuitById(id: string): CircuitDefinition {
 }
 
 export function getTrackPointAt(circuit: CircuitDefinition, lapProgress: number): TrackPoint {
-  const pts = circuit.sampledPoints ?? sampleCircuitTrack(circuit, 240);
+  const pts = circuit.sampledPoints ?? sampleCircuitTrack(circuit, 320);
   const wrapped = ((lapProgress % 1) + 1) % 1;
   const idx = Math.floor(wrapped * pts.length) % pts.length;
   return pts[idx];
@@ -300,7 +222,7 @@ export function getInterpolatedTrackPose(
   circuit: CircuitDefinition,
   lapProgress: number
 ): { x: number; y: number; z: number; heading: number; point: TrackPoint } {
-  const pts = circuit.sampledPoints ?? sampleCircuitTrack(circuit, 240);
+  const pts = circuit.sampledPoints ?? sampleCircuitTrack(circuit, 320);
   const n = pts.length;
   const wrapped = ((lapProgress % 1) + 1) % 1;
   const exact = wrapped * n;

@@ -78,6 +78,10 @@ export function cycleGraphicsQuality(): void {
   updateSettings({ graphicsQuality: next, batterySaver: next === 'SAVER' });
 }
 
+export function toggleVisualStyle(): void {
+  updateSettings({ visualStyle: campaign().settings.visualStyle === 'CLEAN' ? 'REALISTIC' : 'CLEAN' });
+}
+
 // ---- Race control ------------------------------------------------------------------------
 
 export function setSimSpeed(speed: SimSpeed): void {

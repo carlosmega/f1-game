@@ -14,7 +14,7 @@ import { ToneMappingMode } from 'postprocessing';
  *   edges on curves) needs real geometric AA — SMAA alone left visible stair-stepping.
  * - A light vignette to frame the shot like a TV camera.
  */
-export function PostEffects({ mode }: { mode: 'full' | 'lite' }) {
+export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; clean?: boolean }) {
   return (
     <EffectComposer multisampling={4} enableNormalPass={false}>
       {mode === 'full' ? (
@@ -29,9 +29,15 @@ export function PostEffects({ mode }: { mode: 'full' | 'lite' }) {
       ) : (
         <></>
       )}
-      <Bloom mipmapBlur luminanceThreshold={1.0} luminanceSmoothing={0.2} intensity={mode === 'full' ? 0.45 : 0.3} />
+      {/* The clean style is flat and bright on purpose: no glow, no TV vignette. */}
+      <Bloom
+        mipmapBlur
+        luminanceThreshold={1.0}
+        luminanceSmoothing={0.2}
+        intensity={clean ? 0 : mode === 'full' ? 0.45 : 0.3}
+      />
       <ToneMapping mode={ToneMappingMode.NEUTRAL} />
-      <Vignette eskil={false} offset={0.32} darkness={0.38} />
+      <Vignette eskil={false} offset={0.32} darkness={clean ? 0 : 0.38} />
     </EffectComposer>
   );
 }

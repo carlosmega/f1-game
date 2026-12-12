@@ -254,7 +254,7 @@ export function CircuitHorizon3D({
     <group>
       {/* High-Resolution 360-degree Sculpted Horizon Hills / Mountains */}
       <mesh geometry={horizonGeo}>
-        <meshStandardMaterial vertexColors roughness={0.94} metalness={0.02} />
+        <meshStandardMaterial vertexColors roughness={0.94} metalness={0.02} userData={{ clean: '#a6cf9c' }} />
       </mesh>
 
       {/* Shimmering Mediterranean Sea + Sculpted Port Hercule Superyachts for Monaco GP */}

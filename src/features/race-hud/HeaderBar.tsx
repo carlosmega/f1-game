@@ -23,6 +23,7 @@ interface HeaderBarProps {
   onStartRace: () => void;
   onToggleRenderMode: () => void;
   onCycleQuality: () => void;
+  onToggleStyle: () => void;
   onChangeCamera: (mode: AppSettings['cameraMode']) => void;
   onQuickSave: () => void;
   onOpenSetup: () => void;
@@ -47,6 +48,7 @@ export function HeaderBar({
   onStartRace,
   onToggleRenderMode,
   onCycleQuality,
+  onToggleStyle,
   onChangeCamera,
   onQuickSave,
   onOpenSetup,
@@ -154,6 +156,14 @@ export function HeaderBar({
               title="Calidad 3D: Ultra (SMAA + HDRI + Sombras 2K) / Estándar / Eco"
             >
               <span>{qualityLabel}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-toolbar"
+              onClick={onToggleStyle}
+              title="Estilo visual: Limpio (colores planos tipo maqueta) / Realista (texturas fotográficas)"
+            >
+              <span>{settings.visualStyle === 'CLEAN' ? 'Limpio' : 'Real'}</span>
             </button>
             <label className="cam-select-wrap" title="Cámara 3D">
               <Camera size={13} />

@@ -17,6 +17,7 @@ import { PerfHud, usePerfHudEnabled } from './scene/PerfHud';
 import { CircuitHorizon3D } from './scene/CircuitHorizon3D';
 import { ShaderWarmup } from './scene/ShaderWarmup';
 import { CircuitModularArchitectureGLB } from './scene/CircuitArchitecture';
+import { CleanStyle } from './scene/CleanStyle';
 
 interface TrackScene3DProps {
   simClient: SimWorkerClient;
@@ -26,6 +27,7 @@ interface TrackScene3DProps {
   simSpeed?: SimSpeed;
   batterySaver: boolean;
   graphicsQuality?: GraphicsQuality;
+  visualStyle?: AppSettings['visualStyle'];
   paused?: boolean;
   /** Teams & drivers of the current race (hero car livery, pit garages). */
   roster: Roster;
@@ -40,6 +42,7 @@ export function TrackScene3D({
   simSpeed = 1,
   batterySaver,
   graphicsQuality,
+  visualStyle = 'REALISTIC',
   paused = false,
   roster,
   onFallback2D,
@@ -51,6 +54,7 @@ export function TrackScene3D({
   const profile = useMemo(() => getQualityProfile(quality, isSoftware), [quality, isSoftware]);
   const withComposer = profile.postFx !== 'off';
   const perfHud = usePerfHudEnabled();
+  const clean = visualStyle === 'CLEAN';
 
   // Adaptive resolution: PerformanceMonitor samples the real frame rate and we scale the pixel
   // ratio between 75% of native-1x and the profile's cap. Driven through the `dpr` prop (React
@@ -95,7 +99,9 @@ export function TrackScene3D({
             cameraMode={cameraMode}
             simSpeed={simSpeed}
             profile={profile}
+            clean={clean}
           />
+          <CleanStyle enabled={clean} />
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
             <ShaderWarmup />
@@ -125,7 +131,7 @@ export function TrackScene3D({
             />
             <ShaderWarmup />
           </Suspense>
-          {withComposer && <PostEffects mode={profile.postFx === 'full' ? 'full' : 'lite'} />}
+          {withComposer && <PostEffects mode={profile.postFx === 'full' ? 'full' : 'lite'} clean={clean} />}
           {!isSoftware && !paused && (
             <PerformanceMonitor
               factor={1}

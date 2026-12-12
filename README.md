@@ -63,6 +63,8 @@ Las GPUs por software (SwiftShader/llvmpipe) siempre usan SAVER con DPR 1. Los r
 
 La resolución es adaptativa: si los FPS caen, el juego baja la resolución de render poco a poco (hasta el 75 % de 1x) y la recupera cuando hay margen.
 
+**Estilo visual (botón «Real» / «Limpio» en la barra superior).** «Limpio» es un look de maqueta tipo Starter-Kit-Racing: `scene/CleanStyle.tsx` cambia los materiales PBR por `MeshLambertMaterial` de color plano pastel (los colores de pista se fijan con `material.userData.clean`; las texturas que importan, como pianos y banderas, se conservan con `'keep'`), cielo en degradado claro, luz de relleno más suave y sin bloom ni viñeta. Es además el estilo más ligero. El coche seleccionado mantiene su decoración real.
+
 Añade `?perf` a la URL para ver un HUD con FPS, DPR, draw calls y triángulos por frame.
 
 ## Skills de Three.js para Claude Code

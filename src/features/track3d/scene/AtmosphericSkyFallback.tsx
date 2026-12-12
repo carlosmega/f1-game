@@ -5,15 +5,28 @@ import * as THREE from 'three';
 import type { SimWorkerClient } from '../../../sim/simClient';
 
 /** Lightweight procedural sky fallback (used in Eco mode or before HDRI finishes loading) */
-export function AtmosphericSkyFallback({ simClient }: { simClient: SimWorkerClient }) {
+/** Sky colours per style: [top, horizon] for dry / damp / wet. */
+const SKY = {
+  real: { top: ['#194980', '#2d4057', '#1c2635'], horizon: ['#a3c8e2', '#677c94', '#425164'], ground: '#273b2c' },
+  clean: { top: ['#5fb4ea', '#8ea6c2', '#7d8ea3'], horizon: ['#e3f3fb', '#c9d5e1', '#b3bfcc'], ground: '#9fd49a' },
+} as const;
+
+export function AtmosphericSkyFallback({
+  simClient,
+  clean = false,
+}: {
+  simClient: SimWorkerClient;
+  clean?: boolean;
+}) {
+  const sky = clean ? SKY.clean : SKY.real;
   const matRef = useRef<THREE.ShaderMaterial | null>(null);
   const uniforms = useMemo(
     () => ({
-      uTopColor: { value: new THREE.Color('#194980') },
-      uHorizonColor: { value: new THREE.Color('#a3c8e2') },
-      uGroundColor: { value: new THREE.Color('#273b2c') },
+      uTopColor: { value: new THREE.Color(sky.top[0]) },
+      uHorizonColor: { value: new THREE.Color(sky.horizon[0]) },
+      uGroundColor: { value: new THREE.Color(sky.ground) },
     }),
-    []
+    [sky]
   );
   const targetTop = useMemo(() => new THREE.Color(), []);
   const targetHorizon = useMemo(() => new THREE.Color(), []);
@@ -21,8 +34,9 @@ export function AtmosphericSkyFallback({ simClient }: { simClient: SimWorkerClie
   useFrame((_, delta) => {
     if (!matRef.current) return;
     const w = simClient.latestFrame ? simClient.latestFrame.trackWetness / 100 : 0;
-    targetTop.set(w > 0.5 ? '#1c2635' : w > 0.16 ? '#2d4057' : '#194980');
-    targetHorizon.set(w > 0.5 ? '#425164' : w > 0.16 ? '#677c94' : '#a3c8e2');
+    const idx = w > 0.5 ? 2 : w > 0.16 ? 1 : 0;
+    targetTop.set(sky.top[idx]);
+    targetHorizon.set(sky.horizon[idx]);
     const step = Math.min(1, delta * 1.2);
     matRef.current.uniforms.uTopColor.value.lerp(targetTop, step);
     matRef.current.uniforms.uHorizonColor.value.lerp(targetHorizon, step);

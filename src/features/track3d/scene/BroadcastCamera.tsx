@@ -26,6 +26,7 @@ export function BroadcastCameraAndAtmosphere({
   cameraMode,
   simSpeed,
   profile,
+  clean = false,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
@@ -34,6 +35,8 @@ export function BroadcastCameraAndAtmosphere({
   cameraMode: AppSettings['cameraMode'];
   simSpeed: SimSpeed;
   profile: QualityProfile;
+  /** Flat pastel "Limpio" style: gradient sky, bright soft fill, no HDRI. */
+  clean?: boolean;
 }) {
   const { camera, scene, gl, invalidate } = useThree();
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -208,14 +211,16 @@ export function BroadcastCameraAndAtmosphere({
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = SUN_INTENSITY - wetness * 1.6;
+      dirLightRef.current.intensity = (clean ? 2.4 : SUN_INTENSITY) - wetness * 1.6;
     }
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
       scene.environmentIntensity = 1.05 - wetness * 0.35;
     }
     if (scene.fog instanceof THREE.FogExp2) {
-      const fogHex = wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
+      const fogHex = clean
+        ? wetness > 0.5 ? '#b3bfcc' : wetness > 0.16 ? '#c9d5e1' : '#dcedf6'
+        : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
       scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
       const targetDensity = 0.00048 + wetness * 0.0022;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
@@ -232,7 +237,7 @@ export function BroadcastCameraAndAtmosphere({
 
   return (
     <>
-      {useHdriSky ? (
+      {useHdriSky && !clean ? (
         <SilentPropBoundary fallback={<AtmosphericSkyFallback simClient={simClient} />}>
           <Suspense fallback={<AtmosphericSkyFallback simClient={simClient} />}>
             <Environment
@@ -243,13 +248,13 @@ export function BroadcastCameraAndAtmosphere({
           </Suspense>
         </SilentPropBoundary>
       ) : (
-        <AtmosphericSkyFallback simClient={simClient} />
+        <AtmosphericSkyFallback simClient={simClient} clean={clean} />
       )}
 
       <fogExp2 attach="fog" args={['#a8c6dc', 0.00048]} />
       <object3D ref={sunTargetRef} />
 
-      <ambientLight intensity={0.2} color="#dbeafe" />
+      <ambientLight intensity={clean ? 0.45 : 0.2} color="#dbeafe" />
       <directionalLight
         ref={dirLightRef}
         position={[58, 86, 44]}
@@ -266,7 +271,10 @@ export function BroadcastCameraAndAtmosphere({
         shadow-bias={-0.0004}
         shadow-normalBias={0.04}
       />
-      <hemisphereLight args={['#bae6fd', '#2b472f', 0.46]} />
+      <hemisphereLight
+        key={clean ? 'clean' : 'real'}
+        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : ['#bae6fd', '#2b472f', 0.46]}
+      />
       <pointLight ref={scLightRef} color="#f59e0b" intensity={0} distance={75} />
     </>
   );

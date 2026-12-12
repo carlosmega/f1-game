@@ -5,6 +5,7 @@ import {
   setSimSpeed,
   startRace,
   toggleRenderMode,
+  toggleVisualStyle,
   updateSettings,
 } from '../actions';
 import { useCampaignStore } from '../stores/campaignStore';
@@ -27,6 +28,7 @@ export function Header() {
       onStartRace={startRace}
       onToggleRenderMode={toggleRenderMode}
       onCycleQuality={cycleGraphicsQuality}
+      onToggleStyle={toggleVisualStyle}
       onChangeCamera={(cameraMode) => updateSettings({ cameraMode })}
       onQuickSave={() => void quickSave()}
       onOpenSetup={() => ui.set({ showSetup: true })}

@@ -484,7 +484,7 @@ export function RacingCarsRB22Instanced({
       {/* Hero Selected Car: 69.8K-tri RB22 with 100% crisp Oracle/Red Bull/Honda/Pirelli sponsors & 16x anisotropy */}
       <SilentPropBoundary>
         <Suspense fallback={null}>
-          <group ref={heroGroupRef} visible={false}>
+          <group ref={heroGroupRef} visible={false} userData={{ cleanSkip: true }}>
             <RB22CarModel
               team={selectedTeam}
               compound="MEDIUM"

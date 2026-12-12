@@ -13,3 +13,61 @@ export const CAR_SCALE = 0.76;
 export const HIGH_RES_TRACK_SAMPLES = 960;
 
 export type GraphicsQuality = NonNullable<AppSettings['graphicsQuality']>;
+
+/** Everything the 3D scene scales with the graphics setting, in one place. */
+export interface QualityProfile {
+  /** Device-pixel-ratio range for the canvas. */
+  dpr: number | [number, number];
+  /** Sun shadow maps (PCF soft). */
+  shadows: boolean;
+  shadowMapSize: number;
+  /** Half-size in metres of the sun shadow frustum that follows the focused car. */
+  shadowExtent: number;
+  /** Photographic HDRI sky + image-based lighting (otherwise a procedural sky). */
+  hdriSky: boolean;
+  /**
+   * Post-processing chain:
+   * - full: ambient occlusion + bloom + SMAA + vignette + AgX tone mapping
+   * - lite: bloom + SMAA + vignette + AgX tone mapping (no AO)
+   * - off:  no composer; native MSAA + ACES tone mapping (cheapest)
+   */
+  postFx: 'full' | 'lite' | 'off';
+  /** Rival cars farther than this (metres from camera) use the light far LOD. */
+  farLodDistance: number;
+}
+
+const PROFILES: Record<GraphicsQuality, QualityProfile> = {
+  ULTRA: {
+    dpr: [1, 2],
+    shadows: true,
+    shadowMapSize: 2048,
+    shadowExtent: 64,
+    hdriSky: true,
+    postFx: 'full',
+    farLodDistance: 70,
+  },
+  STANDARD: {
+    dpr: [1, 1.5],
+    shadows: true,
+    shadowMapSize: 1024,
+    shadowExtent: 44,
+    hdriSky: true,
+    postFx: 'lite',
+    farLodDistance: 45,
+  },
+  SAVER: {
+    dpr: [1, 1.25],
+    shadows: false,
+    shadowMapSize: 512,
+    shadowExtent: 44,
+    hdriSky: false,
+    postFx: 'off',
+    farLodDistance: 25,
+  },
+};
+
+/** Software renderers (no GPU) always get the cheapest path at 1x DPR. */
+export function getQualityProfile(quality: GraphicsQuality, isSoftwareGpu: boolean): QualityProfile {
+  if (isSoftwareGpu) return { ...PROFILES.SAVER, dpr: 1 };
+  return PROFILES[quality];
+}

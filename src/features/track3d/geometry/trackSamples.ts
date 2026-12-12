@@ -64,6 +64,9 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   );
 
   const curve = new THREE.CatmullRomCurve3(ctrl, true, 'centripetal', 0.5);
+  // Three's default arc-length table (200 divisions) is far coarser than our sample count, which
+  // left samples unevenly spaced (±25%): cars mapped by progress visibly surged and slowed in corners.
+  curve.arcLengthDivisions = HIGH_RES_TRACK_SAMPLES * 8;
   const spaced = curve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES);
   const count = spaced.length - 1;
   const out: HighResTrackSample[] = [];

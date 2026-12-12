@@ -6,15 +6,18 @@ import { getTheatreController } from '../../../shared/theatre/theatre';
 import type { AppSettings, CircuitDefinition, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
 import { isSoftwareWebGL } from '../webgl';
-import { type GraphicsQuality } from '../constants';
+import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { AtmosphericSkyFallback } from './AtmosphericSkyFallback';
 
 /**
  * Broadcast Camera, Photographic 360-degree HDRI Sky & Dynamic Tracking Sun Shadow Camera Rig.
- * Keeps a tight ±44m shadow frustum centered on the focused car for crisp 8cm mobile-friendly shadows!
+ * Keeps a tight shadow frustum (±44–64 m depending on quality) centered on the focused car.
  */
+/** Key-light strength; fill (ambient/hemisphere) was lowered with it so the sun reads as directional. */
+const SUN_INTENSITY = 3.0;
+
 export function BroadcastCameraAndAtmosphere({
   simClient,
   circuit,
@@ -22,7 +25,7 @@ export function BroadcastCameraAndAtmosphere({
   selectedDriverId,
   cameraMode,
   simSpeed,
-  graphicsQuality,
+  profile,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
@@ -30,7 +33,7 @@ export function BroadcastCameraAndAtmosphere({
   selectedDriverId: string;
   cameraMode: AppSettings['cameraMode'];
   simSpeed: SimSpeed;
-  graphicsQuality: GraphicsQuality;
+  profile: QualityProfile;
 }) {
   const { camera, scene, gl, invalidate } = useThree();
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -52,15 +55,26 @@ export function BroadcastCameraAndAtmosphere({
   const theatre = useMemo(() => getTheatreController(), []);
 
   const isSoftwareGpu = useMemo(() => isSoftwareWebGL(gl), [gl]);
-  const shadowsEnabled = graphicsQuality !== 'SAVER' && !isSoftwareGpu;
-  const shadowMapSize = 1024;
-  const useHdriSky = graphicsQuality !== 'SAVER' && !isSoftwareGpu;
+  const shadowsEnabled = profile.shadows && !isSoftwareGpu;
+  const shadowMapSize = profile.shadowMapSize;
+  const shadowExtent = profile.shadowExtent;
+  const useHdriSky = profile.hdriSky && !isSoftwareGpu;
 
   useEffect(() => {
     if (dirLightRef.current && sunTargetRef.current) {
       dirLightRef.current.target = sunTargetRef.current;
     }
   }, []);
+
+  // Three.js does not rebuild the shadow map or its camera when these change at runtime.
+  useEffect(() => {
+    const light = dirLightRef.current;
+    if (!light) return;
+    light.shadow.map?.dispose();
+    light.shadow.map = null;
+    light.shadow.camera.updateProjectionMatrix();
+    invalidate();
+  }, [shadowMapSize, shadowExtent, invalidate]);
 
   useEffect(() => {
     theatre.playGridSweep();
@@ -182,7 +196,7 @@ export function BroadcastCameraAndAtmosphere({
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = 2.65 - wetness * 1.45;
+      dirLightRef.current.intensity = SUN_INTENSITY - wetness * 1.6;
     }
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
@@ -223,24 +237,24 @@ export function BroadcastCameraAndAtmosphere({
       <fogExp2 attach="fog" args={['#a8c6dc', 0.00048]} />
       <object3D ref={sunTargetRef} />
 
-      <ambientLight intensity={0.34} color="#dbeafe" />
+      <ambientLight intensity={0.2} color="#dbeafe" />
       <directionalLight
         ref={dirLightRef}
         position={[58, 86, 44]}
-        intensity={2.65}
+        intensity={SUN_INTENSITY}
         color="#fff6e5"
         castShadow={shadowsEnabled}
         shadow-mapSize={[shadowMapSize, shadowMapSize]}
-        shadow-camera-left={-44}
-        shadow-camera-right={44}
-        shadow-camera-top={44}
-        shadow-camera-bottom={-44}
+        shadow-camera-left={-shadowExtent}
+        shadow-camera-right={shadowExtent}
+        shadow-camera-top={shadowExtent}
+        shadow-camera-bottom={-shadowExtent}
         shadow-camera-near={10}
         shadow-camera-far={240}
         shadow-bias={-0.0004}
         shadow-normalBias={0.04}
       />
-      <hemisphereLight args={['#bae6fd', '#2b472f', 0.52]} />
+      <hemisphereLight args={['#bae6fd', '#2b472f', 0.46]} />
       <pointLight ref={scLightRef} color="#f59e0b" intensity={0} distance={75} />
     </>
   );

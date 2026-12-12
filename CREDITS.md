@@ -3,7 +3,7 @@
 El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los siguientes activos externos con licencias abiertas compatibles (CC BY 4.0, CC0 1.0 y MIT):
 
 ## Modelo 3D del Monoplaza F1 2026
-- **Archivos**: `public/models/f1-2026-rb22.glb` (280,939 tris, Showroom/Garaje), `public/models/f1-2026-rb22-hero.glb` (69,850 tris, monoplaza protagonista en pista conservando el 100% de los patrocinadores y calcas originales con `lockBorder`) y `public/models/f1-2026-rb22-lod.glb` (55,020 tris, LOD de normales suaves con Meshopt para los 19 autos rivales instanciados en GPU)
+- **Archivos**: `public/models/f1-2026-rb22.glb` (280,939 tris, Showroom/Garaje), `public/models/f1-2026-rb22-hero.glb` (69,850 tris, monoplaza protagonista en pista conservando el 100% de los patrocinadores y calcas originales con `lockBorder`) y `public/models/f1-2026-rb22-lod.glb` (55,020 tris, LOD de normales suaves con Meshopt para los rivales cercanos instanciados en GPU) y `public/models/f1-2026-rb22-far.glb` (~21,400 tris, versión simplificada con gltf-transform — `weld` + `simplify` + texturas a 512 px + Meshopt — para los rivales lejanos). Las versiones LOD son obras derivadas del modelo original, bajo la misma licencia CC BY 4.0
 - **Modelo**: *"2026 Redbull RB22"* por **Tyler_Dave** (Sketchfab)
 - **Licencia**: [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
 - **Modificaciones**: Simplificación Meshopt preservando normales (`lockBorder: true`) para protagonista Hero + LOD de rivales instanciados en GPU, filtrado anisotrópico 16×, repintado dinámico PBR *clearcoat* para las 10 escuderías de la parrilla 2026 y LED trasero interactivo de lluvia / Modo Override 350kW.

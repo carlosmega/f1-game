@@ -27,6 +27,17 @@ function assertFiniteGeometry(geo: THREE.BufferGeometry) {
 describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_id, circuit) => {
   const samples = buildHighResTrackSamples(circuit);
 
+  it('spaces samples evenly along the arc (progress maps to uniform visual speed)', () => {
+    let minSeg = Infinity;
+    let maxSeg = 0;
+    for (let i = 1; i < samples.length; i++) {
+      const seg = samples[i].arcDist - samples[i - 1].arcDist;
+      minSeg = Math.min(minSeg, seg);
+      maxSeg = Math.max(maxSeg, seg);
+    }
+    expect(maxSeg / minSeg).toBeLessThan(1.05);
+  });
+
   it('samples the full loop with finite, increasing arc distance', () => {
     expect(samples.length).toBeGreaterThanOrEqual(HIGH_RES_TRACK_SAMPLES * 0.9);
     for (let i = 1; i < samples.length; i++) {

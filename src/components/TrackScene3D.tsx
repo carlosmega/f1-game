@@ -7,6 +7,7 @@ import { getCircuitById, getInterpolatedTrackPose } from '../engine/circuits';
 import { getDriverById, getTeamById } from '../engine/teams';
 import type { AppSettings, CircuitDefinition } from '../engine/types';
 import type { SimWorkerClient } from '../worker/simClient';
+import { CircuitModularArchitectureGLB } from './CircuitPropsGLB';
 import { RB22CarModel, useRB22LodGLTF } from './RB22CarModel';
 
 /**
@@ -400,36 +401,6 @@ function getSponsorBridgeTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** Procedural terraced grandstand seating & crowd texture */
-let cachedGrandstandTex: THREE.CanvasTexture | null = null;
-function getGrandstandTexture(anisotropy: number): THREE.CanvasTexture {
-  if (cachedGrandstandTex) return cachedGrandstandTex;
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, 512, 512);
-  const crowdColors = ['#e10600', '#f5c518', '#38bdf8', '#f8fafc', '#ff8000', '#10b981', '#94a3b8'];
-  for (let row = 0; row < 16; row++) {
-    const y = row * 32;
-    ctx.fillStyle = row % 2 === 0 ? '#273449' : '#1e293b';
-    ctx.fillRect(0, y, 512, 26);
-    for (let seat = 0; seat < 32; seat++) {
-      ctx.fillStyle = crowdColors[(row * 13 + seat * 7) % crowdColors.length];
-      ctx.fillRect(seat * 16 + 3, y + 6, 10, 14);
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 1);
-  tex.anisotropy = anisotropy;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  cachedGrandstandTex = tex;
-  return tex;
-}
-
 /** Procedural sunlit-to-stormy atmospheric sky gradient dome */
 function AtmosphericSkyDome({ simClient }: { simClient: SimWorkerClient }) {
   const matRef = useRef<THREE.ShaderMaterial | null>(null);
@@ -578,71 +549,10 @@ function CircuitEnvironment({
   const checkeredTex = useMemo(() => getCheckeredLineTexture(maxAniso), [maxAniso]);
   const barrierWallTex = useMemo(() => getBarrierWallTexture(maxAniso), [maxAniso]);
   const bridgeTex = useMemo(() => getSponsorBridgeTexture(maxAniso), [maxAniso]);
-  const grandstandTex = useMemo(() => getGrandstandTexture(maxAniso), [maxAniso]);
 
   const asphaltMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
-  const pylonInstRef = useRef<THREE.InstancedMesh | null>(null);
-  const trunkInstRef = useRef<THREE.InstancedMesh | null>(null);
-  const canopyInstRef = useRef<THREE.InstancedMesh | null>(null);
   const rainInstRef = useRef<THREE.InstancedMesh | null>(null);
-
-  const pylonCount = 56;
-  const treeCount = 85;
   const rainCount = 320;
-
-  useEffect(() => {
-    if (samples.length === 0) return;
-    const dummy = new THREE.Object3D();
-
-    if (pylonInstRef.current) {
-      for (let i = 0; i < pylonCount; i++) {
-        const idx = Math.floor((i / pylonCount) * samples.length);
-        const s = samples[idx];
-        const side = i % 2 === 0 ? 1 : -1;
-        dummy.position.set(s.x + s.rx * 14.2 * side, s.y + 4.8, s.z + s.rz * 14.2 * side);
-        dummy.rotation.set(0, s.heading, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        pylonInstRef.current.setMatrixAt(i, dummy.matrix);
-      }
-      pylonInstRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    if (trunkInstRef.current && canopyInstRef.current) {
-      const colorTmp = new THREE.Color();
-      const foliagePalette = ['#234427', '#2b5230', '#1d3a22', '#315a34'];
-      for (let i = 0; i < treeCount; i++) {
-        const idx = Math.floor((i / treeCount) * samples.length);
-        const s = samples[idx];
-        const side = i % 2 === 0 ? 1 : -1;
-        const dist = 20 + (i % 5) * 7.5;
-        const scale = 0.85 + (i % 4) * 0.28;
-        const tx = s.x + s.rx * dist * side;
-        const tz = s.z + s.rz * dist * side;
-
-        // Tapered wooden tree trunk
-        dummy.position.set(tx, s.y + 1.3 * scale, tz);
-        dummy.rotation.set(0, i * 0.5, 0);
-        dummy.scale.set(scale, scale, scale);
-        dummy.updateMatrix();
-        trunkInstRef.current.setMatrixAt(i, dummy.matrix);
-
-        // Rounded layered tree canopy
-        dummy.position.set(tx, s.y + 3.6 * scale, tz);
-        dummy.rotation.set(0, i * 0.9, 0);
-        dummy.scale.set(scale * 1.45, scale * 1.25, scale * 1.45);
-        dummy.updateMatrix();
-        canopyInstRef.current.setMatrixAt(i, dummy.matrix);
-        colorTmp.set(foliagePalette[i % foliagePalette.length]);
-        canopyInstRef.current.setColorAt(i, colorTmp);
-      }
-      trunkInstRef.current.instanceMatrix.needsUpdate = true;
-      canopyInstRef.current.instanceMatrix.needsUpdate = true;
-      if (canopyInstRef.current.instanceColor) {
-        canopyInstRef.current.instanceColor.needsUpdate = true;
-      }
-    }
-  }, [samples]);
 
   const rainSeeds = useMemo(
     () =>
@@ -718,8 +628,6 @@ function CircuitEnvironment({
       };
     });
   }, [circuit]);
-
-  const sf = bridgePoses[0];
 
   if (!geometries) return null;
 
@@ -866,49 +774,6 @@ function CircuitEnvironment({
           )}
         </group>
       ))}
-
-      {/* Main Pit Complex, Paddock Garages & Terraced Grandstands with Crowd Seating */}
-      <group position={[sf.x, sf.y, sf.z]} rotation={[0, sf.heading, 0]}>
-        {/* Pit Building + Glass Race Control Tower */}
-        <mesh position={[16.5, 3.0, -14]}>
-          <boxGeometry args={[8.0, 6.0, 48]} />
-          <meshStandardMaterial color="#1e293b" metalness={0.38} roughness={0.42} />
-        </mesh>
-        {/* Illuminated Team Pit Garage Bays along Pit Lane */}
-        <mesh position={[12.45, 1.45, -14]}>
-          <boxGeometry args={[0.18, 2.6, 44]} />
-          <meshStandardMaterial color="#0f172a" emissive="#38bdf8" emissiveIntensity={0.25} />
-        </mesh>
-        <mesh position={[13.2, 6.8, -4]}>
-          <boxGeometry args={[4.8, 2.8, 12.5]} />
-          <meshStandardMaterial color="#0f172a" metalness={0.85} roughness={0.14} />
-        </mesh>
-        {/* Terraced Main Grandstand with colorful crowd seating across pit wall */}
-        <mesh position={[-17.2, 3.2, -12]} rotation={[0, 0, -0.26]}>
-          <boxGeometry args={[8.4, 5.2, 46]} />
-          <meshStandardMaterial map={grandstandTex} roughness={0.72} metalness={0.05} />
-        </mesh>
-        <mesh position={[-15.8, 7.2, -12]}>
-          <boxGeometry args={[10.2, 0.35, 48]} />
-          <meshStandardMaterial color="#e2e8f0" roughness={0.35} metalness={0.45} />
-        </mesh>
-      </group>
-
-      {/* Instanced Trackside Lighting Pylons */}
-      <instancedMesh frustumCulled={false} ref={pylonInstRef} args={[undefined, undefined, pylonCount]}>
-        <cylinderGeometry args={[0.12, 0.22, 9.6, 8]} />
-        <meshStandardMaterial color="#64748b" metalness={0.68} roughness={0.28} />
-      </instancedMesh>
-
-      {/* Natural Multi-Part Circuit Trees (Trunks + Multi-Tone Rounded Foliage) */}
-      <instancedMesh frustumCulled={false} ref={trunkInstRef} args={[undefined, undefined, treeCount]}>
-        <cylinderGeometry args={[0.26, 0.42, 2.6, 7]} />
-        <meshStandardMaterial color="#4a3728" roughness={0.95} />
-      </instancedMesh>
-      <instancedMesh frustumCulled={false} ref={canopyInstRef} args={[undefined, undefined, treeCount]}>
-        <sphereGeometry args={[1.85, 12, 10]} />
-        <meshStandardMaterial roughness={0.9} metalness={0.02} />
-      </instancedMesh>
 
       {/* Instanced Dynamic Rain Particles */}
       <instancedMesh frustumCulled={false} ref={rainInstRef} args={[undefined, undefined, rainCount]} visible={false}>
@@ -1415,6 +1280,19 @@ function BroadcastCameraAndAtmosphere({
   );
 }
 
+class SilentPropBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    return this.state.hasError ? null : this.props.children;
+  }
+}
+
 export function TrackScene3D({
   simClient,
   circuitId,
@@ -1449,6 +1327,15 @@ export function TrackScene3D({
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} simClient={simClient} />
           </Suspense>
+          <SilentPropBoundary>
+            <Suspense fallback={null}>
+              <CircuitModularArchitectureGLB
+                circuit={circuit}
+                trackScale={TRACK_SCALE}
+                batterySaver={batterySaver}
+              />
+            </Suspense>
+          </SilentPropBoundary>
           <Suspense fallback={null}>
             <RacingCarsRB22Instanced
               simClient={simClient}

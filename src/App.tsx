@@ -91,7 +91,7 @@ export function App() {
         loadActiveLeague(),
         listSavedRaces(),
       ]);
-      const loadedSeason = await loadActiveSeason('mclaren', loadedLeague);
+      const loadedSeason = await loadActiveSeason('redbull', loadedLeague);
       if (!mounted) return;
       setSettings(loadedSettings);
       setLeague(loadedLeague);

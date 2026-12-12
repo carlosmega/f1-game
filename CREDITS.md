@@ -14,6 +14,14 @@ El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los sigu
 - **Grava 1K**: `public/textures/gravel_diff.webp`, `public/textures/gravel_nor.webp` — [*"Gravelly Sand"*](https://polyhaven.com/a/gravelly_sand) (Poly Haven)
 - **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/)
 
+## Activos Modulares 3D `.glb` de Pista (Poly Haven Fotogrametría)
+- **Torres de Reflectores**: `public/models/track-floodlight.glb` — [*"Flood Lights"*](https://polyhaven.com/a/flood_lights)
+- **Barreras de Concreto FIA**: `public/models/track-barrier.glb` — [*"Concrete Road Barrier 02"*](https://polyhaven.com/a/concrete_road_barrier_02)
+- **Pilas de Llantas de Contención**: `public/models/track-tyre.glb` — [*"Old Tyre"*](https://polyhaven.com/a/old_tyre)
+- **Vallas Perimetrales FIA**: `public/models/track-fence.glb` — [*"Modular Chainlink Fence"*](https://polyhaven.com/a/modular_chainlink_fence)
+- **Árboles 3D por Bioma**: `public/models/track-tree-jacaranda.glb` ([*"Jacaranda Tree"*](https://polyhaven.com/a/jacaranda_tree) para CDMX, Interlagos y Mónaco) y `public/models/track-tree-pine.glb` ([*"Pine Tree 01"*](https://polyhaven.com/a/pine_tree_01) para Spa, Silverstone y Monza)
+- **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/) (optimizados a `.glb` Meshopt para renderizado instanciado en GPU).
+
 ## Trazados GPS de Circuitos FIA
 - **Archivo**: `src/engine/circuitGpsData.ts`
 - **Fuente**: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (`mx-1962`, `gb-1948`, `it-1922`, `be-1925`, `br-1940`, `mc-1929`)

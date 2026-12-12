@@ -155,7 +155,7 @@ export function parseLeagueJSON(rawJson: string): CustomLeagueConfig {
 }
 
 export function createDefaultSeason(
-  playerTeamId = 'mclaren',
+  playerTeamId = 'redbull',
   league?: CustomLeagueConfig
 ): SeasonSaveData {
   const drivers = league?.drivers ?? getActiveDrivers();
@@ -188,12 +188,27 @@ export function createDefaultSeason(
 }
 
 export async function loadActiveSeason(
-  playerTeamId = 'mclaren',
+  playerTeamId = 'redbull',
   league?: CustomLeagueConfig
 ): Promise<SeasonSaveData> {
   try {
     const existing = await db.seasons.get('season-2026-main');
-    if (existing) return existing;
+    if (existing) {
+      // One-time migration for returning users who never started a season after switching default to Red Bull
+      const migrationKey = 'apex26_default_rbr_v1';
+      if (
+        typeof window !== 'undefined' &&
+        !window.localStorage.getItem(migrationKey) &&
+        existing.playerTeamId === 'mclaren' &&
+        existing.completedRaces.length === 0
+      ) {
+        window.localStorage.setItem(migrationKey, '1');
+        const migrated = { ...existing, playerTeamId: 'redbull', updatedAt: Date.now() };
+        await db.seasons.put(migrated);
+        return migrated;
+      }
+      return existing;
+    }
     const fresh = createDefaultSeason(playerTeamId, league);
     await db.seasons.put(fresh);
     return fresh;

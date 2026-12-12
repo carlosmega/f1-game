@@ -17,6 +17,17 @@ export function useRB22GLTF() {
   });
 }
 
+/**
+ * Shared loader hook for the 28.7K-triangle Meshopt-simplified track LOD of the real RB22 model
+ * (`f1-2026-rb22-lod.glb`), used via GPU InstancedMesh for all 20 cars on track at 60 FPS.
+ * Derived from "2026 Redbull RB22" by Tyler_Dave (Sketchfab), licensed under CC BY 4.0.
+ */
+export function useRB22LodGLTF() {
+  return useLoader(GLTFLoader, '/models/f1-2026-rb22-lod.glb', (loader) => {
+    loader.setMeshoptDecoder(MeshoptDecoder);
+  });
+}
+
 export interface RB22CarInstanceProps {
   team: TeamDefinition;
   compound: TyreCompound;

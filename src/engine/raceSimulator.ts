@@ -134,8 +134,8 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     const aiPlan = buildAiPitPlan(circuit, compound, rng);
     const spec = COMPOUND_SPECS[compound];
     const startTemp = (spec.optTempMin + spec.optTempMax) * 0.5 - 4;
-    // Stagger cars slightly behind the start line at grid spacing (~0.0022 lap per slot)
-    const gridOffset = idx * 0.0024;
+    // Authentic F1 2x2 staggered starting grid spacing (~0.0052 lap per slot = clean separation)
+    const gridOffset = idx * 0.0052;
 
     return {
       driverId: driver.id,
@@ -155,8 +155,8 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
       currentLapTime: 0,
       lastLapTime: 0,
       bestLapTime: 0,
-      gapToLeader: idx * 0.22,
-      interval: idx === 0 ? 0 : 0.22,
+      gapToLeader: idx * 0.42,
+      interval: idx === 0 ? 0 : 0.42,
       speedKmh: 0,
       compound,
       tyreWear: 0,
@@ -551,39 +551,43 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       dtSec,
     });
 
-    // Small per-tick driver consistency jitter
+    // Small per-tick driver consistency jitter + realistic straight acceleration vs corner braking
     const consistencyNoise = (100 - driver.consistency) * 0.002 * rng.gaussian();
-    let progressDelta = (dtSec / step.effectiveLapTimeSec) * (1 - consistencyNoise);
+    const cornerSpeedCurve = point.isStraight
+      ? 1.15
+      : Math.max(0.68, 0.94 - point.curvature * 0.28);
+    let progressDelta = (dtSec / step.effectiveLapTimeSec) * cornerSpeedCurve * (1 - consistencyNoise);
 
-    // Safety Car bunching logic: trailing cars catch up slightly, leader holds SC pace
+    // Safety Car bunching logic: trailing cars close smoothly while keeping realistic ~1.1s spacing
     if (state.flag === 'SC' && car.position > 1) {
       const ahead = ordered[car.position - 2];
       const gap = (ahead.totalProgress - car.totalProgress) * refLap;
-      if (gap > 1.3) {
+      if (gap > 1.6) {
         progressDelta *= 1.12;
-      } else if (gap < 0.65) {
-        progressDelta *= 0.9;
+      } else if (gap < 0.95) {
+        progressDelta *= 0.86;
       }
     }
 
-    // Overtaking / Blocking physics against car directly ahead
+    // Overtaking / Blocking physics against car directly ahead (realistic minimum physical clearance)
     if (car.position > 1 && state.flag === 'GREEN') {
       const ahead = ordered[car.position - 2];
       if (!ahead.inPitLane && !ahead.finished) {
+        const minFollowProgress = 0.0038; // ~0.3s / ~16m safe close-following gap
         const nextProg = car.totalProgress + progressDelta;
-        if (nextProg > ahead.totalProgress - 0.001) {
+        if (nextProg > ahead.totalProgress - minFollowProgress * 0.55) {
           const paceAdv = (car.speedKmh - ahead.speedKmh) / 35;
           const overtakeBonus =
-            (step.overrideActive ? 0.45 : 0) +
-            (step.activeAero === 'X' && point.isStraight ? 0.18 : 0) +
+            (step.overrideActive ? 0.48 : 0) +
+            (step.activeAero === 'X' && point.isStraight ? 0.2 : 0) +
             (driver.racecraft - 90) * 0.015;
           const passChance = Math.max(
             0.05,
             Math.min(0.95, circuit.overtakingFactor * 0.55 + paceAdv * 0.25 + overtakeBonus)
           );
           if (rng.next() > passChance) {
-            // Stuck behind car ahead in dirty air
-            progressDelta = Math.max(0, ahead.totalProgress - 0.0018 - car.totalProgress);
+            // Hold realistic close-following gap behind car ahead in dirty air
+            progressDelta = Math.max(0, ahead.totalProgress - minFollowProgress - car.totalProgress);
           } else if (car.isPlayer || ahead.isPlayer) {
             addEvent(state, {
               type: 'OVERTAKE',

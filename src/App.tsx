@@ -1,22 +1,17 @@
 import {
-  Activity,
-  Cpu,
+  ChevronLeft,
+  ChevronRight,
   Flag,
   ListOrdered,
-  Radio,
-  Sliders,
   Sparkles,
   Trophy,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CompactPitWallDock } from './components/CompactPitWallDock';
 import { HeaderBar } from './components/HeaderBar';
-import { MonteCarloPanel } from './components/MonteCarloPanel';
 import { PreRaceSetup } from './components/PreRaceSetup';
-import { RaceControlFeed } from './components/RaceControlFeed';
 import { SeasonManager } from './components/SeasonManager';
-import { StrategyDeck } from './components/StrategyDeck';
 import { TacticalMap2D } from './components/TacticalMap2D';
-import { TelemetryPanel } from './components/TelemetryPanel';
 import { TimingTower } from './components/TimingTower';
 import { TrackScene3D } from './components/TrackScene3D';
 import { getCircuitById } from './engine/circuits';
@@ -53,9 +48,6 @@ const CarPrototypeModal = lazy(() =>
   import('./prototype/CarPrototypeModal').then((m) => ({ default: m.CarPrototypeModal }))
 );
 
-type CenterAnalyticsTab = 'MONTE_CARLO' | 'TELEMETRY' | 'FEED';
-type MobileTab = 'STRATEGY' | 'MONTE_CARLO' | 'TELEMETRY' | 'TIMING' | 'FEED';
-
 export function App() {
   const simClientRef = useRef<SimWorkerClient | null>(null);
   if (!simClientRef.current) {
@@ -72,8 +64,9 @@ export function App() {
   const [mcResult, setMcResult] = useState<MonteCarloResult | null>(null);
   const [mcLoading, setMcLoading] = useState(false);
 
-  const [centerTab, setCenterTab] = useState<CenterAnalyticsTab>('MONTE_CARLO');
-  const [mobileTab, setMobileTab] = useState<MobileTab>('STRATEGY');
+  const [showTower, setShowTower] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const [showSetup, setShowSetup] = useState(false);
   const [showSeason, setShowSeason] = useState(false);
   const [showPrototype, setShowPrototype] = useState(() =>
@@ -124,7 +117,6 @@ export function App() {
     };
   }, [simClient]);
 
-  // Clean up Web Worker on full unmount
   useEffect(() => {
     return () => {
       simClientRef.current?.dispose();
@@ -163,7 +155,6 @@ export function App() {
     [raceState?.selectedDriverId, settings.monteCarloIterations, simClient]
   );
 
-  // Trigger initial Monte Carlo snapshot whenever a new race initializes
   const raceId = raceState?.raceId;
   useEffect(() => {
     if (!raceId || !selectedDriverId) return;
@@ -367,228 +358,127 @@ export function App() {
         saveFlash={saveFlash}
       />
 
-      {/* Main Pit Wall Workspace */}
-      <main className="pitwall-grid">
-        {/* Column 1: Live 20-Car Timing Tower (always visible on desktop, tab on mobile) */}
-        <div className={`col-timing ${mobileTab === 'TIMING' ? 'mobile-show' : ''}`}>
-          <TimingTower
-            raceState={raceState}
-            selectedDriverId={selectedDriverId}
-            onSelectDriver={handleSelectDriver}
-          />
-        </div>
+      {/* Full-Bleed Cinema Race Stage (90%+ screen visibility with floating broadcast HUD) */}
+      <main className="cinema-stage">
+        {/* Background Full-Viewport 3D / 2D Track */}
+        <section className="stage-viewport" aria-label="Visualización de Carrera a Pantalla Completa">
+          {showPrototype || showSetup ? (
+            <div className="webgl-fallback">
+              <span>Vista de pista pausada mientras inspeccionas el monoplaza 3D</span>
+            </div>
+          ) : settings.renderMode === '3D' ? (
+            <TrackScene3D
+              simClient={simClient}
+              circuitId={raceState.circuitId}
+              selectedDriverId={selectedDriverId}
+              cameraMode={settings.cameraMode}
+              batterySaver={settings.batterySaver}
+              paused={simSpeed === 0 && raceState.status === 'RACING'}
+              onFallback2D={() => handleUpdateSettings({ ...settings, renderMode: '2D' })}
+            />
+          ) : (
+            <TacticalMap2D
+              simClient={simClient}
+              circuitId={raceState.circuitId}
+              selectedDriverId={selectedDriverId}
+              onSelectDriver={handleSelectDriver}
+            />
+          )}
+        </section>
 
-        {/* Column 2: 3D/2D Track Viewport + Analytics Deck */}
-        <div className="col-center">
-          <section className="track-viewport-card" aria-label="Visualización de Carrera">
-            {showPrototype || showSetup ? (
-              <div className="webgl-fallback">
-                <span>Vista de pista pausada mientras inspeccionas el monoplaza 3D</span>
-              </div>
-            ) : settings.renderMode === '3D' ? (
-              <TrackScene3D
-                simClient={simClient}
-                circuitId={raceState.circuitId}
-                selectedDriverId={selectedDriverId}
-                cameraMode={settings.cameraMode}
-                batterySaver={settings.batterySaver}
-                onFallback2D={() =>
-                  handleUpdateSettings({ ...settings, renderMode: '2D' })
-                }
-              />
-            ) : (
-              <TacticalMap2D
-                simClient={simClient}
-                circuitId={raceState.circuitId}
+        {/* Floating Collapsible F1 TV Left Timing Tower Overlay */}
+        <div className={`floating-tower-wrap ${showTower ? 'expanded' : 'collapsed'}`}>
+          <button
+            type="button"
+            className="tower-toggle-chip"
+            onClick={() => setShowTower((v) => !v)}
+            title={showTower ? 'Ocultar torre de tiempos para vista completa' : 'Mostrar torre de tiempos'}
+          >
+            <ListOrdered size={13} />
+            <span>Tiempos</span>
+            {showTower ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
+          </button>
+
+          {showTower && (
+            <div className="floating-tower-body">
+              <TimingTower
+                raceState={raceState}
                 selectedDriverId={selectedDriverId}
                 onSelectDriver={handleSelectDriver}
               />
-            )}
+            </div>
+          )}
+        </div>
 
-            {/* Floating Pre-Race Overlay CTA */}
-            {raceState.status === 'PRE_RACE' && (
-              <div className="viewport-overlay-banner">
-                <div>
-                  <span className="ov-kicker">
-                    {circuit.flag} {circuit.name} · {circuit.laps} VUELTAS
+        {/* Pre-Race Floating Hero Launch Banner */}
+        {raceState.status === 'PRE_RACE' && (
+          <div className="stage-banner">
+            <div>
+              <span className="ov-kicker">
+                {circuit.flag} {circuit.name} · {circuit.laps} VUELTAS
+              </span>
+              <strong>Parrilla formada — Ajusta estrategia o arranca el Gran Premio</strong>
+            </div>
+            <div className="ov-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setShowSetup(true)}
+              >
+                <Sparkles size={14} /> Garaje 3D
+              </button>
+              <button type="button" className="btn-start-gp" onClick={handleStartRace}>
+                <Flag size={14} /> INICIAR CARRERA
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Post-Race Checkered Flag Podium Banner */}
+        {raceState.status === 'FINISHED' && (
+          <div className="stage-banner finish-banner">
+            <div>
+              <span className="ov-kicker">BANDERA A CUADROS · PUNTOS GUARDADOS EN TEMPORADA</span>
+              <div className="podium-strip">
+                {podium.map((c, i) => (
+                  <span key={c.driverId} className="podium-chip">
+                    <b>P{i + 1}</b> {c.code}
                   </span>
-                  <strong>Parrilla formada — Ajusta tu estrategia o inspecciona el monoplaza 2026</strong>
-                </div>
-                <div className="ov-actions">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => setShowSetup(true)}
-                  >
-                    <Sparkles size={14} /> Garaje 3D / Configurar
-                  </button>
-                  <button type="button" className="btn-start-gp" onClick={handleStartRace}>
-                    <Flag size={14} /> INICIAR CARRERA
-                  </button>
-                </div>
+                ))}
               </div>
-            )}
-
-            {/* Post-Race Checkered Flag Podium Banner */}
-            {raceState.status === 'FINISHED' && (
-              <div className="viewport-overlay-banner finish-banner">
-                <div>
-                  <span className="ov-kicker">BANDERA A CUADROS · PUNTOS GUARDADOS EN TEMPORADA</span>
-                  <div className="podium-strip">
-                    {podium.map((c, i) => (
-                      <span key={c.driverId} className="podium-chip">
-                        <b>P{i + 1}</b> {c.code}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <div className="ov-actions">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => setShowSeason(true)}
-                  >
-                    <Trophy size={14} /> Clasificación
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-start-gp"
-                    onClick={() => setShowSetup(true)}
-                  >
-                    Siguiente Gran Premio
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Desktop Analytics Tabs below the 3D/2D viewport */}
-          <section className="analytics-dock">
-            <div className="dock-tabs">
+            </div>
+            <div className="ov-actions">
               <button
                 type="button"
-                className={centerTab === 'MONTE_CARLO' ? 'active' : ''}
-                onClick={() => setCenterTab('MONTE_CARLO')}
+                className="btn-secondary"
+                onClick={() => setShowSeason(true)}
               >
-                <Cpu size={14} /> Monte Carlo
+                <Trophy size={14} /> Clasificación
               </button>
               <button
                 type="button"
-                className={centerTab === 'TELEMETRY' ? 'active' : ''}
-                onClick={() => setCenterTab('TELEMETRY')}
+                className="btn-start-gp"
+                onClick={() => setShowSetup(true)}
               >
-                <Activity size={14} /> Telemetría uPlot
-              </button>
-              <button
-                type="button"
-                className={centerTab === 'FEED' ? 'active' : ''}
-                onClick={() => setCenterTab('FEED')}
-              >
-                <Radio size={14} /> Clima & Radio ({raceState.events.length})
+                Siguiente GP
               </button>
             </div>
-
-            <div className="dock-body">
-              {centerTab === 'MONTE_CARLO' && (
-                <MonteCarloPanel
-                  result={mcResult}
-                  loading={mcLoading}
-                  onRunSimulation={() => void runMonteCarlo()}
-                  onApplyRecommendation={handleApplyMc}
-                />
-              )}
-              {centerTab === 'TELEMETRY' && (
-                <TelemetryPanel raceState={raceState} selectedDriverId={selectedDriverId} />
-              )}
-              {centerTab === 'FEED' && (
-                <RaceControlFeed
-                  raceState={raceState}
-                  onTriggerSafetyCar={(type) => simClient.triggerSafetyCar(type)}
-                />
-              )}
-            </div>
-          </section>
-        </div>
-
-        {/* Column 3: Mobile-First Strategy Deck */}
-        <div className={`col-strategy ${mobileTab === 'STRATEGY' ? 'mobile-show' : ''}`}>
-          <StrategyDeck
-            raceState={raceState}
-            selectedDriverId={selectedDriverId}
-            onSelectDriver={handleSelectDriver}
-            onUpdateCommand={handleUpdateCommand}
-          />
-        </div>
-
-        {/* Mobile-only conditional secondary panels */}
-        {mobileTab === 'MONTE_CARLO' && (
-          <div className="mobile-only-panel">
-            <MonteCarloPanel
-              result={mcResult}
-              loading={mcLoading}
-              onRunSimulation={() => void runMonteCarlo()}
-              onApplyRecommendation={handleApplyMc}
-            />
           </div>
         )}
-        {mobileTab === 'TELEMETRY' && (
-          <div className="mobile-only-panel">
-            <TelemetryPanel raceState={raceState} selectedDriverId={selectedDriverId} />
-          </div>
-        )}
-        {mobileTab === 'FEED' && (
-          <div className="mobile-only-panel">
-            <RaceControlFeed
-              raceState={raceState}
-              onTriggerSafetyCar={(type) => simClient.triggerSafetyCar(type)}
-            />
-          </div>
-        )}
+
+        {/* Bottom Compact F1 Manager Command Dock + Contextual Floating Popovers */}
+        <CompactPitWallDock
+          raceState={raceState}
+          selectedDriverId={selectedDriverId}
+          mcResult={mcResult}
+          mcLoading={mcLoading}
+          onSelectDriver={handleSelectDriver}
+          onUpdateCommand={handleUpdateCommand}
+          onRunMonteCarlo={() => void runMonteCarlo()}
+          onApplyMonteCarlo={handleApplyMc}
+          onTriggerSafetyCar={(type) => simClient.triggerSafetyCar(type)}
+        />
       </main>
-
-      {/* Mobile Bottom Navigation Bar (iOS Safe-Area Aware) */}
-      <nav className="mobile-bottom-nav" aria-label="Navegación táctil del muro de boxes">
-        <button
-          type="button"
-          className={mobileTab === 'STRATEGY' ? 'active' : ''}
-          onClick={() => setMobileTab('STRATEGY')}
-        >
-          <Sliders size={18} />
-          <span>Estrategia</span>
-        </button>
-        <button
-          type="button"
-          className={mobileTab === 'MONTE_CARLO' ? 'active' : ''}
-          onClick={() => setMobileTab('MONTE_CARLO')}
-        >
-          <Cpu size={18} />
-          <span>Monte Carlo</span>
-        </button>
-        <button
-          type="button"
-          className={mobileTab === 'TELEMETRY' ? 'active' : ''}
-          onClick={() => setMobileTab('TELEMETRY')}
-        >
-          <Activity size={18} />
-          <span>Telemetría</span>
-        </button>
-        <button
-          type="button"
-          className={mobileTab === 'TIMING' ? 'active' : ''}
-          onClick={() => setMobileTab('TIMING')}
-        >
-          <ListOrdered size={18} />
-          <span>Tiempos</span>
-        </button>
-        <button
-          type="button"
-          className={mobileTab === 'FEED' ? 'active' : ''}
-          onClick={() => setMobileTab('FEED')}
-        >
-          <Radio size={18} />
-          <span>Clima</span>
-        </button>
-      </nav>
 
       {/* Modals */}
       {showSetup && (

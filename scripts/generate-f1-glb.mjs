@@ -3,8 +3,9 @@ import path from 'node:path';
 import * as THREE from 'three';
 
 /**
- * Generates a high-poly, smooth compound-curved F1 2026 .glb model
- * with clean UV coordinates for 2K PBR sponsor liveries, carbon weave, and Pirelli P-Zero sidewalls.
+ * Generates a realistic, muscular, compound-curved F1 2026 .glb model
+ * with true modern FIA proportions, solid closed wheel rims, sculpted seamless sidepods,
+ * curved front wing pylons, multi-element wings, cockpit steering wheel, and clean UV maps.
  * Outputs: public/models/f1-2026-pro.glb
  */
 
@@ -12,15 +13,6 @@ function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
-/**
- * Builds a smooth lofted BufferGeometry from longitudinal cross-section rings.
- * Each ring is an array of { x, y, z, u, v } points (same length across all rings).
- */
 function buildLoftGeometry(rings, closedLoop = true, capStart = true, capEnd = true) {
   const positions = [];
   const uvs = [];
@@ -93,7 +85,6 @@ function buildLoftGeometry(rings, closedLoop = true, capStart = true, capEnd = t
   return geo;
 }
 
-/** Smooth cubic interpolation along keyframed stations */
 function sampleStations(stations, z) {
   if (z >= stations[0].z) return stations[0];
   if (z <= stations[stations.length - 1].z) return stations[stations.length - 1];
@@ -102,7 +93,7 @@ function sampleStations(stations, z) {
     const b = stations[i + 1];
     if (z <= a.z && z >= b.z) {
       const rawT = (a.z - z) / (a.z - b.z);
-      const t = rawT * rawT * (3 - 2 * rawT); // smooth Hermite
+      const t = rawT * rawT * (3 - 2 * rawT);
       const out = { z };
       for (const k of Object.keys(a)) {
         if (k !== 'z') out[k] = lerp(a[k], b[k], t);
@@ -113,66 +104,58 @@ function sampleStations(stations, z) {
   return stations[0];
 }
 
-/** 1. Sculpted Lofted Monocoque + Nosecone + Airbox + Engine Cover */
-function createSculptedChassis() {
-  // Ordered from Nose Tip (+Z) to Gearbox Tail (-Z)
+/** 1. Low-slung sculpted F1 2026 Monocoque + Sleek Nosecone + Airbox + Engine Cover */
+function createSculptedChassis(zSteps = 64, radialSegs = 36) {
   const stations = [
-    { z: 2.66, halfW: 0.045, yBot: 0.19, yTop: 0.23, flatTop: 0.1, airbox: 0.0, cockpitDip: 0.0 },
-    { z: 2.52, halfW: 0.115, yBot: 0.175, yTop: 0.275, flatTop: 0.25, airbox: 0.0, cockpitDip: 0.0 },
-    { z: 2.20, halfW: 0.165, yBot: 0.165, yTop: 0.34, flatTop: 0.35, airbox: 0.0, cockpitDip: 0.0 },
-    { z: 1.72, halfW: 0.225, yBot: 0.155, yTop: 0.44, flatTop: 0.45, airbox: 0.0, cockpitDip: 0.0 },
-    { z: 1.20, halfW: 0.30, yBot: 0.13, yTop: 0.54, flatTop: 0.52, airbox: 0.0, cockpitDip: 0.0 },
-    { z: 0.72, halfW: 0.35, yBot: 0.12, yTop: 0.59, flatTop: 0.55, airbox: 0.0, cockpitDip: 0.02 },
-    { z: 0.42, halfW: 0.37, yBot: 0.12, yTop: 0.58, flatTop: 0.4, airbox: 0.0, cockpitDip: 0.22 },
-    { z: -0.05, halfW: 0.38, yBot: 0.12, yTop: 0.59, flatTop: 0.35, airbox: 0.0, cockpitDip: 0.26 },
-    { z: -0.34, halfW: 0.36, yBot: 0.12, yTop: 0.68, flatTop: 0.2, airbox: 0.24, cockpitDip: 0.0 },
-    { z: -0.52, halfW: 0.33, yBot: 0.13, yTop: 0.74, flatTop: 0.15, airbox: 0.25, cockpitDip: 0.0 },
-    { z: -0.92, halfW: 0.28, yBot: 0.14, yTop: 0.69, flatTop: 0.1, airbox: 0.16, cockpitDip: 0.0 },
-    { z: -1.42, halfW: 0.21, yBot: 0.15, yTop: 0.56, flatTop: 0.08, airbox: 0.06, cockpitDip: 0.0 },
-    { z: -1.82, halfW: 0.145, yBot: 0.17, yTop: 0.42, flatTop: 0.08, airbox: 0.0, cockpitDip: 0.0 },
-    { z: -2.14, halfW: 0.085, yBot: 0.20, yTop: 0.33, flatTop: 0.1, airbox: 0.0, cockpitDip: 0.0 },
+    { z: 2.72, halfW: 0.055, yBot: 0.145, yTop: 0.185, flatTop: 0.25, airbox: 0.0, cockpitDip: 0.0 },
+    { z: 2.55, halfW: 0.125, yBot: 0.135, yTop: 0.235, flatTop: 0.42, airbox: 0.0, cockpitDip: 0.0 },
+    { z: 2.18, halfW: 0.175, yBot: 0.125, yTop: 0.315, flatTop: 0.48, airbox: 0.0, cockpitDip: 0.0 },
+    { z: 1.65, halfW: 0.245, yBot: 0.115, yTop: 0.435, flatTop: 0.55, airbox: 0.0, cockpitDip: 0.0 },
+    { z: 1.12, halfW: 0.32, yBot: 0.105, yTop: 0.535, flatTop: 0.58, airbox: 0.0, cockpitDip: 0.0 },
+    { z: 0.68, halfW: 0.365, yBot: 0.10, yTop: 0.585, flatTop: 0.55, airbox: 0.0, cockpitDip: 0.02 },
+    { z: 0.38, halfW: 0.385, yBot: 0.10, yTop: 0.58, flatTop: 0.42, airbox: 0.0, cockpitDip: 0.22 },
+    { z: -0.06, halfW: 0.395, yBot: 0.10, yTop: 0.59, flatTop: 0.36, airbox: 0.0, cockpitDip: 0.24 },
+    { z: -0.36, halfW: 0.375, yBot: 0.10, yTop: 0.69, flatTop: 0.2, airbox: 0.25, cockpitDip: 0.0 },
+    { z: -0.58, halfW: 0.345, yBot: 0.105, yTop: 0.75, flatTop: 0.16, airbox: 0.24, cockpitDip: 0.0 },
+    { z: -1.02, halfW: 0.29, yBot: 0.115, yTop: 0.68, flatTop: 0.12, airbox: 0.14, cockpitDip: 0.0 },
+    { z: -1.52, halfW: 0.215, yBot: 0.125, yTop: 0.53, flatTop: 0.1, airbox: 0.04, cockpitDip: 0.0 },
+    { z: -1.88, halfW: 0.145, yBot: 0.15, yTop: 0.39, flatTop: 0.08, airbox: 0.0, cockpitDip: 0.0 },
+    { z: -2.18, halfW: 0.085, yBot: 0.18, yTop: 0.31, flatTop: 0.1, airbox: 0.0, cockpitDip: 0.0 },
   ];
 
-  const zSteps = 64;
-  const radialSegs = 36;
   const rings = [];
 
   for (let i = 0; i <= zSteps; i++) {
     const t = i / zSteps;
-    const z = lerp(2.66, -2.14, t);
+    const z = lerp(2.72, -2.18, t);
     const st = sampleStations(stations, z);
     const midY = (st.yBot + st.yTop) * 0.5;
     const halfH = (st.yTop - st.yBot) * 0.5;
     const ring = [];
 
     for (let s = 0; s < radialSegs; s++) {
-      // Angle around cross-section: 0 = top center, PI/2 = +X right, PI = bottom center
       const ang = (s / radialSegs) * Math.PI * 2;
       const sinA = Math.sin(ang);
       const cosA = Math.cos(ang);
 
-      // Superellipse power makes lower tub fuller & upper nose smoothly crowned
-      const expX = cosA < 0 ? 0.78 : lerp(0.95, 0.75, st.flatTop);
-      const expY = cosA < 0 ? 0.8 : 0.92;
+      const expX = cosA < 0 ? 0.72 : lerp(0.92, 0.7, st.flatTop);
+      const expY = cosA < 0 ? 0.76 : 0.88;
       let x = Math.sign(sinA) * Math.pow(Math.abs(sinA), expX) * st.halfW;
       let y = midY + Math.sign(cosA) * Math.pow(Math.abs(cosA), expY) * halfH;
 
-      // Sculpted tall overhead roll-hoop airbox scoop around top center (cosA > 0.55)
-      if (st.airbox > 0 && cosA > 0.4) {
-        const crown = Math.pow((cosA - 0.4) / 0.6, 1.5);
+      if (st.airbox > 0 && cosA > 0.38) {
+        const crown = Math.pow((cosA - 0.38) / 0.62, 1.45);
         y += st.airbox * crown;
-        x *= 1 - 0.28 * crown;
+        x *= 1 - 0.32 * crown;
       }
 
-      // Recessed cockpit opening dip around driver zone
-      if (st.cockpitDip > 0 && cosA > 0.5) {
-        const dip = Math.pow((cosA - 0.5) / 0.5, 1.4);
+      if (st.cockpitDip > 0 && cosA > 0.48) {
+        const dip = Math.pow((cosA - 0.48) / 0.52, 1.35);
         y -= st.cockpitDip * dip;
       }
 
-      // Clean planar UV mapping: u along length (0 nose -> 1 tail), v wraps cleanly across top & sides
-      const u = (2.66 - z) / 4.8;
-      const v = 0.5 + (x / 0.42) * 0.45;
+      const u = (2.72 - z) / 4.9;
+      const v = 0.5 + (x / 0.44) * 0.45;
       ring.push({ x, y, z, u, v });
     }
     rings.push(ring);
@@ -181,25 +164,23 @@ function createSculptedChassis() {
   return buildLoftGeometry(rings, true, true, true);
 }
 
-/** 2. Sculpted Compound-Curved Undercut Sidepod (side = +1 right, -1 left) */
-function createSculptedSidepod(side) {
+/** 2. Fuller, seamless muscular F1 2026 Sidepods merging cleanly into chassis tub */
+function createSculptedSidepod(side, zSteps = 44, radialSegs = 28) {
   const stations = [
-    { z: 0.64, xIn: 0.25, xOut: 0.76, yBot: 0.28, yTop: 0.54, undercut: 0.14, gully: 0.0 },
-    { z: 0.50, xIn: 0.25, xOut: 0.80, yBot: 0.22, yTop: 0.55, undercut: 0.16, gully: 0.02 },
-    { z: 0.15, xIn: 0.24, xOut: 0.82, yBot: 0.16, yTop: 0.54, undercut: 0.15, gully: 0.04 },
-    { z: -0.35, xIn: 0.22, xOut: 0.79, yBot: 0.14, yTop: 0.50, undercut: 0.13, gully: 0.05 },
-    { z: -0.90, xIn: 0.18, xOut: 0.67, yBot: 0.14, yTop: 0.44, undercut: 0.11, gully: 0.03 },
-    { z: -1.42, xIn: 0.13, xOut: 0.44, yBot: 0.16, yTop: 0.37, undercut: 0.06, gully: 0.01 },
-    { z: -1.84, xIn: 0.09, xOut: 0.21, yBot: 0.18, yTop: 0.31, undercut: 0.02, gully: 0.0 },
+    { z: 0.68, xIn: 0.16, xOut: 0.77, yBot: 0.25, yTop: 0.55, undercut: 0.12, gully: 0.0 },
+    { z: 0.48, xIn: 0.16, xOut: 0.84, yBot: 0.17, yTop: 0.57, undercut: 0.14, gully: 0.02 },
+    { z: 0.12, xIn: 0.15, xOut: 0.86, yBot: 0.12, yTop: 0.56, undercut: 0.13, gully: 0.04 },
+    { z: -0.38, xIn: 0.14, xOut: 0.83, yBot: 0.11, yTop: 0.52, undercut: 0.12, gully: 0.05 },
+    { z: -0.92, xIn: 0.12, xOut: 0.71, yBot: 0.115, yTop: 0.46, undercut: 0.09, gully: 0.03 },
+    { z: -1.45, xIn: 0.10, xOut: 0.46, yBot: 0.13, yTop: 0.38, undercut: 0.05, gully: 0.01 },
+    { z: -1.88, xIn: 0.06, xOut: 0.20, yBot: 0.16, yTop: 0.31, undercut: 0.01, gully: 0.0 },
   ];
 
-  const zSteps = 42;
-  const radialSegs = 28;
   const rings = [];
 
   for (let i = 0; i <= zSteps; i++) {
     const t = i / zSteps;
-    const z = lerp(0.64, -1.84, t);
+    const z = lerp(0.68, -1.88, t);
     const st = sampleStations(stations, z);
     const midX = (st.xIn + st.xOut) * 0.5;
     const halfW = (st.xOut - st.xIn) * 0.5;
@@ -209,26 +190,23 @@ function createSculptedSidepod(side) {
 
     for (let s = 0; s < radialSegs; s++) {
       const ang = (s / radialSegs) * Math.PI * 2;
-      const sinA = Math.sin(ang); // +1 outer flank, -1 inner chassis side
-      const cosA = Math.cos(ang); // +1 top shoulder, -1 lower undercut
+      const sinA = Math.sin(ang);
+      const cosA = Math.cos(ang);
 
-      let lx = midX + Math.sign(sinA) * Math.pow(Math.abs(sinA), 0.72) * halfW;
-      let ly = midY + Math.sign(cosA) * Math.pow(Math.abs(cosA), 0.78) * halfH;
+      let lx = midX + Math.sign(sinA) * Math.pow(Math.abs(sinA), 0.68) * halfW;
+      let ly = midY + Math.sign(cosA) * Math.pow(Math.abs(cosA), 0.74) * halfH;
 
-      // Deep sculpted modern F1 lower undercut channel on outer lower quadrant
-      if (sinA > 0 && cosA < 0.15) {
-        const uFactor = Math.sin(Math.max(0, Math.min(1, (0.15 - cosA) / 1.15)) * Math.PI);
+      if (sinA > 0 && cosA < 0.1) {
+        const uFactor = Math.sin(Math.max(0, Math.min(1, (0.1 - cosA) / 1.1)) * Math.PI);
         lx -= st.undercut * uFactor * sinA;
       }
 
-      // Waterslide downwash gully on upper top face
       if (cosA > 0.45 && Math.abs(sinA) < 0.65) {
         ly -= st.gully * (1 - Math.abs(sinA) / 0.65) * ((cosA - 0.45) / 0.55);
       }
 
-      // Dedicated side-projected UVs: u = 0 front -> 1 rear, v = 0 bottom -> 1 top
-      const u = (0.64 - z) / 2.48;
-      const v = Math.max(0, Math.min(1, (ly - 0.14) / 0.44));
+      const u = (0.68 - z) / 2.56;
+      const v = Math.max(0, Math.min(1, (ly - 0.11) / 0.47));
       ring.push({ x: lx * side, y: ly, z, u, v });
     }
     if (side === -1) ring.reverse();
@@ -238,11 +216,11 @@ function createSculptedSidepod(side) {
   return buildLoftGeometry(rings, true, true, true);
 }
 
-/** 3. Curved Cambered Wing Element (with spoon profile & airfoil cross-section) */
+/** 3. Curved Cambered Wing Element */
 function createAirfoilWing({ span, chord, thickness, spoonDrop = 0, sweep = 0, arch = 0, segX = 28, segZ = 14 }) {
   const rings = [];
   for (let ix = 0; ix <= segX; ix++) {
-    const fx = (ix / segX) * 2 - 1; // -1..+1 across span
+    const fx = (ix / segX) * 2 - 1;
     const x = fx * (span * 0.5);
     const localChord = chord * (1 - 0.16 * fx * fx);
     const localZShift = -Math.abs(fx) * sweep;
@@ -251,8 +229,7 @@ function createAirfoilWing({ span, chord, thickness, spoonDrop = 0, sweep = 0, a
 
     for (let iz = 0; iz < segZ; iz++) {
       const ang = (iz / segZ) * Math.PI * 2;
-      // NACA-like cambered airfoil loop (leading edge at +chord/2, trailing at -chord/2)
-      const zNorm = Math.cos(ang) * 0.5; // +0.5 leading .. -0.5 trailing
+      const zNorm = Math.cos(ang) * 0.5;
       const camber = (0.25 - zNorm * zNorm) * thickness * 1.4;
       const yAirfoil = Math.sin(ang) * thickness * (0.65 + 0.5 * (zNorm + 0.5)) + camber;
       const z = zNorm * localChord + localZShift;
@@ -266,99 +243,98 @@ function createAirfoilWing({ span, chord, thickness, spoonDrop = 0, sweep = 0, a
   return buildLoftGeometry(rings, true, true, true);
 }
 
-/** 4. Sculpted Carbon Venturi Floor with Edge Scrolls */
+/** 4. Low-slung Carbon Venturi Floor */
 function createVenturiFloor() {
   const s = new THREE.Shape();
-  s.moveTo(-0.34, 1.42);
-  s.lineTo(0.34, 1.42);
-  s.lineTo(0.62, 1.05);
-  s.lineTo(0.84, 0.72);
-  s.lineTo(0.88, -0.95);
-  s.lineTo(0.70, -1.68);
-  s.lineTo(0.46, -2.06);
-  s.lineTo(-0.46, -2.06);
-  s.lineTo(-0.70, -1.68);
-  s.lineTo(-0.88, -0.95);
-  s.lineTo(-0.84, 0.72);
-  s.lineTo(-0.62, 1.05);
+  s.moveTo(-0.34, 1.38);
+  s.lineTo(0.34, 1.38);
+  s.lineTo(0.66, 0.98);
+  s.lineTo(0.89, 0.68);
+  s.lineTo(0.92, -0.96);
+  s.lineTo(0.72, -1.72);
+  s.lineTo(0.46, -2.08);
+  s.lineTo(-0.46, -2.08);
+  s.lineTo(-0.72, -1.72);
+  s.lineTo(-0.92, -0.96);
+  s.lineTo(-0.89, 0.68);
+  s.lineTo(-0.66, 0.98);
   s.closePath();
 
   const geo = new THREE.ExtrudeGeometry(s, {
-    depth: 0.036,
+    depth: 0.032,
     bevelEnabled: true,
     bevelSegments: 2,
-    bevelSize: 0.014,
-    bevelThickness: 0.01,
+    bevelSize: 0.012,
+    bevelThickness: 0.008,
   });
   geo.rotateX(-Math.PI / 2);
   geo.rotateY(Math.PI);
-  geo.translate(0, 0.085, 0);
+  geo.translate(0, 0.068, 0);
   geo.computeVertexNormals();
   return geo;
 }
 
-/** 5. Sculpted Dorsal Shark Fin with side UVs */
+/** 5. Sculpted Dorsal Shark Fin */
 function createSharkFin() {
   const s = new THREE.Shape();
   s.moveTo(-0.48, 0.94);
-  s.lineTo(-1.66, 0.87);
-  s.quadraticCurveTo(-1.86, 0.65, -1.94, 0.40);
-  s.lineTo(-0.48, 0.52);
+  s.lineTo(-1.68, 0.86);
+  s.quadraticCurveTo(-1.88, 0.64, -1.96, 0.38);
+  s.lineTo(-0.48, 0.50);
   s.closePath();
 
   const geo = new THREE.ExtrudeGeometry(s, {
-    depth: 0.026,
+    depth: 0.024,
     bevelEnabled: true,
     bevelSegments: 1,
-    bevelSize: 0.005,
-    bevelThickness: 0.005,
+    bevelSize: 0.004,
+    bevelThickness: 0.004,
   });
-  geo.translate(0, 0, -0.013);
+  geo.translate(0, 0, -0.012);
   geo.rotateY(-Math.PI / 2);
 
-  // Clean side planar UVs for shark fin number/sponsor
   const pos = geo.attributes.position;
   const uv = new Float32Array(pos.count * 2);
   for (let i = 0; i < pos.count; i++) {
     const z = pos.getZ(i);
     const y = pos.getY(i);
-    uv[i * 2] = (-0.48 - z) / 1.46;
-    uv[i * 2 + 1] = (y - 0.40) / 0.54;
+    uv[i * 2] = (-0.48 - z) / 1.48;
+    uv[i * 2 + 1] = (y - 0.38) / 0.56;
   }
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.computeVertexNormals();
   return geo;
 }
 
-/** 6. Curved FIA Halo Tube + Pylon */
+/** 6. Curved FIA Halo */
 function createHalo() {
   const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.27, 0.57, -0.22),
-    new THREE.Vector3(-0.30, 0.72, 0.14),
-    new THREE.Vector3(-0.18, 0.77, 0.46),
-    new THREE.Vector3(0, 0.78, 0.60),
-    new THREE.Vector3(0.18, 0.77, 0.46),
-    new THREE.Vector3(0.30, 0.72, 0.14),
-    new THREE.Vector3(0.27, 0.57, -0.22),
+    new THREE.Vector3(-0.27, 0.56, -0.22),
+    new THREE.Vector3(-0.30, 0.71, 0.14),
+    new THREE.Vector3(-0.18, 0.76, 0.46),
+    new THREE.Vector3(0, 0.77, 0.60),
+    new THREE.Vector3(0.18, 0.76, 0.46),
+    new THREE.Vector3(0.30, 0.71, 0.14),
+    new THREE.Vector3(0.27, 0.56, -0.22),
   ]);
-  return new THREE.TubeGeometry(curve, 36, 0.032, 12, false);
+  return new THREE.TubeGeometry(curve, 36, 0.031, 12, false);
 }
 
-/** 7. High-Res Rounded 18" Pirelli Tyre Profile (48 radial segments) */
+/** 7. Rounded 18" Pirelli Tyre Profile (closed inner bead so no transparent gap!) */
 function createPirelliTyre(radius, width) {
   const hw = width * 0.5;
-  const rRim = radius * 0.56;
+  const rRim = radius * 0.54;
   const pts = [
-    new THREE.Vector2(rRim, -hw * 0.96),
-    new THREE.Vector2(radius * 0.78, -hw),
+    new THREE.Vector2(rRim, -hw * 0.94),
+    new THREE.Vector2(radius * 0.76, -hw),
     new THREE.Vector2(radius * 0.93, -hw * 0.96),
     new THREE.Vector2(radius * 0.99, -hw * 0.84),
     new THREE.Vector2(radius, -hw * 0.68),
     new THREE.Vector2(radius, hw * 0.68),
     new THREE.Vector2(radius * 0.99, hw * 0.84),
     new THREE.Vector2(radius * 0.93, hw * 0.96),
-    new THREE.Vector2(radius * 0.78, hw),
-    new THREE.Vector2(rRim, hw * 0.96),
+    new THREE.Vector2(radius * 0.76, hw),
+    new THREE.Vector2(rRim, hw * 0.94),
   ];
   const geo = new THREE.LatheGeometry(pts, 44);
   geo.rotateZ(Math.PI / 2);
@@ -366,7 +342,7 @@ function createPirelliTyre(radius, width) {
   return geo;
 }
 
-/** Polar UV Disc for crisp radial "PIRELLI P ZERO" sidewall printing */
+/** Polar UV Disc for radial "PIRELLI P ZERO" sidewall */
 function createSidewallDisc(innerR, outerR) {
   const geo = new THREE.RingGeometry(innerR, outerR, 44, 1);
   const pos = geo.attributes.position;
@@ -403,24 +379,28 @@ function createSculptedEndplate(height, length, thickness) {
   return geo;
 }
 
-/** 2022-2026 Over-Wheel Carbon Wake Deflector Brow */
+/** Sleek Curved Over-Wheel Wake Brow */
 function createWheelBrow() {
   const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.06, 0.36),
-    new THREE.Vector3(0, 0.32, 0.25),
-    new THREE.Vector3(0, 0.42, 0.0),
-    new THREE.Vector3(0, 0.34, -0.22),
+    new THREE.Vector3(0, 0.08, 0.35),
+    new THREE.Vector3(0, 0.32, 0.24),
+    new THREE.Vector3(0, 0.41, 0.0),
+    new THREE.Vector3(0, 0.33, -0.22),
   ]);
-  const geo = new THREE.TubeGeometry(curve, 16, 0.022, 6, false);
-  geo.scale(3.4, 1, 1);
+  const geo = new THREE.TubeGeometry(curve, 16, 0.02, 6, false);
+  geo.scale(3.1, 1, 1);
   geo.computeVertexNormals();
   return geo;
 }
 
-/**
- * Pure minimal GLB 2.0 binary writer (zero browser FileReader dependencies, runs natively in Node.js!)
- * Exports named meshes with POSITION, NORMAL, TEXCOORD_0, and indices + exact local transforms.
- */
+/** Curved Aerodynamic Wing Mirror Housing */
+function createAeroMirror() {
+  const geo = new THREE.SphereGeometry(0.068, 16, 12);
+  geo.scale(1.45, 0.62, 1.05);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function exportSceneToGLB(meshes) {
   const bufferChunks = [];
   let byteOffset = 0;
@@ -460,7 +440,6 @@ function exportSceneToGLB(meshes) {
     const normArr = new Float32Array(normAttr.array);
     const uvArr = uvAttr ? new Float32Array(uvAttr.array) : new Float32Array((posArr.length / 3) * 2);
 
-    // Compute min/max for POSITION accessor (required by glTF 2.0 spec)
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < posArr.length; i += 3) {
@@ -475,37 +454,14 @@ function exportSceneToGLB(meshes) {
     const uvBV = appendBufferView(uvArr, 34962);
 
     const posAcc = accessors.length;
-    accessors.push({
-      bufferView: posBV,
-      componentType: 5126,
-      count: posArr.length / 3,
-      type: 'VEC3',
-      min,
-      max,
-    });
-
+    accessors.push({ bufferView: posBV, componentType: 5126, count: posArr.length / 3, type: 'VEC3', min, max });
     const normAcc = accessors.length;
-    accessors.push({
-      bufferView: normBV,
-      componentType: 5126,
-      count: normArr.length / 3,
-      type: 'VEC3',
-    });
-
+    accessors.push({ bufferView: normBV, componentType: 5126, count: normArr.length / 3, type: 'VEC3' });
     const uvAcc = accessors.length;
-    accessors.push({
-      bufferView: uvBV,
-      componentType: 5126,
-      count: uvArr.length / 2,
-      type: 'VEC2',
-    });
+    accessors.push({ bufferView: uvBV, componentType: 5126, count: uvArr.length / 2, type: 'VEC2' });
 
     const primitive = {
-      attributes: {
-        POSITION: posAcc,
-        NORMAL: normAcc,
-        TEXCOORD_0: uvAcc,
-      },
+      attributes: { POSITION: posAcc, NORMAL: normAcc, TEXCOORD_0: uvAcc },
       mode: 4,
     };
 
@@ -546,7 +502,7 @@ function exportSceneToGLB(meshes) {
   const binBuffer = Buffer.concat(bufferChunks);
 
   const gltf = {
-    asset: { version: '2.0', generator: 'APEX26-F1-2026-Sculptor' },
+    asset: { version: '2.0', generator: 'APEX26-F1-2026-Sculptor-v2' },
     scene: 0,
     scenes: [{ name: 'F1_2026_Pro', nodes: nodes.map((_, i) => i) }],
     nodes,
@@ -564,22 +520,23 @@ function exportSceneToGLB(meshes) {
 
   const totalLength = 12 + 8 + jsonBuf.length + 8 + binBuffer.length;
   const header = Buffer.alloc(12);
-  header.writeUInt32LE(0x46546c67, 0); // "glTF"
+  header.writeUInt32LE(0x46546c67, 0);
   header.writeUInt32LE(2, 4);
   header.writeUInt32LE(totalLength, 8);
 
   const jsonHeader = Buffer.alloc(8);
   jsonHeader.writeUInt32LE(jsonBuf.length, 0);
-  jsonHeader.writeUInt32LE(0x4e4f534a, 4); // "JSON"
+  jsonHeader.writeUInt32LE(0x4e4f534a, 4);
 
   const binHeader = Buffer.alloc(8);
   binHeader.writeUInt32LE(binBuffer.length, 0);
-  binHeader.writeUInt32LE(0x004e4942, 4); // "BIN\0"
+  binHeader.writeUInt32LE(0x004e4942, 4);
 
   return Buffer.concat([header, jsonHeader, jsonBuf, binHeader, binBuffer]);
 }
 
-// Assemble full sculpted F1 2026 Pro Model parts
+const mirrorGeo = createAeroMirror();
+
 const parts = [
   { name: 'Body_Chassis', geometry: createSculptedChassis() },
   { name: 'Body_Sidepod_R', geometry: createSculptedSidepod(1) },
@@ -589,239 +546,213 @@ const parts = [
   { name: 'Halo_Carbon', geometry: createHalo() },
   {
     name: 'Halo_Pillar',
-    geometry: new THREE.CylinderGeometry(0.018, 0.026, 0.25, 12),
-    position: [0, 0.65, 0.62],
+    geometry: new THREE.CylinderGeometry(0.017, 0.025, 0.25, 12),
+    position: [0, 0.64, 0.62],
     rotation: [0.42, 0, 0],
   },
-  // Cockpit dark interior tub & headrest
+  // Cockpit dark tub & steering wheel
   {
     name: 'Cockpit_Interior',
     geometry: new THREE.BoxGeometry(0.42, 0.22, 0.82),
-    position: [0, 0.44, 0.14],
+    position: [0, 0.42, 0.14],
   },
-  // Sidepod Radiator Intake Cores
+  {
+    name: 'Steering_Wheel',
+    geometry: new THREE.BoxGeometry(0.24, 0.12, 0.04),
+    position: [0, 0.56, 0.42],
+    rotation: [-0.32, 0, 0],
+  },
+  // Sidepod Radiator Intakes (contoured dark apertures)
   {
     name: 'Intake_L',
-    geometry: new THREE.BoxGeometry(0.42, 0.16, 0.10),
-    position: [-0.50, 0.41, 0.62],
+    geometry: new THREE.BoxGeometry(0.44, 0.17, 0.10),
+    position: [-0.48, 0.41, 0.64],
   },
   {
     name: 'Intake_R',
-    geometry: new THREE.BoxGeometry(0.42, 0.16, 0.10),
-    position: [0.50, 0.41, 0.62],
+    geometry: new THREE.BoxGeometry(0.44, 0.17, 0.10),
+    position: [0.48, 0.41, 0.64],
   },
-  // Overhead Airbox Scoop Aperture
   {
     name: 'Intake_Airbox',
-    geometry: new THREE.CylinderGeometry(0.095, 0.11, 0.08, 16),
-    position: [0, 0.87, -0.35],
+    geometry: new THREE.CylinderGeometry(0.092, 0.108, 0.08, 16),
+    position: [0, 0.87, -0.36],
     rotation: [Math.PI / 2 - 0.15, 0, 0],
   },
-  // Wing Mirrors on Twin Aero Stalks
-  {
-    name: 'Mirror_L',
-    geometry: new THREE.BoxGeometry(0.15, 0.065, 0.11),
-    position: [-0.56, 0.62, 0.36],
-  },
-  {
-    name: 'Mirror_R',
-    geometry: new THREE.BoxGeometry(0.15, 0.065, 0.11),
-    position: [0.56, 0.62, 0.36],
-  },
+  // Sculpted Aerodynamic Mirrors & Thin Carbon Stalks
+  { name: 'Mirror_L', geometry: mirrorGeo, position: [-0.57, 0.61, 0.36] },
+  { name: 'Mirror_R', geometry: mirrorGeo, position: [0.57, 0.61, 0.36] },
   {
     name: 'MirrorStalk_L',
-    geometry: new THREE.BoxGeometry(0.24, 0.014, 0.045),
-    position: [-0.44, 0.56, 0.36],
-    rotation: [0, 0, 0.42],
+    geometry: new THREE.BoxGeometry(0.24, 0.01, 0.032),
+    position: [-0.45, 0.56, 0.36],
+    rotation: [0, 0, 0.38],
   },
   {
     name: 'MirrorStalk_R',
-    geometry: new THREE.BoxGeometry(0.24, 0.014, 0.045),
-    position: [0.44, 0.56, 0.36],
-    rotation: [0, 0, -0.42],
+    geometry: new THREE.BoxGeometry(0.24, 0.01, 0.032),
+    position: [0.45, 0.56, 0.36],
+    rotation: [0, 0, -0.38],
   },
   // T-Cam Broadcast Pod
-  {
-    name: 'TCam_Stem',
-    geometry: new THREE.BoxGeometry(0.036, 0.12, 0.075),
-    position: [0, 1.01, -0.46],
-  },
-  {
-    name: 'TCam_Bar',
-    geometry: new THREE.BoxGeometry(0.38, 0.036, 0.055),
-    position: [0, 1.07, -0.46],
-  },
-  // Driver Helmet + Metallic Visor
+  { name: 'TCam_Stem', geometry: new THREE.BoxGeometry(0.032, 0.12, 0.07), position: [0, 1.01, -0.46] },
+  { name: 'TCam_Bar', geometry: new THREE.BoxGeometry(0.38, 0.034, 0.052), position: [0, 1.07, -0.46] },
+  // Driver Helmet + Glossy Visor
   {
     name: 'Helmet_Shell',
     geometry: new THREE.SphereGeometry(0.145, 28, 22),
-    position: [0, 0.63, 0.04],
+    position: [0, 0.62, 0.04],
     scale: [0.95, 1.0, 1.12],
   },
   {
     name: 'Helmet_Visor',
     geometry: new THREE.SphereGeometry(0.148, 24, 16, -Math.PI * 0.36, Math.PI * 0.72, Math.PI * 0.32, Math.PI * 0.25),
-    position: [0, 0.635, 0.055],
+    position: [0, 0.625, 0.055],
     scale: [0.95, 1.0, 1.12],
   },
-  // Multi-Element Active Front Wing (2026)
+  // Multi-Element Active Front Wing + Curved Nose Pylons
   {
     name: 'FrontWing_Main',
-    geometry: createAirfoilWing({ span: 1.82, chord: 0.34, thickness: 0.022, spoonDrop: 0.03, sweep: 0.22 }),
-    position: [0, 0.12, 2.48],
+    geometry: createAirfoilWing({ span: 1.84, chord: 0.34, thickness: 0.02, spoonDrop: 0.025, sweep: 0.24 }),
+    position: [0, 0.105, 2.52],
   },
   {
     name: 'FrontWing_Flap1',
-    geometry: createAirfoilWing({ span: 1.76, chord: 0.22, thickness: 0.016, spoonDrop: 0.02, sweep: 0.19 }),
-    position: [0, 0.19, 2.34],
+    geometry: createAirfoilWing({ span: 1.78, chord: 0.22, thickness: 0.015, spoonDrop: 0.018, sweep: 0.21 }),
+    position: [0, 0.175, 2.38],
     rotation: [0.22, 0, 0],
   },
   {
     name: 'FrontWing_ActiveFlap',
-    geometry: createAirfoilWing({ span: 1.72, chord: 0.18, thickness: 0.014, spoonDrop: 0.015, sweep: 0.17 }),
-    position: [0, 0.25, 2.22],
+    geometry: createAirfoilWing({ span: 1.72, chord: 0.18, thickness: 0.013, spoonDrop: 0.014, sweep: 0.19 }),
+    position: [0, 0.235, 2.26],
     rotation: [0.34, 0, 0],
   },
   {
     name: 'FrontWing_Endplate_L',
-    geometry: createSculptedEndplate(0.32, 0.46, 0.022),
-    position: [-0.91, 0.23, 2.26],
+    geometry: createSculptedEndplate(0.30, 0.46, 0.02),
+    position: [-0.92, 0.21, 2.28],
     rotation: [0, 0.04, 0.08],
   },
   {
     name: 'FrontWing_Endplate_R',
-    geometry: createSculptedEndplate(0.32, 0.46, 0.022),
-    position: [0.91, 0.23, 2.26],
+    geometry: createSculptedEndplate(0.30, 0.46, 0.02),
+    position: [0.92, 0.21, 2.28],
     rotation: [0, -0.04, -0.08],
   },
   // Active Rear Wing + Swan-Neck Pylons + Beam Wing + Actuator Pod
   {
     name: 'RearWing_Beam',
-    geometry: createAirfoilWing({ span: 0.96, chord: 0.20, thickness: 0.016, spoonDrop: 0.01 }),
-    position: [0, 0.39, -2.02],
+    geometry: createAirfoilWing({ span: 0.96, chord: 0.20, thickness: 0.015, spoonDrop: 0.01 }),
+    position: [0, 0.38, -2.04],
     rotation: [0.20, 0, 0],
   },
   {
     name: 'RearWing_Main',
-    geometry: createAirfoilWing({ span: 1.02, chord: 0.30, thickness: 0.022, spoonDrop: 0.045 }),
-    position: [0, 0.76, -2.02],
+    geometry: createAirfoilWing({ span: 1.02, chord: 0.30, thickness: 0.02, spoonDrop: 0.045 }),
+    position: [0, 0.75, -2.04],
     rotation: [0.12, 0, 0],
   },
   {
     name: 'RearWing_ActiveFlap',
-    geometry: createAirfoilWing({ span: 1.00, chord: 0.22, thickness: 0.016, spoonDrop: 0.035 }),
-    position: [0, 0.90, -2.12],
+    geometry: createAirfoilWing({ span: 1.00, chord: 0.22, thickness: 0.015, spoonDrop: 0.035 }),
+    position: [0, 0.89, -2.14],
     rotation: [0.46, 0, 0],
   },
   {
     name: 'RearWing_Endplate_L',
-    geometry: createSculptedEndplate(0.68, 0.50, 0.026),
-    position: [-0.52, 0.68, -2.06],
+    geometry: createSculptedEndplate(0.68, 0.50, 0.024),
+    position: [-0.52, 0.67, -2.08],
   },
   {
     name: 'RearWing_Endplate_R',
-    geometry: createSculptedEndplate(0.68, 0.50, 0.026),
-    position: [0.52, 0.68, -2.06],
+    geometry: createSculptedEndplate(0.68, 0.50, 0.024),
+    position: [0.52, 0.67, -2.08],
   },
   {
     name: 'RearWing_Pylon_L',
-    geometry: new THREE.BoxGeometry(0.022, 0.46, 0.12),
-    position: [-0.09, 0.54, -1.96],
+    geometry: new THREE.BoxGeometry(0.02, 0.46, 0.11),
+    position: [-0.09, 0.53, -1.98],
     rotation: [0.22, 0, 0],
   },
   {
     name: 'RearWing_Pylon_R',
-    geometry: new THREE.BoxGeometry(0.022, 0.46, 0.12),
-    position: [0.09, 0.54, -1.96],
+    geometry: new THREE.BoxGeometry(0.02, 0.46, 0.11),
+    position: [0.09, 0.53, -1.98],
     rotation: [0.22, 0, 0],
   },
-  {
-    name: 'RearWing_DRS_Pod',
-    geometry: new THREE.BoxGeometry(0.055, 0.12, 0.22),
-    position: [0, 0.85, -2.04],
-  },
-  {
-    name: 'RearLight_LED',
-    geometry: new THREE.BoxGeometry(0.055, 0.14, 0.04),
-    position: [0, 0.27, -2.18],
-  },
+  { name: 'RearWing_DRS_Pod', geometry: new THREE.BoxGeometry(0.05, 0.11, 0.22), position: [0, 0.84, -2.06] },
+  { name: 'RearLight_LED', geometry: new THREE.BoxGeometry(0.055, 0.14, 0.04), position: [0, 0.26, -2.20] },
   // Rear Diffuser Strakes
   ...[-0.32, -0.16, 0.16, 0.32].map((x, idx) => ({
     name: `Diffuser_Strake_${idx}`,
-    geometry: new THREE.BoxGeometry(0.022, 0.14, 0.38),
-    position: [x, 0.13, -2.02],
+    geometry: new THREE.BoxGeometry(0.02, 0.13, 0.38),
+    position: [x, 0.12, -2.04],
     rotation: [0.24, 0, 0],
   })),
-  // Front Floor Venturi Tunnel Entry Fences (3 per side)
-  ...[-0.64, -0.50, -0.36, 0.36, 0.50, 0.64].map((x, idx) => ({
+  // Sleek Swept Venturi Floor Edge Fences
+  ...[-0.66, -0.46, 0.46, 0.66].map((x, idx) => ({
     name: `Venturi_Fence_${idx}`,
-    geometry: new THREE.BoxGeometry(0.016, 0.16, 0.42),
-    position: [x, 0.17, 0.92],
-    rotation: [0, x > 0 ? -0.14 : 0.14, 0],
+    geometry: new THREE.BoxGeometry(0.012, 0.12, 0.38),
+    position: [x, 0.14, 0.88],
+    rotation: [0, x > 0 ? -0.18 : 0.18, 0],
   })),
   // Over-Wheel Carbon Wake Brows (Front)
-  {
-    name: 'WheelBrow_FL',
-    geometry: createWheelBrow(),
-    position: [-0.67, 0.36, 1.70],
-  },
-  {
-    name: 'WheelBrow_FR',
-    geometry: createWheelBrow(),
-    position: [0.67, 0.36, 1.70],
-  },
+  { name: 'WheelBrow_FL', geometry: createWheelBrow(), position: [-0.67, 0.355, 1.72] },
+  { name: 'WheelBrow_FR', geometry: createWheelBrow(), position: [0.67, 0.355, 1.72] },
 ];
 
 // Double-wishbone + pushrod carbon suspension arms (Front & Rear)
-const suspConfigs = [
-  { z: 1.70, name: 'Front' },
-  { z: -1.70, name: 'Rear' },
-];
-for (const sc of suspConfigs) {
+for (const sc of [
+  { z: 1.72, name: 'Front' },
+  { z: -1.72, name: 'Rear' },
+]) {
   for (const side of [-1, 1]) {
     const tag = `${sc.name}_${side < 0 ? 'L' : 'R'}`;
     parts.push(
       {
         name: `Susp_Upper_${tag}`,
-        geometry: new THREE.BoxGeometry(0.64, 0.018, 0.065),
-        position: [side * 0.48, 0.40, sc.z],
+        geometry: new THREE.BoxGeometry(0.64, 0.016, 0.058),
+        position: [side * 0.48, 0.39, sc.z],
         rotation: [0, side * 0.08, side * 0.06],
       },
       {
         name: `Susp_Lower_${tag}`,
-        geometry: new THREE.BoxGeometry(0.66, 0.018, 0.065),
-        position: [side * 0.48, 0.25, sc.z],
+        geometry: new THREE.BoxGeometry(0.66, 0.016, 0.058),
+        position: [side * 0.48, 0.24, sc.z],
         rotation: [0, -side * 0.08, -side * 0.04],
       },
       {
         name: `Susp_Pushrod_${tag}`,
-        geometry: new THREE.BoxGeometry(0.58, 0.016, 0.032),
-        position: [side * 0.48, 0.34, sc.z - 0.06],
+        geometry: new THREE.BoxGeometry(0.58, 0.014, 0.028),
+        position: [side * 0.48, 0.33, sc.z - 0.06],
         rotation: [0, 0, -side * 0.32],
       }
     );
   }
 }
 
-// 4 High-Res 18" Pirelli P-Zero Wheels, Sidewall Discs, Multi-Spoke Forged Rims & Brakes
-const tyreFrontGeo = createPirelliTyre(0.355, 0.305);
-const tyreRearGeo = createPirelliTyre(0.365, 0.385);
-const swFrontGeo = createSidewallDisc(0.205, 0.335);
-const swRearGeo = createSidewallDisc(0.205, 0.345);
-const rimBarrelGeo = new THREE.CylinderGeometry(0.215, 0.215, 0.28, 32);
-rimBarrelGeo.rotateZ(Math.PI / 2);
-const brakeDiscGeo = new THREE.CylinderGeometry(0.165, 0.165, 0.036, 24);
+// 4 Closed Solid 18" Pirelli P-Zero Wheels (full-width rim barrel + inner/outer sidewall discs!)
+const tyreFrontGeo = createPirelliTyre(0.355, 0.31);
+const tyreRearGeo = createPirelliTyre(0.365, 0.39);
+const swFrontGeo = createSidewallDisc(0.195, 0.335);
+const swRearGeo = createSidewallDisc(0.195, 0.345);
+const rimFrontGeo = new THREE.CylinderGeometry(0.212, 0.212, 0.295, 32);
+rimFrontGeo.rotateZ(Math.PI / 2);
+const rimRearGeo = new THREE.CylinderGeometry(0.215, 0.215, 0.375, 32);
+rimRearGeo.rotateZ(Math.PI / 2);
+const brakeDiscGeo = new THREE.CylinderGeometry(0.175, 0.175, 0.04, 24);
 brakeDiscGeo.rotateZ(Math.PI / 2);
 
 const wheels = [
-  { tag: 'FL', x: -0.84, y: 0.355, z: 1.70, isRear: false, side: -1 },
-  { tag: 'FR', x: 0.84, y: 0.355, z: 1.70, isRear: false, side: 1 },
-  { tag: 'RL', x: -0.86, y: 0.365, z: -1.70, isRear: true, side: -1 },
-  { tag: 'RR', x: 0.86, y: 0.365, z: -1.70, isRear: true, side: 1 },
+  { tag: 'FL', x: -0.84, y: 0.355, z: 1.72, isRear: false, side: -1 },
+  { tag: 'FR', x: 0.84, y: 0.355, z: 1.72, isRear: false, side: 1 },
+  { tag: 'RL', x: -0.86, y: 0.365, z: -1.72, isRear: true, side: -1 },
+  { tag: 'RR', x: 0.86, y: 0.365, z: -1.72, isRear: true, side: 1 },
 ];
 
 for (const w of wheels) {
-  const halfW = w.isRear ? 0.193 : 0.153;
+  const halfW = w.isRear ? 0.196 : 0.156;
   parts.push(
     {
       name: `Wheel_Tyre_${w.tag}`,
@@ -831,11 +762,11 @@ for (const w of wheels) {
     {
       name: `Wheel_Sidewall_${w.tag}`,
       geometry: w.isRear ? swRearGeo : swFrontGeo,
-      position: [w.x + w.side * (halfW + 0.002), w.y, w.z],
+      position: [w.x + w.side * (halfW + 0.001), w.y, w.z],
     },
     {
       name: `Wheel_Rim_${w.tag}`,
-      geometry: rimBarrelGeo,
+      geometry: w.isRear ? rimRearGeo : rimFrontGeo,
       position: [w.x, w.y, w.z],
     },
     {
@@ -850,12 +781,12 @@ for (const w of wheels) {
     {
       name: `Wheel_BrakeDisc_${w.tag}`,
       geometry: brakeDiscGeo,
-      position: [w.x - w.side * 0.11, w.y, w.z],
+      position: [w.x - w.side * 0.12, w.y, w.z],
     },
     {
       name: `Wheel_Caliper_${w.tag}`,
-      geometry: new THREE.BoxGeometry(0.075, 0.17, 0.11),
-      position: [w.x - w.side * 0.11, w.y - 0.02, w.z + 0.07],
+      geometry: new THREE.BoxGeometry(0.075, 0.16, 0.11),
+      position: [w.x - w.side * 0.12, w.y - 0.02, w.z + 0.06],
     }
   );
 }
@@ -873,3 +804,80 @@ for (const p of parts) {
 console.log(
   `Generated ${outPath}: ${(glbBuffer.length / 1024).toFixed(1)} KB, ${parts.length} named sub-meshes, ${Math.round(totalTris)} triangles.`
 );
+
+// Also generate a lightweight 60fps Track LOD model (~1.6K tris/car -> ~32K tris total for all 20 instanced cars!)
+const trackTyre = (() => {
+  const hw = 0.19;
+  const r = 0.36;
+  const pts = [
+    new THREE.Vector2(r * 0.56, -hw),
+    new THREE.Vector2(r * 0.94, -hw),
+    new THREE.Vector2(r, -hw * 0.72),
+    new THREE.Vector2(r, hw * 0.72),
+    new THREE.Vector2(r * 0.94, hw),
+    new THREE.Vector2(r * 0.56, hw),
+  ];
+  const g = new THREE.LatheGeometry(pts, 14);
+  g.rotateZ(Math.PI / 2);
+  g.computeVertexNormals();
+  return g;
+})();
+
+const trackSidewall = (() => {
+  const g = new THREE.RingGeometry(0.22, 0.32, 16, 1);
+  g.rotateY(Math.PI / 2);
+  return g;
+})();
+
+const trackHalo = (() => {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.27, 0.56, -0.22),
+    new THREE.Vector3(-0.29, 0.71, 0.16),
+    new THREE.Vector3(0, 0.77, 0.60),
+    new THREE.Vector3(0.29, 0.71, 0.16),
+    new THREE.Vector3(0.27, 0.56, -0.22),
+  ]);
+  return new THREE.TubeGeometry(curve, 12, 0.032, 6, false);
+})();
+
+const trackParts = [
+  { name: 'Body_Chassis', geometry: createSculptedChassis(16, 12) },
+  { name: 'Body_Sidepod_R', geometry: createSculptedSidepod(1, 12, 10) },
+  { name: 'Body_Sidepod_L', geometry: createSculptedSidepod(-1, 12, 10) },
+  { name: 'Body_SharkFin', geometry: createSharkFin() },
+  { name: 'Floor_Carbon', geometry: createVenturiFloor() },
+  { name: 'Halo_Carbon', geometry: trackHalo },
+  {
+    name: 'FrontWing_Main',
+    geometry: createAirfoilWing({ span: 1.84, chord: 0.34, thickness: 0.02, spoonDrop: 0.02, sweep: 0.24, segX: 10, segZ: 6 }),
+  },
+  {
+    name: 'FrontWing_ActiveFlap',
+    geometry: createAirfoilWing({ span: 1.72, chord: 0.18, thickness: 0.014, spoonDrop: 0.014, sweep: 0.19, segX: 10, segZ: 6 }),
+  },
+  {
+    name: 'RearWing_Main',
+    geometry: createAirfoilWing({ span: 1.02, chord: 0.30, thickness: 0.02, spoonDrop: 0.04, segX: 10, segZ: 6 }),
+  },
+  {
+    name: 'RearWing_ActiveFlap',
+    geometry: createAirfoilWing({ span: 1.00, chord: 0.22, thickness: 0.015, spoonDrop: 0.03, segX: 10, segZ: 6 }),
+  },
+  { name: 'RearWing_Endplate_L', geometry: createSculptedEndplate(0.68, 0.50, 0.024) },
+  { name: 'RearWing_Endplate_R', geometry: createSculptedEndplate(0.68, 0.50, 0.024) },
+  { name: 'Helmet_Shell', geometry: new THREE.SphereGeometry(0.145, 10, 8) },
+  { name: 'Wheel_Tyre_RL', geometry: trackTyre },
+  { name: 'Wheel_Sidewall_RL', geometry: trackSidewall },
+];
+
+const trackBuf = exportSceneToGLB(trackParts);
+const trackOut = path.join(outDir, 'f1-2026-track.glb');
+fs.writeFileSync(trackOut, trackBuf);
+let trackTris = 0;
+for (const p of trackParts) {
+  trackTris += p.geometry.index ? p.geometry.index.count / 3 : p.geometry.attributes.position.count / 3;
+}
+console.log(
+  `Generated ${trackOut}: ${(trackBuf.length / 1024).toFixed(1)} KB, ${trackParts.length} sub-meshes, ${Math.round(trackTris)} triangles.`
+);
+

@@ -1,0 +1,508 @@
+import {
+  Activity,
+  AlertTriangle,
+  BatteryCharging,
+  Cpu,
+  Flame,
+  Gauge,
+  Radio,
+  Wind,
+  Wrench,
+  X,
+  Zap,
+} from 'lucide-react';
+import { useState } from 'react';
+import { COMPOUND_SPECS } from '../engine/physics';
+import type {
+  AeroMode,
+  DriverStrategyCommand,
+  ErsMode,
+  MonteCarloResult,
+  PaceMode,
+  RaceState,
+  TyreCompound,
+} from '../engine/types';
+import { MonteCarloPanel } from './MonteCarloPanel';
+import { RaceControlFeed } from './RaceControlFeed';
+import { TelemetryPanel } from './TelemetryPanel';
+
+type ActivePopover =
+  | null
+  | 'PACE'
+  | 'ERS'
+  | 'AERO'
+  | 'PIT'
+  | 'MONTE_CARLO'
+  | 'TELEMETRY'
+  | 'FEED';
+
+interface CompactPitWallDockProps {
+  raceState: RaceState;
+  selectedDriverId: string;
+  mcResult: MonteCarloResult | null;
+  mcLoading: boolean;
+  onSelectDriver: (driverId: string) => void;
+  onUpdateCommand: (driverId: string, patch: Partial<DriverStrategyCommand>) => void;
+  onRunMonteCarlo: () => void;
+  onApplyMonteCarlo: (compound: TyreCompound, pitNow: boolean) => void;
+  onTriggerSafetyCar: (type: 'SC' | 'VSC') => void;
+}
+
+const PACE_OPTIONS: Array<{ id: PaceMode; label: string; desc: string }> = [
+  { id: 'CONSERVE', label: 'Conservar', desc: '-28% desgaste · enfría goma' },
+  { id: 'NEUTRAL', label: 'Neutro', desc: 'Ritmo equilibrado base' },
+  { id: 'PUSH', label: 'Empujar', desc: '-0.44s/V · +32% desgaste' },
+  { id: 'ATTACK', label: 'Ataque', desc: '-0.76s/V · alto calor térmico' },
+];
+
+const ERS_OPTIONS: Array<{ id: ErsMode; label: string; desc: string }> = [
+  { id: 'RECHARGE', label: 'Recarga', desc: '+24% batería/V' },
+  { id: 'BALANCED', label: 'Balance', desc: 'Mantiene carga' },
+  { id: 'DEPLOY', label: 'Desplegar', desc: '-0.48s/V · -20% bat' },
+];
+
+const AERO_OPTIONS: Array<{ id: AeroMode; label: string; desc: string }> = [
+  { id: 'AUTO', label: 'AUTO Z/X', desc: 'Cambia automático en rectas' },
+  { id: 'Z_MODE', label: 'MODO Z', desc: 'Alta carga · cuida gomas' },
+  { id: 'X_MODE', label: 'MODO X', desc: 'Máxima velocidad en recta' },
+];
+
+const COMPOUNDS: TyreCompound[] = ['SOFT', 'MEDIUM', 'HARD', 'INTER', 'WET'];
+
+const PACE_SHORT: Record<PaceMode, string> = {
+  CONSERVE: 'Conservar',
+  NEUTRAL: 'Neutro',
+  PUSH: 'Empujar',
+  ATTACK: 'Ataque',
+};
+
+const ERS_SHORT: Record<ErsMode, string> = {
+  RECHARGE: 'Recarga',
+  BALANCED: 'Balance',
+  DEPLOY: 'Desplegar',
+};
+
+export function CompactPitWallDock({
+  raceState,
+  selectedDriverId,
+  mcResult,
+  mcLoading,
+  onSelectDriver,
+  onUpdateCommand,
+  onRunMonteCarlo,
+  onApplyMonteCarlo,
+  onTriggerSafetyCar,
+}: CompactPitWallDockProps) {
+  const [popover, setPopover] = useState<ActivePopover>(null);
+
+  const playerCars = raceState.cars.filter((c) => c.isPlayer);
+  const activeCar =
+    playerCars.find((c) => c.driverId === selectedDriverId) ?? playerCars[0];
+
+  if (!activeCar) return null;
+
+  const spec = COMPOUND_SPECS[activeCar.compound];
+  const proj = raceState.pitProjections[activeCar.driverId];
+  const lifePct = Math.max(0, Math.round(100 - activeCar.tyreWear));
+  const nearCliff = activeCar.tyreWear >= spec.cliffWear - 8;
+  const isOverheating = activeCar.tyreTemp > spec.optTempMax;
+
+  const toggle = (key: Exclude<ActivePopover, null>) => {
+    setPopover((prev) => (prev === key ? null : key));
+  };
+
+  return (
+    <div className="pitwall-dock-layer">
+      {/* Contextual Floating Popover Above Dock (only shown when a pill is tapped) */}
+      {popover && (
+        <div
+          className={`dock-popover ${
+            popover === 'MONTE_CARLO' || popover === 'TELEMETRY' || popover === 'FEED'
+              ? 'dock-popover-wide'
+              : 'dock-popover-compact'
+          }`}
+          role="dialog"
+          aria-label="Panel táctico contextual"
+        >
+          <div className="popover-top-bar">
+            <span className="popover-driver-tag">
+              <i style={{ backgroundColor: activeCar.teamColor }} />
+              P{activeCar.position} {activeCar.code} · {Math.round(activeCar.speedKmh)} km/h ·{' '}
+              {Math.round(activeCar.tyreTemp)}°C ({lifePct}%)
+            </span>
+            <button
+              type="button"
+              className="popover-close-btn"
+              onClick={() => setPopover(null)}
+              aria-label="Cerrar panel"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          {popover === 'PACE' && (
+            <div className="pop-content">
+              <div className="pop-stats-strip">
+                <span>
+                  Compuesto: <b style={{ color: spec.color }}>{spec.label}</b>
+                </span>
+                <span>
+                  Mecánico: <b>{activeCar.tyreMechanicalDeg.toFixed(0)}%</b> · Térmico:{' '}
+                  <b>{activeCar.tyreThermalDeg.toFixed(0)}%</b>
+                </span>
+                <span>
+                  Combustible: <b>{activeCar.fuelKg.toFixed(1)} kg</b>
+                </span>
+              </div>
+              <div className="pop-option-grid-2">
+                {PACE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`pop-choice-btn ${
+                      activeCar.strategy.paceMode === opt.id ? 'active' : ''
+                    }`}
+                    onClick={() => onUpdateCommand(activeCar.driverId, { paceMode: opt.id })}
+                  >
+                    <strong>{opt.label}</strong>
+                    <small>{opt.desc}</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {popover === 'ERS' && (
+            <div className="pop-content">
+              <div className="pop-battery-head">
+                <span>
+                  Batería MGU-K 350kW: <strong>{Math.round(activeCar.batteryPct)}%</strong>
+                </span>
+                <small>
+                  {activeCar.overrideAvailable
+                    ? 'Rival a <1.0s — Override LISTO'
+                    : 'Acércate a <1.0s para activar Override'}
+                </small>
+              </div>
+              <div className="battery-bar-wrap">
+                <div
+                  className="battery-bar-fill"
+                  style={{
+                    width: `${Math.round(activeCar.batteryPct)}%`,
+                    backgroundColor: activeCar.overrideActive ? '#38bdf8' : '#22c55e',
+                  }}
+                />
+              </div>
+              <div className="pop-option-grid-3">
+                {ERS_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`pop-choice-btn ${
+                      activeCar.strategy.ersMode === opt.id ? 'active' : ''
+                    }`}
+                    onClick={() => onUpdateCommand(activeCar.driverId, { ersMode: opt.id })}
+                  >
+                    <strong>{opt.label}</strong>
+                    <small>{opt.desc}</small>
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`btn-override ${activeCar.strategy.overrideArmed ? 'armed' : ''} ${
+                  activeCar.overrideActive ? 'firing' : ''
+                }`}
+                onClick={() =>
+                  onUpdateCommand(activeCar.driverId, {
+                    overrideArmed: !activeCar.strategy.overrideArmed,
+                  })
+                }
+              >
+                <Zap size={15} />
+                <span>
+                  {activeCar.overrideActive
+                    ? 'OVERRIDE 350kW DESPLEGANDO'
+                    : activeCar.strategy.overrideArmed
+                      ? 'OVERRIDE ARMADO (Click para desarmar)'
+                      : 'ARMAR BOTÓN OVERRIDE 350kW'}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {popover === 'AERO' && (
+            <div className="pop-content">
+              <div className="pop-stats-strip">
+                <span>
+                  Estado en pista: <b>Modo {activeCar.activeAero}</b>
+                </span>
+                <span>
+                  Humedad pista: <b>{Math.round(raceState.trackWetness)}%</b>
+                </span>
+              </div>
+              <div className="pop-option-grid-3">
+                {AERO_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`pop-choice-btn ${
+                      activeCar.strategy.aeroMode === opt.id ? 'active-cyan' : ''
+                    }`}
+                    onClick={() => onUpdateCommand(activeCar.driverId, { aeroMode: opt.id })}
+                  >
+                    <strong>{opt.label}</strong>
+                    <small>{opt.desc}</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {popover === 'PIT' && (
+            <div className="pop-content">
+              {proj && (
+                <div className="pop-stats-strip">
+                  <span className={`proj-pill ${proj.inTraffic ? 'proj-traffic' : 'proj-clean'}`}>
+                    Salida Box Est.: <b>P{proj.predictedPosition}</b> (-{proj.estimatedPitLossSec}s)
+                  </span>
+                  <span>
+                    Delante: <b>{proj.carAheadCode ?? 'Líder'}</b>
+                    {proj.gapToAheadSec !== null ? ` (+${proj.gapToAheadSec.toFixed(1)}s)` : ''}
+                  </span>
+                  {proj.inTraffic && (
+                    <span className="proj-warn-txt">
+                      <AlertTriangle size={12} /> Tráfico
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="compound-picker">
+                {COMPOUNDS.map((c) => {
+                  const s = COMPOUND_SPECS[c];
+                  const selected = activeCar.strategy.nextCompound === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`comp-btn ${selected ? 'selected' : ''}`}
+                      style={
+                        selected ? { borderColor: s.color, backgroundColor: `${s.color}22` } : undefined
+                      }
+                      onClick={() => onUpdateCommand(activeCar.driverId, { nextCompound: c })}
+                    >
+                      <span className="comp-ring" style={{ borderColor: s.color, color: s.color }}>
+                        {s.shortLabel}
+                      </span>
+                      <small>
+                        {c === 'SOFT'
+                          ? 'Blando'
+                          : c === 'MEDIUM'
+                            ? 'Medio'
+                            : c === 'HARD'
+                              ? 'Duro'
+                              : c === 'INTER'
+                                ? 'Inter'
+                                : 'Lluvia'}
+                      </small>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className={`btn-pit-call ${activeCar.strategy.pitRequested ? 'cancel' : ''}`}
+                disabled={activeCar.inPitLane || raceState.status === 'FINISHED'}
+                onClick={() =>
+                  onUpdateCommand(activeCar.driverId, {
+                    pitRequested: !activeCar.strategy.pitRequested,
+                  })
+                }
+              >
+                {activeCar.inPitLane
+                  ? `EN BOXES (${activeCar.pitTimer.toFixed(1)}s)...`
+                  : activeCar.strategy.pitRequested
+                    ? `CANCELAR BOX (${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel})`
+                    : `LLAMAR A BOXES — ${COMPOUND_SPECS[activeCar.strategy.nextCompound].label.toUpperCase()}`}
+              </button>
+            </div>
+          )}
+
+          {popover === 'MONTE_CARLO' && (
+            <div className="pop-scroll-body">
+              <MonteCarloPanel
+                result={mcResult}
+                loading={mcLoading}
+                onRunSimulation={onRunMonteCarlo}
+                onApplyRecommendation={(c, pitNow) => {
+                  onApplyMonteCarlo(c, pitNow);
+                  setPopover(null);
+                }}
+              />
+            </div>
+          )}
+
+          {popover === 'TELEMETRY' && (
+            <div className="pop-scroll-body">
+              <TelemetryPanel raceState={raceState} selectedDriverId={selectedDriverId} />
+            </div>
+          )}
+
+          {popover === 'FEED' && (
+            <div className="pop-scroll-body">
+              <RaceControlFeed
+                raceState={raceState}
+                onTriggerSafetyCar={onTriggerSafetyCar}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sleek Compact Bottom Command Bar (Leaves ~90% of screen open to the 3D/2D Race!) */}
+      <div className="compact-command-bar" role="toolbar" aria-label="Controles rápidos del Muro de Boxes">
+        {/* Dual Player Driver Selector Chips */}
+        <div className="dock-drivers">
+          {playerCars.map((c) => {
+            const cSpec = COMPOUND_SPECS[c.compound];
+            const active = c.driverId === activeCar.driverId;
+            return (
+              <button
+                key={c.driverId}
+                type="button"
+                className={`dock-driver-chip ${active ? 'active' : ''}`}
+                style={active ? { borderColor: c.teamColor } : undefined}
+                onClick={() => onSelectDriver(c.driverId)}
+              >
+                <span className="ddc-pos">P{c.position}</span>
+                <strong>{c.code}</strong>
+                <span className="ddc-tyre" style={{ color: cSpec.color }}>
+                  {cSpec.shortLabel} {Math.max(0, Math.round(100 - c.tyreWear))}%
+                </span>
+                {c.strategy.pitRequested && <em className="dp-box-flag">BOX</em>}
+              </button>
+            );
+          })}
+        </div>
+
+        <span className="dock-divider" />
+
+        {/* Live Compact Vitals Readout */}
+        <div className="dock-vitals hide-md">
+          <span>
+            <Gauge size={12} /> {Math.round(activeCar.speedKmh)} <small>km/h</small>
+          </span>
+          <span className={isOverheating ? 'text-danger' : nearCliff ? 'text-amber' : ''}>
+            {Math.round(activeCar.tyreTemp)}°C
+          </span>
+        </div>
+
+        {/* 4 Compact Strategy Action Triggers (Tap to Pop Up) */}
+        <div className="dock-actions">
+          <button
+            type="button"
+            className={`dock-pill ${popover === 'PACE' ? 'open' : ''} ${
+              nearCliff ? 'pill-warn' : ''
+            }`}
+            onClick={() => toggle('PACE')}
+          >
+            <Flame size={14} />
+            <div className="dp-txt">
+              <small>Ritmo</small>
+              <strong>{PACE_SHORT[activeCar.strategy.paceMode]}</strong>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`dock-pill ${popover === 'ERS' ? 'open' : ''} ${
+              activeCar.overrideActive ? 'pill-ovr' : ''
+            }`}
+            onClick={() => toggle('ERS')}
+          >
+            <BatteryCharging size={14} />
+            <div className="dp-txt">
+              <small>ERS {Math.round(activeCar.batteryPct)}%</small>
+              <strong>
+                {activeCar.overrideActive
+                  ? 'OVR ON'
+                  : activeCar.strategy.overrideArmed
+                    ? 'OVR ARM'
+                    : ERS_SHORT[activeCar.strategy.ersMode]}
+              </strong>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`dock-pill ${popover === 'AERO' ? 'open' : ''}`}
+            onClick={() => toggle('AERO')}
+          >
+            <Wind size={14} />
+            <div className="dp-txt">
+              <small>Aero 26</small>
+              <strong>
+                {activeCar.strategy.aeroMode === 'AUTO'
+                  ? `Auto (${activeCar.activeAero})`
+                  : activeCar.strategy.aeroMode === 'X_MODE'
+                    ? 'Modo X'
+                    : 'Modo Z'}
+              </strong>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`dock-pill ${popover === 'PIT' ? 'open' : ''} ${
+              activeCar.strategy.pitRequested ? 'pill-pit-armed' : ''
+            }`}
+            onClick={() => toggle('PIT')}
+          >
+            <Wrench size={14} />
+            <div className="dp-txt">
+              <small>Boxes {proj ? `→P${proj.predictedPosition}` : ''}</small>
+              <strong>
+                {activeCar.strategy.pitRequested
+                  ? `BOX (${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel})`
+                  : 'Parada'}
+              </strong>
+            </div>
+          </button>
+        </div>
+
+        <span className="dock-divider" />
+
+        {/* 3 Compact Analytics Popover Triggers */}
+        <div className="dock-analytics">
+          <button
+            type="button"
+            className={`dock-icon-pill ${popover === 'MONTE_CARLO' ? 'open' : ''}`}
+            onClick={() => toggle('MONTE_CARLO')}
+            title="Predictor Monte Carlo"
+          >
+            <Cpu size={14} />
+            <span>Estrategia</span>
+          </button>
+          <button
+            type="button"
+            className={`dock-icon-pill ${popover === 'TELEMETRY' ? 'open' : ''}`}
+            onClick={() => toggle('TELEMETRY')}
+            title="Telemetría uPlot en vivo"
+          >
+            <Activity size={14} />
+            <span>Datos</span>
+          </button>
+          <button
+            type="button"
+            className={`dock-icon-pill ${popover === 'FEED' ? 'open' : ''}`}
+            onClick={() => toggle('FEED')}
+            title="Clima y Radio de Boxes"
+          >
+            <Radio size={14} />
+            <span>Clima</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

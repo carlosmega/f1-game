@@ -1,11 +1,15 @@
-import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei';
+import { ContactShadows, Environment, Lightformer, OrbitControls, useGLTF } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../choreography/theatre';
-import { COMPOUND_SPECS } from '../engine/physics';
+import { getActiveDrivers } from '../engine/teams';
 import type { TeamDefinition, TyreCompound } from '../engine/types';
-import { getCarbonTexture, getF1GeometryPack } from './f1CarGeometries';
+import {
+  getPirelliSidewallTexture,
+  getProCarbonTextures,
+  getTeamPBRTextures,
+} from '../prototype/pbrLiveries';
 
 interface Garage3DProps {
   team: TeamDefinition;
@@ -13,386 +17,178 @@ interface Garage3DProps {
   aeroPreview: 'Z' | 'X';
 }
 
-/**
- * High-detail procedural F1 2026 monoplaza in the Garage Inspector.
- * Uses sculpted Extrude/Lathe/Tube geometries, PBR clearcoat metallic car paint,
- * woven carbon fiber, double-wishbone suspension, and Theatre.js Z/X active-aero choreography.
- */
-function GarageF1Car({ team, compound, aeroPreview }: Garage3DProps) {
+function GarageGLBCar({ team, compound, aeroPreview }: Garage3DProps) {
   const { invalidate } = useThree();
-  const carGroupRef = useRef<THREE.Group | null>(null);
-  const rearUpperFlapRef = useRef<THREE.Mesh | null>(null);
-  const frontUpperFlapRef = useRef<THREE.Mesh | null>(null);
-  const aeroStreamRef = useRef<THREE.Group | null>(null);
+  const gltf = useGLTF('/models/f1-2026-pro.glb');
+  const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
 
-  const geo = useMemo(() => getF1GeometryPack(), []);
-  const carbonTex = useMemo(() => getCarbonTexture(), []);
+  const drivers = getActiveDrivers();
+  const leadDriver = drivers.find((d) => d.teamId === team.id) ?? drivers[0];
 
+  const livery = useMemo(
+    () => getTeamPBRTextures(team, leadDriver.number, leadDriver.code),
+    [team, leadDriver.number, leadDriver.code]
+  );
+  const pirelliTex = useMemo(() => getPirelliSidewallTexture(compound), [compound]);
+  const carbon = useMemo(() => getProCarbonTextures(), []);
+
+  const rearFlapRef = useRef<THREE.Object3D | null>(null);
+  const frontFlapRef = useRef<THREE.Object3D | null>(null);
   const theatre = useMemo(() => getTheatreController(), []);
-  const targetFlapRef = useRef(aeroPreview === 'X' ? 1 : 0);
   const currentFlapRef = useRef(aeroPreview === 'X' ? 1 : 0);
 
   useEffect(() => {
-    targetFlapRef.current = aeroPreview === 'X' ? 1 : 0;
-    theatre.setGarageAeroTarget(aeroPreview);
-    let frames = 0;
-    let raf = 0;
-    const pump = () => {
-      invalidate();
-      frames++;
-      if (frames < 75) {
-        raf = requestAnimationFrame(pump);
-      }
+    const chassisMat = new THREE.MeshPhysicalMaterial({
+      map: livery.chassisMap,
+      bumpMap: livery.panelBumpMap,
+      bumpScale: 0.008,
+      roughnessMap: livery.panelRoughnessMap,
+      roughness: 0.72,
+      metalness: 0.44,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.4,
+    });
+    const sidepodMat = new THREE.MeshPhysicalMaterial({
+      map: livery.sidepodMap,
+      bumpMap: livery.panelBumpMap,
+      bumpScale: 0.008,
+      roughnessMap: livery.panelRoughnessMap,
+      roughness: 0.72,
+      metalness: 0.44,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.45,
+    });
+    const rearWingMat = new THREE.MeshPhysicalMaterial({
+      map: livery.rearWingMap,
+      roughness: 0.24,
+      metalness: 0.35,
+      clearcoat: 0.9,
+    });
+    const sharkFinMat = new THREE.MeshPhysicalMaterial({
+      map: livery.sharkFinMap,
+      roughness: 0.26,
+      metalness: 0.35,
+      clearcoat: 0.9,
+    });
+    const paintMat = new THREE.MeshPhysicalMaterial({
+      color: team.primaryColor,
+      roughness: 0.22,
+      metalness: 0.46,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    });
+    const secMat = new THREE.MeshPhysicalMaterial({
+      color: team.secondaryColor,
+      roughness: 0.28,
+      metalness: 0.42,
+      clearcoat: 0.85,
+    });
+    const accentMat = new THREE.MeshPhysicalMaterial({
+      color: team.accentColor,
+      roughness: 0.18,
+      metalness: 0.55,
+      clearcoat: 1.0,
+    });
+    const carbonMat = new THREE.MeshStandardMaterial({
+      map: carbon.map,
+      color: '#202632',
+      roughness: 0.38,
+      metalness: 0.35,
+    });
+    const darkMat = new THREE.MeshStandardMaterial({ color: '#070a10', roughness: 0.9 });
+    const rubberMat = new THREE.MeshStandardMaterial({ color: '#17191f', roughness: 0.78 });
+    const sidewallMat = new THREE.MeshStandardMaterial({
+      map: pirelliTex,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#242b38', roughness: 0.24, metalness: 0.86 });
+    const discMat = new THREE.MeshStandardMaterial({ color: '#71717a', roughness: 0.34, metalness: 0.9 });
+    const calMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.3, metalness: 0.6 });
+    const visorMat = new THREE.MeshPhysicalMaterial({
+      color: '#071324',
+      roughness: 0.05,
+      metalness: 0.95,
+      clearcoat: 1,
+    });
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: aeroPreview === 'X' ? '#38bdf8' : '#ef4444',
+      emissive: aeroPreview === 'X' ? '#38bdf8' : '#ef4444',
+      emissiveIntensity: 1.8,
+    });
+
+    cloned.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const n = obj.name;
+      if (n === 'Body_Chassis') obj.material = chassisMat;
+      else if (n === 'Body_Sidepod_L' || n === 'Body_Sidepod_R') obj.material = sidepodMat;
+      else if (n === 'Body_SharkFin') obj.material = sharkFinMat;
+      else if (n === 'RearWing_ActiveFlap') {
+        obj.material = rearWingMat;
+        rearFlapRef.current = obj;
+      } else if (n === 'FrontWing_ActiveFlap') {
+        obj.material = paintMat;
+        frontFlapRef.current = obj;
+      } else if (n === 'FrontWing_Flap1' || n.startsWith('FrontWing_Endplate') || n.startsWith('Mirror_')) {
+        obj.material = paintMat;
+      } else if (n.startsWith('RearWing_Endplate')) obj.material = secMat;
+      else if (n === 'TCam_Bar' || n.startsWith('Wheel_Nut_') || n === 'Helmet_Shell') obj.material = accentMat;
+      else if (n === 'Helmet_Visor') obj.material = visorMat;
+      else if (n.startsWith('Intake_') || n === 'Cockpit_Interior') obj.material = darkMat;
+      else if (n.startsWith('Wheel_Tyre_')) obj.material = rubberMat;
+      else if (n.startsWith('Wheel_Sidewall_')) obj.material = sidewallMat;
+      else if (n.startsWith('Wheel_Rim_')) obj.material = rimMat;
+      else if (n.startsWith('Wheel_BrakeDisc_')) obj.material = discMat;
+      else if (n.startsWith('Wheel_Caliper_')) obj.material = calMat;
+      else if (n === 'RearLight_LED') obj.material = ledMat;
+      else obj.material = carbonMat;
+    });
+
+    invalidate();
+    return () => {
+      [
+        chassisMat,
+        sidepodMat,
+        rearWingMat,
+        sharkFinMat,
+        paintMat,
+        secMat,
+        accentMat,
+        carbonMat,
+        darkMat,
+        rubberMat,
+        sidewallMat,
+        rimMat,
+        discMat,
+        calMat,
+        visorMat,
+        ledMat,
+      ].forEach((m) => m.dispose());
     };
-    raf = requestAnimationFrame(pump);
-    return () => cancelAnimationFrame(raf);
-  }, [aeroPreview, theatre, invalidate]);
+  }, [cloned, livery, pirelliTex, carbon, team, aeroPreview, invalidate]);
 
   useEffect(() => {
+    theatre.setGarageAeroTarget(aeroPreview);
     invalidate();
-  }, [team.id, team.primaryColor, compound, invalidate]);
+  }, [aeroPreview, theatre, invalidate]);
 
   useFrame((_, delta) => {
-    const theatreVal = theatre.garageWings.value.flapOpen;
-    const target = targetFlapRef.current;
-    currentFlapRef.current += (target - currentFlapRef.current) * Math.min(1, delta * 7);
-    const open = Math.abs(theatreVal - target) < 0.45 ? theatreVal : currentFlapRef.current;
-
-    if (rearUpperFlapRef.current) {
-      // Z-Mode: 0.44 rad steep downforce; X-Mode: 0.03 rad flat low-drag plane
-      rearUpperFlapRef.current.rotation.x = THREE.MathUtils.lerp(0.44, 0.03, open);
-      rearUpperFlapRef.current.position.y = THREE.MathUtils.lerp(0.24, 0.29, open);
+    const target = aeroPreview === 'X' ? 1 : 0;
+    const diff = Math.abs(target - currentFlapRef.current);
+    currentFlapRef.current += (target - currentFlapRef.current) * Math.min(1, delta * 9);
+    if (rearFlapRef.current) {
+      rearFlapRef.current.rotation.x = THREE.MathUtils.lerp(0.46, 0.04, currentFlapRef.current);
+      rearFlapRef.current.position.y = THREE.MathUtils.lerp(0.89, 0.93, currentFlapRef.current);
     }
-    if (frontUpperFlapRef.current) {
-      frontUpperFlapRef.current.rotation.x = THREE.MathUtils.lerp(0.28, 0.02, open);
-      frontUpperFlapRef.current.position.y = THREE.MathUtils.lerp(0.085, 0.065, open);
+    if (frontFlapRef.current) {
+      frontFlapRef.current.rotation.x = THREE.MathUtils.lerp(0.34, 0.06, currentFlapRef.current);
     }
-    if (carGroupRef.current) {
-      carGroupRef.current.position.y = -theatre.garageWings.value.rideHeightDrop;
-    }
-    if (aeroStreamRef.current) {
-      aeroStreamRef.current.scale.z = THREE.MathUtils.lerp(0.88, 1.32, open);
-    }
-
-    if (Math.abs(currentFlapRef.current - target) > 0.005) {
-      invalidate();
-    }
+    if (diff > 0.015) invalidate();
   });
 
-  const tyreColor = COMPOUND_SPECS[compound].color;
-  const wheelConfigs: Array<{ pos: [number, number, number]; isRear: boolean; isRight: boolean }> = [
-    { pos: [-0.88, 0.35, 1.54], isRear: false, isRight: false },
-    { pos: [0.88, 0.35, 1.54], isRear: false, isRight: true },
-    { pos: [-0.92, 0.37, -1.48], isRear: true, isRight: false },
-    { pos: [0.92, 0.37, -1.48], isRear: true, isRight: true },
-  ];
-
-  return (
-    <group ref={carGroupRef}>
-      {/* Carbon-Fiber Venturi Floor & Rear Diffuser */}
-      <mesh geometry={geo.floor}>
-        <meshPhysicalMaterial
-          map={carbonTex}
-          color="#1e2430"
-          roughness={0.38}
-          metalness={0.35}
-          clearcoat={0.55}
-          clearcoatRoughness={0.25}
-        />
-      </mesh>
-
-      {/* Rear Diffuser Channels */}
-      {[-0.24, -0.08, 0.08, 0.24].map((x, idx) => (
-        <mesh key={idx} position={[x, 0.14, -2.02]} rotation={[0.24, 0, 0]}>
-          <boxGeometry args={[0.025, 0.14, 0.38]} />
-          <meshStandardMaterial color="#0f131a" roughness={0.5} metalness={0.4} />
-        </mesh>
-      ))}
-
-      {/* Sculpted Glossy Metallic Monocoque & Tapered Nosecone */}
-      <mesh geometry={geo.monocoque}>
-        <meshPhysicalMaterial
-          color={team.primaryColor}
-          roughness={0.22}
-          metalness={0.48}
-          clearcoat={1.0}
-          clearcoatRoughness={0.08}
-        />
-      </mesh>
-
-      {/* Sculpted Undercut Sidepods (Left & Right) */}
-      <mesh geometry={geo.sidepodLeft}>
-        <meshPhysicalMaterial
-          color={team.primaryColor}
-          roughness={0.22}
-          metalness={0.48}
-          clearcoat={1.0}
-          clearcoatRoughness={0.08}
-        />
-      </mesh>
-      <mesh geometry={geo.sidepodRight}>
-        <meshPhysicalMaterial
-          color={team.primaryColor}
-          roughness={0.22}
-          metalness={0.48}
-          clearcoat={1.0}
-          clearcoatRoughness={0.08}
-        />
-      </mesh>
-
-      {/* Sidepod Carbon Radiator Intake Scoops */}
-      {[-0.46, 0.46].map((x, idx) => (
-        <mesh key={idx} position={[x, 0.36, 0.52]}>
-          <boxGeometry args={[0.36, 0.17, 0.08]} />
-          <meshStandardMaterial color="#090c11" roughness={0.85} metalness={0.2} />
-        </mesh>
-      ))}
-
-      {/* Accent Livery Racing Stripes along Sidepods */}
-      {[-0.71, 0.71].map((x, idx) => (
-        <mesh key={idx} position={[x, 0.36, -0.15]} rotation={[0, x > 0 ? -0.14 : 0.14, 0]}>
-          <boxGeometry args={[0.025, 0.055, 1.32]} />
-          <meshPhysicalMaterial
-            color={team.accentColor}
-            roughness={0.2}
-            metalness={0.4}
-            clearcoat={0.9}
-          />
-        </mesh>
-      ))}
-
-      {/* Overhead Airbox Intake Cavity & Dorsal Shark Fin */}
-      <mesh position={[0, 0.82, -0.32]}>
-        <cylinderGeometry args={[0.1, 0.12, 0.1, 14]} />
-        <meshStandardMaterial color="#080a0f" roughness={0.9} />
-      </mesh>
-      <mesh geometry={geo.sharkFin}>
-        <meshPhysicalMaterial
-          color={team.secondaryColor}
-          roughness={0.28}
-          metalness={0.4}
-          clearcoat={0.8}
-        />
-      </mesh>
-      {/* Accent Dorsal Trim */}
-      <mesh position={[0, 0.87, -1.0]}>
-        <boxGeometry args={[0.042, 0.032, 1.15]} />
-        <meshStandardMaterial color={team.accentColor} roughness={0.25} metalness={0.5} />
-      </mesh>
-
-      {/* T-Cam Broadcast Pod on top of Airbox */}
-      <group position={[0, 0.99, -0.45]}>
-        <mesh>
-          <boxGeometry args={[0.05, 0.12, 0.08]} />
-          <meshStandardMaterial color="#111827" roughness={0.4} />
-        </mesh>
-        <mesh position={[0, 0.06, 0]}>
-          <boxGeometry args={[0.36, 0.038, 0.055]} />
-          <meshStandardMaterial color={team.accentColor} roughness={0.3} metalness={0.4} />
-        </mesh>
-      </group>
-
-      {/* Cockpit Surround, Carbon FIA Halo & Driver Helmet with Glossy Visor */}
-      <mesh geometry={geo.halo}>
-        <meshPhysicalMaterial
-          map={carbonTex}
-          color="#161b24"
-          roughness={0.3}
-          metalness={0.5}
-          clearcoat={0.7}
-        />
-      </mesh>
-      {/* Halo Center Pillar */}
-      <mesh position={[0, 0.62, 0.56]} rotation={[0.42, 0, 0]}>
-        <cylinderGeometry args={[0.024, 0.028, 0.24, 10]} />
-        <meshStandardMaterial color="#151922" roughness={0.35} metalness={0.5} />
-      </mesh>
-      {/* Driver Helmet */}
-      <group position={[0, 0.61, 0.06]}>
-        <mesh>
-          <sphereGeometry args={[0.145, 22, 18]} />
-          <meshPhysicalMaterial
-            color={team.accentColor}
-            roughness={0.14}
-            metalness={0.55}
-            clearcoat={1}
-          />
-        </mesh>
-        {/* Metallic Dark Visor */}
-        <mesh position={[0, 0.015, 0.085]} rotation={[0.08, 0, 0]}>
-          <sphereGeometry args={[0.115, 16, 12, -Math.PI * 0.35, Math.PI * 0.7, Math.PI * 0.32, Math.PI * 0.26]} />
-          <meshPhysicalMaterial
-            color="#0b1324"
-            roughness={0.05}
-            metalness={0.95}
-            clearcoat={1}
-          />
-        </mesh>
-      </group>
-
-      {/* Active Front Wing (2026 Multi-Element + Endplates) */}
-      <group position={[0, 0.14, 2.38]}>
-        <mesh geometry={geo.frontWingMain}>
-          <meshPhysicalMaterial
-            map={carbonTex}
-            color="#1c222e"
-            roughness={0.35}
-            metalness={0.45}
-            clearcoat={0.6}
-          />
-        </mesh>
-        <mesh ref={frontUpperFlapRef} geometry={geo.frontWingFlap} position={[0, 0.085, -0.05]} rotation={[0.28, 0, 0]}>
-          <meshPhysicalMaterial
-            color={aeroPreview === 'X' ? '#38bdf8' : team.primaryColor}
-            emissive={aeroPreview === 'X' ? '#0284c7' : '#000000'}
-            emissiveIntensity={aeroPreview === 'X' ? 0.35 : 0}
-            roughness={0.22}
-            metalness={0.5}
-            clearcoat={0.95}
-          />
-        </mesh>
-        {/* Sculpted Front Endplates */}
-        {[-0.92, 0.92].map((x, idx) => (
-          <mesh key={idx} position={[x, 0.14, -0.04]} rotation={[0, 0, x > 0 ? -0.1 : 0.1]}>
-            <boxGeometry args={[0.032, 0.28, 0.42]} />
-            <meshPhysicalMaterial
-              color={team.primaryColor}
-              roughness={0.25}
-              metalness={0.45}
-              clearcoat={0.9}
-            />
-          </mesh>
-        ))}
-      </group>
-
-      {/* Active Rear Wing (2026 Swan-Neck Pylons, Beam Wing, Endplates & Z/X Flap) */}
-      <group position={[0, 0.62, -2.02]}>
-        {/* Dual Swan-Neck Pylons */}
-        {[-0.1, 0.1].map((x, idx) => (
-          <mesh key={idx} position={[x, -0.1, 0.08]} rotation={[0.22, 0, 0]}>
-            <boxGeometry args={[0.025, 0.42, 0.11]} />
-            <meshStandardMaterial color="#141821" roughness={0.4} metalness={0.5} />
-          </mesh>
-        ))}
-        {/* Curved Endplates */}
-        {[-0.52, 0.52].map((x, idx) => (
-          <mesh key={idx} position={[x, 0.04, 0]}>
-            <boxGeometry args={[0.036, 0.62, 0.46]} />
-            <meshPhysicalMaterial
-              color={team.secondaryColor}
-              roughness={0.28}
-              metalness={0.45}
-              clearcoat={0.85}
-            />
-          </mesh>
-        ))}
-        {/* Lower Beam Wing */}
-        <mesh position={[0, -0.22, 0.04]} rotation={[0.18, 0, 0]}>
-          <boxGeometry args={[0.98, 0.03, 0.2]} />
-          <meshStandardMaterial color="#151a24" roughness={0.45} metalness={0.4} />
-        </mesh>
-        {/* Main Plane */}
-        <mesh geometry={geo.rearWingMain} position={[0, 0.1, 0.04]}>
-          <meshPhysicalMaterial
-            map={carbonTex}
-            color="#1c222e"
-            roughness={0.32}
-            metalness={0.45}
-            clearcoat={0.7}
-          />
-        </mesh>
-        {/* Active Upper Flap (Z-Mode / X-Mode) */}
-        <mesh ref={rearUpperFlapRef} geometry={geo.rearWingFlap} position={[0, 0.24, -0.06]} rotation={[0.44, 0, 0]}>
-          <meshPhysicalMaterial
-            color={aeroPreview === 'X' ? '#38bdf8' : team.primaryColor}
-            emissive={aeroPreview === 'X' ? '#0ea5e9' : '#000000'}
-            emissiveIntensity={aeroPreview === 'X' ? 0.55 : 0}
-            roughness={0.2}
-            metalness={0.5}
-            clearcoat={1.0}
-          />
-        </mesh>
-      </group>
-
-      {/* Rear FIA Rain / ERS LED Strobe Light */}
-      <mesh position={[0, 0.3, -2.14]}>
-        <boxGeometry args={[0.055, 0.13, 0.04]} />
-        <meshStandardMaterial
-          color={aeroPreview === 'X' ? '#38bdf8' : '#ef4444'}
-          emissive={aeroPreview === 'X' ? '#38bdf8' : '#ef4444'}
-          emissiveIntensity={1.8}
-        />
-      </mesh>
-
-      {/* Carbon Double-Wishbone Suspension Arms (Front & Rear) */}
-      {[1.52, -1.46].map((z, axIdx) =>
-        [-1, 1].map((side) => (
-          <group key={`${axIdx}-${side}`}>
-            <mesh position={[side * 0.52, 0.36, z]} rotation={[0, side * 0.08, side * 0.06]}>
-              <boxGeometry args={[0.66, 0.022, 0.055]} />
-              <meshStandardMaterial color="#141820" roughness={0.4} metalness={0.5} />
-            </mesh>
-            <mesh position={[side * 0.52, 0.24, z]} rotation={[0, -side * 0.1, -side * 0.04]}>
-              <boxGeometry args={[0.68, 0.022, 0.055]} />
-              <meshStandardMaterial color="#141820" roughness={0.4} metalness={0.5} />
-            </mesh>
-          </group>
-        ))
-      )}
-
-      {/* 4 Sculpted Rounded 18" F1 Wheels with Metallic Aero Covers, Brake Calipers & Pirelli Rings */}
-      {wheelConfigs.map((w, idx) => (
-        <group key={idx} position={w.pos}>
-          {/* Sculpted rounded rubber tyre */}
-          <mesh geometry={w.isRear ? geo.tyreRear : geo.tyreFront}>
-            <meshStandardMaterial color="#16181e" roughness={0.78} metalness={0.08} />
-          </mesh>
-          {/* Metallic Wheel Cover / Rim */}
-          <mesh geometry={geo.rim}>
-            <meshStandardMaterial color="#272e3b" roughness={0.28} metalness={0.82} />
-          </mesh>
-          {/* Center-Lock Hub Nut */}
-          <mesh position={[w.isRight ? 0.175 : -0.175, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-            <cylinderGeometry args={[0.055, 0.055, 0.04, 12]} />
-            <meshStandardMaterial color={team.accentColor} roughness={0.25} metalness={0.85} />
-          </mesh>
-          {/* Glowing Brake Caliper visible inboard */}
-          <mesh position={[w.isRight ? -0.14 : 0.14, 0, 0.05]}>
-            <boxGeometry args={[0.07, 0.16, 0.12]} />
-            <meshStandardMaterial color="#dc2626" emissive="#991b1b" emissiveIntensity={0.45} roughness={0.35} metalness={0.6} />
-          </mesh>
-          {/* Crisp Pirelli-style Compound Sidewall Ring */}
-          <mesh
-            geometry={geo.sidewallRing}
-            position={[w.isRight ? (w.isRear ? 0.197 : 0.158) : w.isRear ? -0.197 : -0.158, 0, 0]}
-            rotation={[0, Math.PI / 2, 0]}
-          >
-            <meshBasicMaterial color={tyreColor} side={THREE.DoubleSide} />
-          </mesh>
-        </group>
-      ))}
-
-      {/* Subtle Aero Flow Telemetry Streamlines */}
-      <group ref={aeroStreamRef} position={[0, 0.98, -0.18]}>
-        <mesh position={[-0.36, 0, 0]}>
-          <boxGeometry args={[0.018, 0.008, 3.9]} />
-          <meshBasicMaterial
-            color={aeroPreview === 'X' ? '#38bdf8' : '#f59e0b'}
-            transparent
-            opacity={0.48}
-          />
-        </mesh>
-        <mesh position={[0.36, 0, 0]}>
-          <boxGeometry args={[0.018, 0.008, 3.9]} />
-          <meshBasicMaterial
-            color={aeroPreview === 'X' ? '#38bdf8' : '#f59e0b'}
-            transparent
-            opacity={0.48}
-          />
-        </mesh>
-      </group>
-    </group>
-  );
+  return <primitive object={cloned} />;
 }
 
 export function Garage3D({ team, compound, aeroPreview }: Garage3DProps) {
@@ -401,7 +197,7 @@ export function Garage3D({ team, compound, aeroPreview }: Garage3DProps) {
       <Canvas
         frameloop="demand"
         dpr={[1, 2]}
-        camera={{ position: [3.8, 1.85, 4.1], fov: 35 }}
+        camera={{ position: [3.7, 1.5, 4.0], fov: 35 }}
         gl={{
           antialias: true,
           powerPreference: 'low-power',
@@ -409,70 +205,43 @@ export function Garage3D({ team, compound, aeroPreview }: Garage3DProps) {
           toneMappingExposure: 1.12,
         }}
       >
-        <color attach="background" args={['#0b1018']} />
-
-        {/* Procedural Studio Environment Reflections (100% offline, zero external HDRI) */}
-        <Environment resolution={128}>
-          <Lightformer
-            form="rect"
-            intensity={2.8}
-            color="#ffffff"
-            position={[0, 6, 1]}
-            rotation={[Math.PI / 2, 0, 0]}
-            scale={[10, 3, 1]}
-          />
-          <Lightformer
-            form="rect"
-            intensity={1.9}
-            color="#bae6fd"
-            position={[-6, 2.5, 4]}
-            rotation={[0, Math.PI / 3, 0]}
-            scale={[6, 2.5, 1]}
-          />
-          <Lightformer
-            form="rect"
-            intensity={1.6}
-            color="#fef3c7"
-            position={[6, 3, -4]}
-            rotation={[0, -Math.PI * 0.65, 0]}
-            scale={[6, 2.5, 1]}
-          />
+        <color attach="background" args={['#090d14']} />
+        <Environment resolution={128} frames={1}>
+          <Lightformer form="rect" intensity={3.0} color="#ffffff" position={[0, 5.5, 1]} rotation={[Math.PI / 2, 0, 0]} scale={[9, 3, 1]} />
+          <Lightformer form="rect" intensity={2.0} color="#bae6fd" position={[-6, 2.5, 4]} rotation={[0, Math.PI / 3, 0]} scale={[6, 2.5, 1]} />
+          <Lightformer form="rect" intensity={1.8} color="#fef3c7" position={[6, 3, -4]} rotation={[0, -Math.PI * 0.65, 0]} scale={[6, 2.5, 1]} />
         </Environment>
 
         <ambientLight intensity={0.35} />
         <directionalLight position={[5, 8, 6]} intensity={1.6} color="#ffffff" />
-        <directionalLight position={[-6, 4, -5]} intensity={0.85} color="#7dd3fc" />
+        <directionalLight position={[-6, 4, -5]} intensity={0.9} color="#7dd3fc" />
 
-        {/* Showroom Carbon Turntable */}
-        <mesh position={[0, -0.025, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <mesh position={[0, -0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <circleGeometry args={[3.5, 48]} />
-          <meshStandardMaterial color="#121824" roughness={0.28} metalness={0.65} />
+          <meshStandardMaterial color="#111722" roughness={0.28} metalness={0.62} />
         </mesh>
-        <mesh position={[0, -0.015, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[3.28, 3.4, 56]} />
-          <meshBasicMaterial color={aeroPreview === 'X' ? '#38bdf8' : '#f59e0b'} />
+        <mesh position={[0, -0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[3.28, 3.38, 56]} />
+          <meshBasicMaterial color={aeroPreview === 'X' ? '#38bdf8' : team.primaryColor} />
         </mesh>
 
-        <ContactShadows
-          position={[0, 0.002, 0]}
-          opacity={0.72}
-          scale={8.5}
-          blur={1.8}
-          far={2.6}
-          frames={1}
-        />
+        <ContactShadows position={[0, 0.002, 0]} opacity={0.78} scale={8.5} blur={1.8} far={2.4} frames={1} />
 
-        <GarageF1Car team={team} compound={compound} aeroPreview={aeroPreview} />
+        <Suspense fallback={null}>
+          <GarageGLBCar team={team} compound={compound} aeroPreview={aeroPreview} />
+        </Suspense>
+
         <OrbitControls
           enablePan={false}
-          minDistance={3.0}
+          enableDamping={false}
+          minDistance={2.9}
           maxDistance={7.8}
-          target={[0, 0.35, 0]}
-          maxPolarAngle={Math.PI / 2 - 0.06}
+          target={[0, 0.34, 0]}
+          maxPolarAngle={Math.PI / 2 - 0.05}
         />
       </Canvas>
       <div className="garage-badge">
-        <span>Inspección 3D · PBR Clearcoat · frameloop="demand"</span>
+        <span>GLB 25K Tris · Patrocinadores PBR · frameloop="demand"</span>
         <strong>
           {aeroPreview === 'X'
             ? 'MODO X (Baja Resistencia — Rectas)'

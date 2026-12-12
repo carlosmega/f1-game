@@ -1,12 +1,9 @@
 import { Environment, Lightformer, useTexture } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Bloom, EffectComposer, SMAA, Vignette } from '@react-three/postprocessing';
-import { SMAAPreset } from 'postprocessing';
 import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../choreography/theatre';
 import { getCircuitById } from '../engine/circuits';
-import { getDriverById, getTeamById } from '../engine/teams';
 import type { AppSettings, CircuitDefinition, SimSpeed } from '../engine/types';
 import type { SimWorkerClient } from '../worker/simClient';
 import {
@@ -16,7 +13,40 @@ import {
   getPaintedRunoffTexture,
 } from './CircuitHorizon3D';
 import { CircuitModularArchitectureGLB } from './CircuitPropsGLB';
-import { RB22CarModel, useRB22LodGLTF } from './RB22CarModel';
+import { useRB22LodGLTF } from './RB22CarModel';
+
+let cachedIsSoftwareWebGL: boolean | null = null;
+function isSoftwareWebGL(gl: THREE.WebGLRenderer): boolean {
+  if (cachedIsSoftwareWebGL !== null) return cachedIsSoftwareWebGL;
+  try {
+    const ctx = gl.getContext();
+    const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+    const renderer = dbg ? String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+    const baseRenderer = String(ctx.getParameter(ctx.RENDERER) ?? '');
+    if (
+      /SwiftShader|llvmpipe|Software|Subzero|Basic Render|Mesa OffScreen/i.test(
+        `${renderer} ${baseRenderer}`
+      )
+    ) {
+      cachedIsSoftwareWebGL = true;
+      return true;
+    }
+    const probeCanvas = document.createElement('canvas');
+    const hwCtx =
+      probeCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: true }) ??
+      probeCanvas.getContext('webgl', { failIfMajorPerformanceCaveat: true });
+    if (!hwCtx) {
+      cachedIsSoftwareWebGL = true;
+      return true;
+    }
+    hwCtx.getExtension('WEBGL_lose_context')?.loseContext();
+    cachedIsSoftwareWebGL = false;
+    return false;
+  } catch {
+    cachedIsSoftwareWebGL = false;
+    return false;
+  }
+}
 
 /**
  * Scale the spline world up 5.2x (~1.4–1.8 km 3D world loop) so:
@@ -26,7 +56,7 @@ import { RB22CarModel, useRB22LodGLTF } from './RB22CarModel';
  */
 const TRACK_SCALE = 5.2;
 const CAR_SCALE = 0.76;
-const HIGH_RES_TRACK_SAMPLES = 1200;
+const HIGH_RES_TRACK_SAMPLES = 960;
 
 type GraphicsQuality = NonNullable<AppSettings['graphicsQuality']>;
 
@@ -95,6 +125,16 @@ interface HighResTrackSample {
   /** Safe max outward offset on -rx (left) and +rx (right) sides to prevent inner-corner self-intersection */
   maxLeftOffset: number;
   maxRightOffset: number;
+  /** Smooth 0..1 organic envelope for outside-corner runoff & gravel trap widening on -rx (left) and +rx (right) */
+  outsideWeightL: number;
+  outsideWeightR: number;
+  /** Per-sample organic boundary offsets (positive magnitudes from centerline) */
+  runoffEndL: number;
+  runoffEndR: number;
+  gravelEndL: number;
+  gravelEndR: number;
+  wallOffL: number;
+  wallOffR: number;
 }
 
 function wrapAngleDelta(delta: number): number {
@@ -110,11 +150,12 @@ function lerpAngle(a: number, b: number, t: number): number {
 
 /**
  * Builds a razor-smooth 1,200-point Catmull-Rom curve directly from all 180 full-resolution FIA GPS waypoints
- * with authentic 3D elevation slopes (Eau Rouge, Beau Rivage, Senna S), subtle corner banking,
- * and inner-corner radius clamps for ZERO ribbon folding or pixelation.
+ * with authentic 3D elevation slopes, subtle corner banking, and organic outside-corner runoff/gravel envelopes
+ * so the circuit never looks like rigid parallel slot-car ribbons.
  */
 function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSample[] {
-  const rawPts = circuit.controlPoints.length >= 16 ? circuit.controlPoints : (circuit.sampledPoints ?? []);
+  const rawPts =
+    circuit.controlPoints.length >= 16 ? circuit.controlPoints : (circuit.sampledPoints ?? []);
   if (rawPts.length < 4) return [];
 
   const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
@@ -149,8 +190,16 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
       bankAngle: 0,
       arcDist,
       signedCurvature: 0,
-      maxLeftOffset: 14.4,
-      maxRightOffset: 14.4,
+      maxLeftOffset: 19.5,
+      maxRightOffset: 19.5,
+      outsideWeightL: 0,
+      outsideWeightR: 0,
+      runoffEndL: isStreet ? 6.02 : 7.1,
+      runoffEndR: isStreet ? 6.02 : 7.1,
+      gravelEndL: isStreet ? 6.02 : 7.1,
+      gravelEndR: isStreet ? 6.02 : 7.1,
+      wallOffL: isStreet ? 6.12 : 9.8,
+      wallOffR: isStreet ? 6.12 : 9.8,
     });
   }
 
@@ -186,9 +235,70 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
 
     // Clamp inner side of tight hairpins to 72% of local radius of curvature so ribbons NEVER fold
     if (curv > 0.002) {
-      out[i].maxRightOffset = Math.max(minClamp, Math.min(14.4, 0.72 / curv));
+      out[i].maxRightOffset = Math.max(minClamp, Math.min(19.5, 0.72 / curv));
     } else if (curv < -0.002) {
-      out[i].maxLeftOffset = Math.max(minClamp, Math.min(14.4, 0.72 / Math.abs(curv)));
+      out[i].maxLeftOffset = Math.max(minClamp, Math.min(19.5, 0.72 / Math.abs(curv)));
+    }
+  }
+
+  // Compute organic cosine-smoothed outside-corner weights so gravel traps & barriers blossom naturally ONLY on corners!
+  const rawOutL = new Float32Array(count);
+  const rawOutR = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const c = out[i].signedCurvature;
+    // Turning toward +rx (c > 0) puts LEFT (-rx) on the outside; turning toward -rx (c < 0) puts RIGHT (+rx) on the outside
+    if (c > 0.0045) rawOutL[i] = Math.min(1, (c - 0.0045) / 0.018);
+    if (c < -0.0045) rawOutR[i] = Math.min(1, (-c - 0.0045) / 0.018);
+  }
+
+  // Asymmetric braking-zone bell filter: swells early on corner entry (-18 samples) & tapers gracefully on exit (+12 samples)
+  for (let i = 0; i < count; i++) {
+    let accL = 0;
+    let accR = 0;
+    let wSum = 0;
+    for (let k = -12; k <= 18; k++) {
+      const u = (k + 12) / 30; // 0..1
+      const w = 0.5 - 0.5 * Math.cos(u * Math.PI * 2);
+      const idx = (i + k + count) % count;
+      accL += rawOutL[idx] * w;
+      accR += rawOutR[idx] * w;
+      wSum += w;
+    }
+    const sL = Math.min(1, (accL / (wSum || 1)) * 1.9);
+    const sR = Math.min(1, (accR / (wSum || 1)) * 1.9);
+    // Smoothstep for natural teardrop curves
+    const smoothL = sL * sL * (3 - 2 * sL);
+    const smoothR = sR * sR * (3 - 2 * sR);
+    out[i].outsideWeightL = smoothL;
+    out[i].outsideWeightR = smoothR;
+
+    if (isStreet) {
+      // Monaco street walls hug tightly, widening slightly only at escape pockets
+      out[i].runoffEndL = 6.02 + smoothL * 0.55;
+      out[i].runoffEndR = 6.02 + smoothR * 0.55;
+      out[i].gravelEndL = out[i].runoffEndL;
+      out[i].gravelEndR = out[i].runoffEndR;
+      out[i].wallOffL = out[i].runoffEndL + 0.08;
+      out[i].wallOffR = out[i].runoffEndR + 0.08;
+    } else {
+      // Permanent Grade 1 circuits: narrow clean grass edge on straights, wide sculpted painted runoff + gravel trap on outside of corners!
+      const prog = i / count;
+      const inPitZone = prog < 0.085 || prog > 0.91;
+      const organicJitter = 0.35 * Math.sin(prog * Math.PI * 18) + 0.2 * Math.cos(prog * Math.PI * 31);
+      const baseRunL = 7.0 + smoothL * 2.75;
+      const baseRunR = (inPitZone ? 8.2 : 7.0) + smoothR * 2.75;
+      const gravAddL = smoothL > 0.08 ? smoothL * 6.8 : 0;
+      const gravAddR = smoothR > 0.08 ? smoothR * 6.8 : 0;
+
+      out[i].runoffEndL = baseRunL;
+      out[i].runoffEndR = baseRunR;
+      out[i].gravelEndL = baseRunL + gravAddL;
+      out[i].gravelEndR = baseRunR + gravAddR;
+      out[i].wallOffL = Math.max(9.6 + organicJitter, out[i].gravelEndL + 0.35);
+      out[i].wallOffR = Math.max(
+        (inPitZone ? 10.6 : 9.6) - organicJitter,
+        out[i].gravelEndR + 0.35
+      );
     }
   }
 
@@ -240,7 +350,6 @@ function clampLateralOffset(s: HighResTrackSample, offset: number): number {
 
 /**
  * Builds a non-overlapping, zero-fold banked track surface strip with upward (+Y) winding & true arc-length UVs.
- * Automatically clamps inner-corner vertices by local radius of curvature so hairpins stay razor-clean.
  */
 function buildTrackStripGeometry(
   samples: HighResTrackSample[],
@@ -313,6 +422,151 @@ function buildTrackStripGeometry(
 }
 
 /**
+ * Builds an organic variable-width strip (used for corner-widening runoff, outside-corner gravel traps,
+ * and lush infield/outfield grass aprons between narrow straights and the 3D barriers).
+ */
+function buildDynamicBandGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  getInnerMag: (s: HighResTrackSample) => number,
+  getOuterMag: (s: HighResTrackSample) => number,
+  yInner: number,
+  yOuter: number,
+  metersPerTileV: number,
+  metersPerTileU: number,
+  minSpanToRender = 0.08
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / metersPerTileV;
+
+    const rawA = sideSign > 0 ? getInnerMag(s) : -getOuterMag(s);
+    const rawB = sideSign > 0 ? getOuterMag(s) : -getInnerMag(s);
+    const effA = clampLateralOffset(s, rawA);
+    const effB = clampLateralOffset(s, rawB);
+    const span = Math.max(0.02, effB - effA);
+
+    const bankSin = Math.sin(s.bankAngle);
+    const yA = sideSign > 0 ? yInner : yOuter;
+    const yB = sideSign > 0 ? yOuter : yInner;
+
+    positions.push(
+      s.x + s.rx * effA,
+      s.y + yA - effA * bankSin,
+      s.z + s.rz * effA,
+      s.x + s.rx * effB,
+      s.y + yB - effB * bankSin,
+      s.z + s.rz * effB
+    );
+    uvs.push(0, v, span / metersPerTileU, v);
+
+    if (i < n) {
+      const next = samples[(i + 1) % n];
+      const spanA = getOuterMag(s) - getInnerMag(s);
+      const spanB = getOuterMag(next) - getInnerMag(next);
+      if (spanA > minSpanToRender || spanB > minSpanToRender) {
+        const base = i * 2;
+        indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds true 3D Beveled Stepped FIA Kerbs (4-point trapezoidal cross-section with raised inner crown & outer drop)
+ * so sunlight catches real 3D bevel highlights on every corner!
+ */
+function build3DBeveledKerbGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  innerMag: number,
+  outerMag: number,
+  metersPerTileV: number
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const cols = 4;
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  const width = outerMag - innerMag;
+  // Local profile along magnitude from centerline: [mag, y, u]
+  const profile: Array<[number, number, number]> = [
+    [innerMag, 0.08, 0.0],
+    [innerMag + width * 0.16, 0.148, 0.16],
+    [innerMag + width * 0.84, 0.136, 0.84],
+    [outerMag, 0.05, 1.0],
+  ];
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / metersPerTileV;
+    const bankSin = Math.sin(s.bankAngle);
+
+    // Order vertices strictly from smaller offset (-rx) to larger offset (+rx) for upward (+Y) winding
+    const ordered = sideSign > 0 ? profile : [...profile].reverse();
+    for (let c = 0; c < cols; c++) {
+      const [mag, py, pu] = ordered[c];
+      const eff = clampLateralOffset(s, sideSign * mag);
+      positions.push(
+        s.x + s.rx * eff,
+        s.y + py - eff * bankSin,
+        s.z + s.rz * eff
+      );
+      uvs.push(pu, v);
+    }
+
+    if (i < n) {
+      const next = samples[(i + 1) % n];
+      const onCorner =
+        Math.abs(s.signedCurvature) > 0.0046 || Math.abs(next.signedCurvature) > 0.0046;
+      if (onCorner) {
+        for (let c = 0; c < cols - 1; c++) {
+          const a = i * cols + c;
+          const b = a + 1;
+          const d = (i + 1) * cols + c;
+          const e = d + 1;
+          indices.push(a, b, d, b, e, d);
+        }
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Builds an authentic apex-hugging rubberized F1 racing groove that sweeps wide on entry,
  * kisses the inside apex kerb where the 20 cars drive, and drifts wide on corner exit.
  */
@@ -342,7 +596,8 @@ function buildApexRacingGrooveGeometry(
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
 
-    const apexBlend = s.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - behind.signedCurvature * 0.22;
+    const apexBlend =
+      s.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - behind.signedCurvature * 0.22;
     const center = Math.max(-maxShift, Math.min(maxShift, apexBlend * 76));
     const effA = clampLateralOffset(s, center - halfWidth);
     const effB = clampLateralOffset(s, center + halfWidth);
@@ -373,18 +628,19 @@ function buildApexRacingGrooveGeometry(
 }
 
 /**
- * Builds sloped hillside / retaining embankments from the outer edge of elevated track sections
- * smoothly down to ground level (y = -0.38) so Spa's 30.8m Eau Rouge & Monaco's 18.7m Beau Rivage NEVER float!
+ * Builds a continuous 4-ring sculpted organic hillside terrain mesh textured with real Poly Haven grass
+ * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally!
  */
-function buildTrackEmbankmentGeometry(
+function buildOrganicEmbankmentGeometry(
   samples: HighResTrackSample[],
   sideSign: -1 | 1,
-  edgeOffset: number,
-  slopeWidth: number,
-  groundY = -0.38
+  isStreet: boolean,
+  groundY = -0.34
 ): THREE.BufferGeometry {
   const n = samples.length;
+  const cols = 4;
   const positions: number[] = [];
+  const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
@@ -394,61 +650,86 @@ function buildTrackEmbankmentGeometry(
         Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
       : 1;
 
+  // Natural ambient occlusion & sunlit hillside tinting (multiplies with Poly Haven grass texture)
+  const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#85967a');
+  const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#c8d4ba');
+  const colMeadow = new THREE.Color(isStreet ? '#9e9c96' : '#aebf9e');
+  const tmpCol = new THREE.Color();
+
   for (let i = 0; i <= n; i++) {
     const s = samples[i % n];
     const dist = i === n ? totalLoopDist : s.arcDist;
-    const v = dist / 24.0;
-    const effEdge = clampLateralOffset(s, edgeOffset * sideSign);
+    const v = dist / 18.0;
+    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
+    const effEdge = clampLateralOffset(s, wallMag * sideSign);
     const isTightInner =
-      Math.abs(s.signedCurvature) > 0.014 && Math.sign(s.signedCurvature) === sideSign;
-    const flare = isTightInner ? 4.2 : slopeWidth;
-    const outerOff = effEdge + sideSign * flare;
-    const topY = s.y - 0.04 - effEdge * Math.sin(s.bankAngle);
+      Math.abs(s.signedCurvature) > 0.013 && Math.sign(s.signedCurvature) === sideSign;
 
-    if (sideSign > 0) {
-      positions.push(
-        s.x + s.rx * effEdge,
-        topY,
-        s.z + s.rz * effEdge,
-        s.x + s.rx * outerOff,
-        groundY,
-        s.z + s.rz * outerOff
-      );
-    } else {
-      positions.push(
-        s.x + s.rx * outerOff,
-        groundY,
-        s.z + s.rz * outerOff,
-        s.x + s.rx * effEdge,
-        topY,
-        s.z + s.rz * effEdge
-      );
+    const spanScale = isTightInner ? 0.34 : isStreet ? 0.55 : 1.0;
+    const d1 = 6.5 * spanScale;
+    const d2 = 16.5 * spanScale;
+    const d3 = 32.0 * spanScale;
+
+    const topY = s.y - 0.04 - effEdge * Math.sin(s.bankAngle);
+    const hillUndulation =
+      (isStreet ? 0.4 : 1.25) *
+      (0.5 * Math.sin(dist * 0.045 + sideSign) + 0.35 * Math.cos(dist * 0.095));
+
+    const y1 = Math.max(groundY + 0.05, topY * 0.68 + groundY * 0.32 + hillUndulation * 0.45);
+    const y2 = Math.max(groundY + 0.02, topY * 0.22 + groundY * 0.78 + hillUndulation * 0.25);
+
+    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color }> = [
+      { off: effEdge, y: topY, u: 0, col: colWallAO },
+      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill },
+      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill },
+      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow },
+    ];
+
+    const ordered = sideSign > 0 ? ringSpecs : [...ringSpecs].reverse();
+    for (let c = 0; c < cols; c++) {
+      const r = ordered[c];
+      positions.push(s.x + s.rx * r.off, r.y, s.z + s.rz * r.off);
+      uvs.push(r.u, v);
+      // Subtle organic patchiness across the hillside
+      const patch = 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);
+      tmpCol.copy(r.col).multiplyScalar(patch);
+      colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
     }
-    uvs.push(0, v, 1.5, v);
 
     if (i < n) {
-      const base = i * 2;
-      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      for (let c = 0; c < cols - 1; c++) {
+        const a = i * cols + c;
+        const b = a + 1;
+        const d = (i + 1) * cols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
 
-/** Builds continuous curved FIA trackside Armco / concrete safety walls with banking alignment & zero hairpin folding */
-function buildTrackWallGeometry(
+/**
+ * Builds solid 3D Profiled Tecpro / Armco Safety Barriers (front face, beveled top rail, rear backing)
+ * following the dynamic organic track envelope — ZERO paper-thin planes!
+ */
+function build3DProfiledWallGeometry(
   samples: HighResTrackSample[],
-  offset: number,
+  sideSign: -1 | 1,
   yBottom: number,
   yTop: number,
+  thickness: number,
   metersPerTileU: number
 ): THREE.BufferGeometry {
   const n = samples.length;
+  const cols = 4;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -463,17 +744,36 @@ function buildTrackWallGeometry(
     const s = samples[i % n];
     const dist = i === n ? totalLoopDist : s.arcDist;
     const u = dist / metersPerTileU;
-    const effOff = clampLateralOffset(s, offset);
-    const wx = s.x + s.rx * effOff;
-    const wz = s.z + s.rz * effOff;
-    const bankY = -effOff * Math.sin(s.bankAngle);
+    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
+    const effInner = clampLateralOffset(s, wallMag * sideSign);
+    const effOuter = effInner + sideSign * thickness;
+    const bankY = -effInner * Math.sin(s.bankAngle);
 
-    positions.push(wx, s.y + yBottom + bankY, wz, wx, s.y + yTop + bankY, wz);
-    uvs.push(u, 0, u, 1);
+    // Order strictly left (-rx) to right (+rx) so all 3 faces (front, top cap, rear) have outward normals!
+    const lowOff = Math.min(effInner, effOuter);
+    const highOff = Math.max(effInner, effOuter);
+
+    const pts: Array<[number, number, number]> = [
+      [lowOff, s.y + yBottom + bankY, 0.0],
+      [lowOff, s.y + yTop + bankY, 0.96],
+      [highOff, s.y + yTop + bankY, 0.98],
+      [highOff, s.y + yBottom + bankY, 0.0],
+    ];
+
+    for (let c = 0; c < cols; c++) {
+      const [off, py, tv] = pts[c];
+      positions.push(s.x + s.rx * off, py, s.z + s.rz * off);
+      uvs.push(u, tv);
+    }
 
     if (i < n) {
-      const base = i * 2;
-      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      for (let c = 0; c < cols - 1; c++) {
+        const a = i * cols + c;
+        const b = a + 1;
+        const d = (i + 1) * cols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
     }
   }
 
@@ -705,13 +1005,52 @@ function AtmosphericSkyFallback({ simClient }: { simClient: SimWorkerClient }) {
 }
 
 /**
- * Photorealistic Grand Prix Circuit Surface:
- * - Zero-fold curvature-clamped banked strips on a 1,200-sample 180-pt FIA GPS spline
- * - Country-authentic FIA kerbs (Mexico tricolor, Spa red/yellow, Interlagos green/yellow/white, Monza tricolor)
- * - Apex-hugging dark rubberized Pirelli racing groove matching the real 20-car racing line
- * - Green FIA Astroturf exit verges + Orange FIA apex bollards on tight chicanes
- * - Authentic narrow Monte Carlo street geometry (8.4m asphalt + tight walls, zero gravel) vs permanent circuits
- * - Sloped hillside / retaining embankments so Spa's 30.8m Eau Rouge & Monaco's 18.7m Beau Rivage NEVER float!
+ * Builds a sleek curved F1 overhead sponsor fascia arc (replaces boxy flat bridge boards).
+ */
+function buildCurvedArchBannerGeometry(
+  halfSpan: number,
+  baseY: number,
+  archRise: number,
+  height: number
+): THREE.BufferGeometry {
+  const segs = 20;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs; // 0..1
+    const u = t * 2 - 1; // -1..1
+    const x = u * halfSpan;
+    const yBot = baseY + (1 - u * u) * archRise;
+    const yTop = yBot + height;
+    const zBow = (1 - u * u) * 0.45;
+    // Front & back thickness baked smoothly as curved arc
+    positions.push(x, yBot, zBow, x, yTop, zBow);
+    uvs.push(t, 0, t, 1);
+
+    if (i < segs) {
+      const a = i * 2;
+      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Photorealistic Organic Grand Prix Circuit Surface (Híbrido Pro):
+ * - 1,200-sample banked spline from all 180 FIA GPS points
+ * - Dynamic outside-corner painted runoff & photographic gravel traps (no rigid slot-car bands!)
+ * - True 3D Beveled Stepped FIA Kerbs in country colors (Mexico tricolor, Spa red/yellow, etc.)
+ * - True 3D Solid Profiled Tecpro / Armco Barriers following the organic track envelope
+ * - 4-ring undulating photographic grass hillside embankments with vertex-color AO shading
+ * - Sculpted curved F1 steel arch gantries with circular LED FIA start pods
  */
 function CircuitEnvironment({
   circuit,
@@ -727,55 +1066,156 @@ function CircuitEnvironment({
   const theme = useMemo(() => getCircuitVisualTheme(circuit.id), [circuit.id]);
   const isStreet = Boolean(theme.isStreetCircuit);
 
-  // Non-overlapping, curvature-clamped, banked track cross-section strips (ZERO folding on hairpins!)
+  const gantryHalfSpan = isStreet ? 6.0 : 7.4;
+  const checkeredWidth = isStreet ? 8.35 : 9.95;
+
+  // Dynamic organic track cross-section strips + 3D beveled kerbs + 3D solid walls + sculpted terrain embankments
   const geometries = useMemo(() => {
     if (samples.length < 4) return null;
+
+    const archCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-gantryHalfSpan, -0.4, 0),
+      new THREE.Vector3(-gantryHalfSpan * 0.88, 4.9, 0),
+      new THREE.Vector3(-gantryHalfSpan * 0.42, 7.25, 0),
+      new THREE.Vector3(0, 7.85, 0),
+      new THREE.Vector3(gantryHalfSpan * 0.42, 7.25, 0),
+      new THREE.Vector3(gantryHalfSpan * 0.88, 4.9, 0),
+      new THREE.Vector3(gantryHalfSpan, -0.4, 0),
+    ]);
+    const archTube = new THREE.TubeGeometry(archCurve, 32, 0.24, 10, false);
+    const archBanner = buildCurvedArchBannerGeometry(gantryHalfSpan * 0.88, 5.45, 1.35, 1.38);
+
     if (isStreet) {
-      // Authentic tight Monaco street circuit: 8.4m asphalt, tight red/white street kerbs, urban slate verge, Armco walls at ±6.05m
       return {
         asphalt: buildTrackStripGeometry(samples, -4.2, 4.2, 0.08, 0.08, 9.0, 2),
         groove: buildApexRacingGrooveGeometry(samples, 1.75, 1.85, 0.088, 12.0),
         whiteLineL: buildTrackStripGeometry(samples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
         whiteLineR: buildTrackStripGeometry(samples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
-        shoulderL: buildTrackStripGeometry(samples, -6.02, -4.2, 0.048, 0.072, 8.0, 1),
-        shoulderR: buildTrackStripGeometry(samples, 4.2, 6.02, 0.072, 0.048, 8.0, 1),
-        kerbL: buildTrackStripGeometry(samples, -5.1, -4.2, 0.062, 0.122, 2.6, 1, true),
-        kerbR: buildTrackStripGeometry(samples, 4.2, 5.1, 0.122, 0.062, 2.6, 1, true),
+        shoulderL: buildDynamicBandGeometry(
+          samples,
+          -1,
+          () => 4.2,
+          (s) => s.wallOffL,
+          0.072,
+          0.048,
+          8.0,
+          4.0
+        ),
+        shoulderR: buildDynamicBandGeometry(
+          samples,
+          1,
+          () => 4.2,
+          (s) => s.wallOffR,
+          0.072,
+          0.048,
+          8.0,
+          4.0
+        ),
+        kerbL: build3DBeveledKerbGeometry(samples, -1, 4.2, 5.12, 2.6),
+        kerbR: build3DBeveledKerbGeometry(samples, 1, 4.2, 5.12, 2.6),
         astroturfL: null as THREE.BufferGeometry | null,
         astroturfR: null as THREE.BufferGeometry | null,
         runoffL: null as THREE.BufferGeometry | null,
         runoffR: null as THREE.BufferGeometry | null,
         gravelL: null as THREE.BufferGeometry | null,
         gravelR: null as THREE.BufferGeometry | null,
-        wallL: buildTrackWallGeometry(samples, -6.06, -0.04, 1.24, 34.0),
-        wallR: buildTrackWallGeometry(samples, 6.06, -0.04, 1.24, 34.0),
-        embankL: buildTrackEmbankmentGeometry(samples, -1, 6.04, 10.5, -0.38),
-        embankR: buildTrackEmbankmentGeometry(samples, 1, 6.04, 10.5, -0.38),
+        vergeGrassL: null as THREE.BufferGeometry | null,
+        vergeGrassR: null as THREE.BufferGeometry | null,
+        wallL: build3DProfiledWallGeometry(samples, -1, -0.06, 1.24, 0.56, 34.0),
+        wallR: build3DProfiledWallGeometry(samples, 1, -0.06, 1.24, 0.56, 34.0),
+        embankL: buildOrganicEmbankmentGeometry(samples, -1, true, -0.34),
+        embankR: buildOrganicEmbankmentGeometry(samples, 1, true, -0.34),
+        archTube,
+        archBanner,
       };
     }
 
-    // Permanent FIA Grade 1 circuit: 10.0m asphalt, country kerbs, green astroturf exit verges, runoff, gravel traps, Armco walls & sloped grass embankments
     return {
       asphalt: buildTrackStripGeometry(samples, -5.0, 5.0, 0.08, 0.08, 9.0, 2),
       groove: buildApexRacingGrooveGeometry(samples, 2.05, 2.45, 0.088, 12.0),
       whiteLineL: buildTrackStripGeometry(samples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
       whiteLineR: buildTrackStripGeometry(samples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
-      shoulderL: buildTrackStripGeometry(samples, -6.12, -5.0, 0.042, 0.072, 8.0, 1),
-      shoulderR: buildTrackStripGeometry(samples, 5.0, 6.12, 0.072, 0.042, 8.0, 1),
-      kerbL: buildTrackStripGeometry(samples, -6.15, -5.0, 0.058, 0.124, 2.8, 1, true),
-      kerbR: buildTrackStripGeometry(samples, 5.0, 6.15, 0.124, 0.058, 2.8, 1, true),
-      astroturfL: buildTrackStripGeometry(samples, -7.25, -6.15, 0.048, 0.056, 6.0, 1, true),
-      astroturfR: buildTrackStripGeometry(samples, 6.15, 7.25, 0.056, 0.048, 6.0, 1, true),
-      runoffL: buildTrackStripGeometry(samples, -8.6, -6.12, 0.036, 0.042, 10.0, 1),
-      runoffR: buildTrackStripGeometry(samples, 6.12, 8.6, 0.042, 0.036, 10.0, 1),
-      gravelL: buildTrackStripGeometry(samples, -13.4, -8.6, 0.018, 0.036, 11.0, 1.1),
-      gravelR: buildTrackStripGeometry(samples, 8.6, 13.4, 0.036, 0.018, 11.0, 1.1),
-      wallL: buildTrackWallGeometry(samples, -13.45, -0.04, 1.18, 36.0),
-      wallR: buildTrackWallGeometry(samples, 13.45, -0.04, 1.18, 36.0),
-      embankL: buildTrackEmbankmentGeometry(samples, -1, 13.42, 18.0, -0.38),
-      embankR: buildTrackEmbankmentGeometry(samples, 1, 13.42, 18.0, -0.38),
+      shoulderL: buildTrackStripGeometry(samples, -6.12, -5.0, 0.044, 0.072, 8.0, 1),
+      shoulderR: buildTrackStripGeometry(samples, 5.0, 6.12, 0.072, 0.044, 8.0, 1),
+      kerbL: build3DBeveledKerbGeometry(samples, -1, 5.0, 6.16, 2.8),
+      kerbR: build3DBeveledKerbGeometry(samples, 1, 5.0, 6.16, 2.8),
+      astroturfL: buildTrackStripGeometry(samples, -7.18, -6.14, 0.048, 0.056, 6.0, 1, true),
+      astroturfR: buildTrackStripGeometry(samples, 6.14, 7.18, 0.056, 0.048, 6.0, 1, true),
+      // Dynamic FIA painted tarmac runoff: narrow on straights, sweeping wide on outside of corners
+      runoffL: buildDynamicBandGeometry(
+        samples,
+        -1,
+        () => 6.1,
+        (s) => s.runoffEndL,
+        0.042,
+        0.034,
+        10.0,
+        4.5
+      ),
+      runoffR: buildDynamicBandGeometry(
+        samples,
+        1,
+        () => 6.1,
+        (s) => s.runoffEndR,
+        0.042,
+        0.034,
+        10.0,
+        4.5
+      ),
+      // Dynamic photographic gravel traps: ONLY bloom organically on outside of braking zones & corners!
+      gravelL: buildDynamicBandGeometry(
+        samples,
+        -1,
+        (s) => s.runoffEndL,
+        (s) => s.gravelEndL,
+        0.034,
+        0.02,
+        10.0,
+        6.0,
+        0.22
+      ),
+      gravelR: buildDynamicBandGeometry(
+        samples,
+        1,
+        (s) => s.runoffEndR,
+        (s) => s.gravelEndR,
+        0.034,
+        0.02,
+        10.0,
+        6.0,
+        0.22
+      ),
+      // Lush photographic grass infield/outfield apron connecting narrow straight edges to the 3D barriers!
+      vergeGrassL: buildDynamicBandGeometry(
+        samples,
+        -1,
+        (s) => s.gravelEndL,
+        (s) => s.wallOffL + 0.25,
+        0.024,
+        0.015,
+        14.0,
+        14.0,
+        0.06
+      ),
+      vergeGrassR: buildDynamicBandGeometry(
+        samples,
+        1,
+        (s) => s.gravelEndR,
+        (s) => s.wallOffR + 0.25,
+        0.024,
+        0.015,
+        14.0,
+        14.0,
+        0.06
+      ),
+      wallL: build3DProfiledWallGeometry(samples, -1, -0.06, 1.18, 0.6, 36.0),
+      wallR: build3DProfiledWallGeometry(samples, 1, -0.06, 1.18, 0.6, 36.0),
+      embankL: buildOrganicEmbankmentGeometry(samples, -1, false, -0.34),
+      embankR: buildOrganicEmbankmentGeometry(samples, 1, false, -0.34),
+      archTube,
+      archBanner,
     };
-  }, [samples, isStreet]);
+  }, [samples, isStreet, gantryHalfSpan]);
 
   useEffect(() => {
     return () => {
@@ -794,6 +1234,32 @@ function CircuitEnvironment({
       '/textures/gravel_diff.webp',
       '/textures/gravel_nor.webp',
     ]);
+
+  // 1:1 world-meter tiled grass clones for organic hillsides & trackside verges (shares GPU image!)
+  const { vergeGrassDiff, vergeGrassNor } = useMemo(() => {
+    const d = grassDiff.clone();
+    const n = grassNor.clone();
+    d.wrapS = THREE.RepeatWrapping;
+    d.wrapT = THREE.RepeatWrapping;
+    d.repeat.set(1, 1);
+    d.colorSpace = THREE.SRGBColorSpace;
+    d.anisotropy = maxAniso;
+    d.needsUpdate = true;
+
+    n.wrapS = THREE.RepeatWrapping;
+    n.wrapT = THREE.RepeatWrapping;
+    n.repeat.set(1, 1);
+    n.anisotropy = maxAniso;
+    n.needsUpdate = true;
+    return { vergeGrassDiff: d, vergeGrassNor: n };
+  }, [grassDiff, grassNor, maxAniso]);
+
+  useEffect(() => {
+    return () => {
+      vergeGrassDiff.dispose();
+      vergeGrassNor.dispose();
+    };
+  }, [vergeGrassDiff, vergeGrassNor]);
 
   useEffect(() => {
     const all = [
@@ -816,8 +1282,8 @@ function CircuitEnvironment({
     asphaltDiff.colorSpace = THREE.SRGBColorSpace;
     grassDiff.colorSpace = THREE.SRGBColorSpace;
     gravelDiff.colorSpace = THREE.SRGBColorSpace;
-    grassDiff.repeat.set(68, 68);
-    grassNor.repeat.set(68, 68);
+    grassDiff.repeat.set(92, 92);
+    grassNor.repeat.set(92, 92);
   }, [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor, maxAniso]);
 
   const kerbTex = useMemo(
@@ -874,6 +1340,42 @@ function CircuitEnvironment({
     });
     bollardRef.current.instanceMatrix.needsUpdate = true;
   }, [apexBollards]);
+
+  // GPU-instanced steel Armco structural H-posts behind the 3D barriers for realistic roadside rhythm
+  const barrierPosts = useMemo(() => {
+    const pts: Array<{ x: number; y: number; z: number; heading: number }> = [];
+    const n = samples.length;
+    if (n < 20) return pts;
+    const stride = 12;
+    for (let i = 0; i < n; i += stride) {
+      const s = samples[i];
+      for (const side of [-1, 1] as const) {
+        const mag = (side > 0 ? s.wallOffR : s.wallOffL) + 0.65;
+        const off = clampLateralOffset(s, side * mag);
+        pts.push({
+          x: s.x + s.rx * off,
+          y: s.y + 0.56 - off * Math.sin(s.bankAngle),
+          z: s.z + s.rz * off,
+          heading: s.heading,
+        });
+      }
+    }
+    return pts;
+  }, [samples]);
+
+  const postRef = useRef<THREE.InstancedMesh | null>(null);
+  useEffect(() => {
+    if (!postRef.current || barrierPosts.length === 0) return;
+    const dummy = new THREE.Object3D();
+    barrierPosts.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.heading, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      postRef.current!.setMatrixAt(i, dummy.matrix);
+    });
+    postRef.current.instanceMatrix.needsUpdate = true;
+  }, [barrierPosts]);
 
   const asphaltMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const rainInstRef = useRef<THREE.InstancedMesh | null>(null);
@@ -959,15 +1461,12 @@ function CircuitEnvironment({
   const grassNormalScale = useMemo(() => new THREE.Vector2(0.28, 0.28), []);
   const gravelNormalScale = useMemo(() => new THREE.Vector2(0.32, 0.32), []);
 
-  const gantryHalfSpan = isStreet ? 5.9 : 6.7;
-  const checkeredWidth = isStreet ? 8.35 : 9.95;
-
   if (!geometries) return null;
 
   return (
     <group>
-      {/* Real Poly Haven CC0 Photographic Turf / Grass Terrain */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.32, 0]} receiveShadow>
+      {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
         <planeGeometry args={[1900, 1900]} />
         <meshStandardMaterial
           map={grassDiff}
@@ -978,23 +1477,61 @@ function CircuitEnvironment({
         />
       </mesh>
 
-      {/* Sloped Terrain Embankments (Grass hillsides for Spa/Interlagos/Mexico, Limestone retaining walls for Monaco) */}
+      {/* 4-Ring Sculpted Undulating Photographic Grass Hillsides (or Mediterranean Limestone Cliffs for Monaco) */}
       <mesh geometry={geometries.embankL} receiveShadow>
         {isStreet ? (
-          <meshStandardMaterial color="#6e737a" roughness={0.88} metalness={0.05} />
+          <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} />
         ) : (
-          <meshStandardMaterial color="#344c2e" roughness={0.95} metalness={0.01} />
+          <meshStandardMaterial
+            map={vergeGrassDiff}
+            normalMap={vergeGrassNor}
+            normalScale={grassNormalScale}
+            vertexColors
+            roughness={0.94}
+            metalness={0.01}
+          />
         )}
       </mesh>
       <mesh geometry={geometries.embankR} receiveShadow>
         {isStreet ? (
-          <meshStandardMaterial color="#6e737a" roughness={0.88} metalness={0.05} />
+          <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} />
         ) : (
-          <meshStandardMaterial color="#344c2e" roughness={0.95} metalness={0.01} />
+          <meshStandardMaterial
+            map={vergeGrassDiff}
+            normalMap={vergeGrassNor}
+            normalScale={grassNormalScale}
+            vertexColors
+            roughness={0.94}
+            metalness={0.01}
+          />
         )}
       </mesh>
 
-      {/* Non-Overlapping Poly Haven CC0 Photographic Gravel Traps (permanent circuits) */}
+      {/* Lush Photographic Trackside Grass Apron between narrow straight edges & 3D barriers */}
+      {geometries.vergeGrassL && geometries.vergeGrassR && (
+        <>
+          <mesh geometry={geometries.vergeGrassL} receiveShadow>
+            <meshStandardMaterial
+              map={vergeGrassDiff}
+              normalMap={vergeGrassNor}
+              normalScale={grassNormalScale}
+              roughness={0.93}
+              metalness={0.01}
+            />
+          </mesh>
+          <mesh geometry={geometries.vergeGrassR} receiveShadow>
+            <meshStandardMaterial
+              map={vergeGrassDiff}
+              normalMap={vergeGrassNor}
+              normalScale={grassNormalScale}
+              roughness={0.93}
+              metalness={0.01}
+            />
+          </mesh>
+        </>
+      )}
+
+      {/* Dynamic Organic Poly Haven CC0 Gravel Traps (ONLY bloom on outside of corners & braking zones!) */}
       {geometries.gravelL && geometries.gravelR && (
         <>
           <mesh geometry={geometries.gravelL} receiveShadow>
@@ -1018,7 +1555,7 @@ function CircuitEnvironment({
         </>
       )}
 
-      {/* Modern FIA Painted High-Grip Asphalt Runoff Strips (permanent circuits) */}
+      {/* Dynamic FIA Painted High-Grip Asphalt Runoff Strips (narrow on straights, wide on outside of corners) */}
       {geometries.runoffL && geometries.runoffR && (
         <>
           <mesh geometry={geometries.runoffL} receiveShadow>
@@ -1030,7 +1567,7 @@ function CircuitEnvironment({
         </>
       )}
 
-      {/* Green FIA Astroturf Corner Exit Verges (permanent circuits) */}
+      {/* Green FIA Astroturf Corner Exit Verges */}
       {geometries.astroturfL && geometries.astroturfR && (
         <>
           <mesh geometry={geometries.astroturfL} receiveShadow>
@@ -1042,7 +1579,7 @@ function CircuitEnvironment({
         </>
       )}
 
-      {/* Calm Concrete/Urban Track Shoulders + Country-Authentic FIA Kerbs on Corners */}
+      {/* Concrete/Urban Track Shoulders + True 3D Beveled Country-Authentic FIA Kerbs */}
       <mesh geometry={geometries.shoulderL} receiveShadow>
         <meshStandardMaterial color={isStreet ? '#48505c' : '#3c434f'} roughness={0.86} metalness={0.04} />
       </mesh>
@@ -1050,13 +1587,13 @@ function CircuitEnvironment({
         <meshStandardMaterial color={isStreet ? '#48505c' : '#3c434f'} roughness={0.86} metalness={0.04} />
       </mesh>
       <mesh geometry={geometries.kerbL} receiveShadow>
-        <meshStandardMaterial map={kerbTex} roughness={0.76} metalness={0.03} />
+        <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
       <mesh geometry={geometries.kerbR} receiveShadow>
-        <meshStandardMaterial map={kerbTex} roughness={0.76} metalness={0.03} />
+        <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
 
-      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface (calibrated anti-shimmer normalScale) */}
+      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface */}
       <mesh geometry={geometries.asphalt} receiveShadow>
         <meshStandardMaterial
           ref={asphaltMatRef}
@@ -1095,23 +1632,25 @@ function CircuitEnvironment({
         </instancedMesh>
       )}
 
-      {/* Continuous Curved FIA TechPro / Sponsor Trackside Safety Walls */}
-      <mesh geometry={geometries.wallL} castShadow receiveShadow>
-        <meshStandardMaterial
-          map={barrierWallTex}
-          roughness={0.48}
-          metalness={0.2}
-          side={THREE.DoubleSide}
-        />
+      {/* Solid 3D Profiled Tecpro / Armco Trackside Barriers (front face, metallic top cap, rear backing) */}
+      <mesh geometry={geometries.wallL} receiveShadow>
+        <meshStandardMaterial map={barrierWallTex} roughness={0.44} metalness={0.26} />
       </mesh>
-      <mesh geometry={geometries.wallR} castShadow receiveShadow>
-        <meshStandardMaterial
-          map={barrierWallTex}
-          roughness={0.48}
-          metalness={0.2}
-          side={THREE.DoubleSide}
-        />
+      <mesh geometry={geometries.wallR} receiveShadow>
+        <meshStandardMaterial map={barrierWallTex} roughness={0.44} metalness={0.26} />
       </mesh>
+
+      {/* Galvanized Steel Barrier Support Posts */}
+      {barrierPosts.length > 0 && (
+        <instancedMesh
+          frustumCulled={false}
+          ref={postRef}
+          args={[undefined, undefined, barrierPosts.length]}
+        >
+          <cylinderGeometry args={[0.07, 0.085, 1.32, 6]} />
+          <meshStandardMaterial color="#64748b" metalness={0.74} roughness={0.32} />
+        </instancedMesh>
+      )}
 
       {/* 20 Crisp Painted FIA Starting Grid Boxes */}
       {gridSlots.map((gs, idx) => (
@@ -1135,33 +1674,57 @@ function CircuitEnvironment({
         </group>
       ))}
 
-      {/* Overhead Sponsor Bridges & FIA Start Light Gantry (casts real shadow across track!) */}
+      {/* Modern Sculpted Curved Steel Arch Sponsor Gantries & FIA Start Light Pod */}
       {bridgePoses.map((bp, idx) => (
         <group key={idx} position={[bp.x, bp.y, bp.z]} rotation={[0, bp.heading, 0]}>
-          <mesh position={[-gantryHalfSpan, 3.2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[0.55, 6.4, 0.55]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.65} roughness={0.28} />
+          {/* Twin Curved Tubular Steel Arch Ribs */}
+          <mesh geometry={geometries.archTube} position={[0, 0, -0.45]} castShadow receiveShadow>
+            <meshStandardMaterial color="#d4dce6" metalness={0.72} roughness={0.24} />
           </mesh>
-          <mesh position={[gantryHalfSpan, 3.2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[0.55, 6.4, 0.55]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.65} roughness={0.28} />
+          <mesh geometry={geometries.archTube} position={[0, 0, 0.45]} castShadow receiveShadow>
+            <meshStandardMaterial color="#d4dce6" metalness={0.72} roughness={0.24} />
           </mesh>
-          <mesh position={[0, 5.75, 0]} castShadow receiveShadow>
-            <boxGeometry args={[gantryHalfSpan * 2 + 0.8, 1.55, 0.85]} />
-            <meshStandardMaterial map={bridgeTex} roughness={0.38} metalness={0.2} />
+          {/* Tapered Concrete Footing Pedestals */}
+          <mesh position={[-gantryHalfSpan, 0.45, 0]} castShadow>
+            <cylinderGeometry args={[0.42, 0.62, 1.2, 10]} />
+            <meshStandardMaterial color="#475569" roughness={0.78} metalness={0.12} />
+          </mesh>
+          <mesh position={[gantryHalfSpan, 0.45, 0]} castShadow>
+            <cylinderGeometry args={[0.42, 0.62, 1.2, 10]} />
+            <meshStandardMaterial color="#475569" roughness={0.78} metalness={0.12} />
+          </mesh>
+          {/* Curved Arched Sponsor Banner */}
+          <mesh geometry={geometries.archBanner} castShadow>
+            <meshStandardMaterial
+              map={bridgeTex}
+              roughness={0.35}
+              metalness={0.22}
+              side={THREE.DoubleSide}
+            />
           </mesh>
           {bp.isStart && (
             <>
+              {/* Sleek Aerodynamic FIA Start-Light Beam + 5 Circular Red LED Pods */}
+              <mesh position={[0, 5.15, 0.42]} rotation={[0, 0, Math.PI / 2]}>
+                <cylinderGeometry args={[0.12, 0.12, 6.2, 10]} />
+                <meshStandardMaterial color="#1e293b" metalness={0.75} roughness={0.25} />
+              </mesh>
               {[-2.4, -1.2, 0, 1.2, 2.4].map((lx, lIdx) => (
-                <mesh key={lIdx} position={[lx, 4.72, 0.45]}>
-                  <boxGeometry args={[0.42, 0.36, 0.24]} />
-                  <meshStandardMaterial
-                    color="#111827"
-                    emissive="#ef4444"
-                    emissiveIntensity={1.4}
-                    toneMapped={false}
-                  />
-                </mesh>
+                <group key={lIdx} position={[lx, 4.88, 0.48]}>
+                  <mesh rotation={[Math.PI / 2, 0, 0]}>
+                    <cylinderGeometry args={[0.2, 0.22, 0.34, 12]} />
+                    <meshStandardMaterial color="#0f172a" roughness={0.4} metalness={0.5} />
+                  </mesh>
+                  <mesh position={[0, 0, 0.18]} rotation={[Math.PI / 2, 0, 0]}>
+                    <cylinderGeometry args={[0.14, 0.14, 0.04, 12]} />
+                    <meshStandardMaterial
+                      color="#ef4444"
+                      emissive="#ef4444"
+                      emissiveIntensity={1.8}
+                      toneMapped={false}
+                    />
+                  </mesh>
+                </group>
               ))}
               <mesh position={[0, 0.094, 0]} rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[checkeredWidth, 1.35]} />
@@ -1196,9 +1759,8 @@ interface RB22LodMeshEntry {
 
 /**
  * ALL 20 CARS ON TRACK using the real artist-sculpted RB22 2026 GLB (`f1-2026-rb22-lod.glb`)
- * via GPU InstancedMesh + Hero 280.9K-tri RB22CarModel for the focused driver,
- * complete with glossy Driver Helmets + Dark Mirrored Visors, real shadow casting,
- * 60 FPS sub-tick interpolation, and physical cornering roll + braking pitch dynamics!
+ * via unified GPU InstancedMesh, complete with glossy Driver Helmets + Dark Mirrored Visors,
+ * real sun shadows on hardware GPUs, 60 FPS velocity-extrapolated motion, and 3D hill/bank dynamics!
  */
 function RacingCarsRB22Instanced({
   simClient,
@@ -1206,7 +1768,6 @@ function RacingCarsRB22Instanced({
   samples,
   selectedDriverId,
   simSpeed,
-  batterySaver,
   shadowsEnabled,
 }: {
   simClient: SimWorkerClient;
@@ -1214,11 +1775,14 @@ function RacingCarsRB22Instanced({
   samples: HighResTrackSample[];
   selectedDriverId: string;
   simSpeed: SimSpeed;
-  batterySaver: boolean;
   shadowsEnabled: boolean;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
+  const effectiveShadows = useMemo(
+    () => shadowsEnabled && !isSoftwareWebGL(gl),
+    [shadowsEnabled, gl]
+  );
   const lodGltf = useRB22LodGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
@@ -1285,7 +1849,6 @@ function RacingCarsRB22Instanced({
   const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
   const visorsRef = useRef<THREE.InstancedMesh | null>(null);
   const shadowsRef = useRef<THREE.InstancedMesh | null>(null);
-  const heroGroupRef = useRef<THREE.Group | null>(null);
   const highlightRef = useRef<THREE.Mesh | null>(null);
   const pitGhostRef = useRef<THREE.Mesh | null>(null);
 
@@ -1294,16 +1857,6 @@ function RacingCarsRB22Instanced({
   const speedRef = useRef<SimSpeed>(simSpeed);
   speedRef.current = simSpeed;
 
-  const heroTeam = useMemo(() => {
-    const driver = getDriverById(selectedDriverId);
-    return getTeamById(driver.teamId);
-  }, [selectedDriverId]);
-
-  const initialHeroCar = simClient.latestState?.cars.find((c) => c.driverId === selectedDriverId);
-  const heroCompound = initialHeroCar?.compound ?? 'MEDIUM';
-  const heroWet = (simClient.latestState?.trackWetness ?? 0) > 20;
-
-  // Per-driver smooth 60 FPS state maps (mutated in useFrame, zero setState)
   const smoothProgMapRef = useRef(new Map<string, number>());
   const laneMapRef = useRef(new Map<string, number>());
   const prevSpeedMapRef = useRef(new Map<string, number>());
@@ -1312,7 +1865,6 @@ function RacingCarsRB22Instanced({
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
-  const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
   const helmetLocalMat = useMemo(() => {
     const m = new THREE.Matrix4();
     m.compose(
@@ -1370,8 +1922,6 @@ function RacingCarsRB22Instanced({
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
 
-      // True 60 FPS velocity-extrapolated circular progress between 20 Hz Web Worker snapshots
-      // Ensures exact, responsive 1x / 2x / 4x / 16x speed scaling with zero lag!
       let smoothProg = smoothProgMapRef.current.get(car.driverId);
       if (smoothProg === undefined || state.status !== 'RACING' || activeSpeed === 0) {
         smoothProg = car.lapProgress;
@@ -1391,12 +1941,10 @@ function RacingCarsRB22Instanced({
       }
       smoothProgMapRef.current.set(car.driverId, smoothProg);
 
-      // Sample pose on the EXACT same 1,200-sample smooth Catmull-Rom curve as the asphalt
       const pose = sampleHighResPose(samples, smoothProg);
       const aheadPose = sampleHighResPose(samples, (smoothProg + 0.006) % 1);
       const exitPose = sampleHighResPose(samples, (smoothProg - 0.005 + 1) % 1);
 
-      // Realistic F1 lateral G-force roll (lean outward in corners) & braking nose-dive pitch
       const targetRoll =
         state.status === 'RACING'
           ? Math.max(-0.042, Math.min(0.042, -pose.signedCurvature * 1.45 * (car.speedKmh / 240)))
@@ -1414,8 +1962,6 @@ function RacingCarsRB22Instanced({
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * Math.min(1, clampedDt * 8);
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
-      // Authentic F1 Apex-Clipping Racing Line:
-      // Swing outside on entry -> hug the inside apex kerb -> drift cleanly wide on exit!
       let targetLane = 0;
       if (car.inPitLane) {
         targetLane = pitLane;
@@ -1449,7 +1995,6 @@ function RacingCarsRB22Instanced({
       const cy = surfaceY + 0.082 + 0.032 * CAR_SCALE;
       const cz = pose.z + pose.rz * smoothLane;
 
-      // Exact 3D hill slopePitch + corner bankAngle + dynamic suspension pitch/roll
       const carPitch = -pose.slopePitch + smoothPitch;
       const carRoll = pose.bankAngle + smoothRoll;
 
@@ -1473,41 +2018,23 @@ function RacingCarsRB22Instanced({
         highlightRef.current.scale.set(pulse, pulse, 1);
       }
 
-      const useHeroModel =
-        !batterySaver && car.driverId === selectedRef.current && heroGroupRef.current !== null;
-
-      if (useHeroModel && heroGroupRef.current) {
-        heroGroupRef.current.position.set(cx, surfaceY + 0.082, cz);
-        heroGroupRef.current.rotation.set(carPitch, pose.heading, carRoll, 'YXZ');
-      }
-
-      // 2. Instanced Driver Helmet + Mirrored Visor for the 19 LOD cars
+      // 2. Instanced Driver Helmet + Mirrored Visor for all 20 cars
       if (helmetsRef.current && visorsRef.current) {
-        if (useHeroModel) {
-          helmetsRef.current.setMatrixAt(i, zeroMat);
-          visorsRef.current.setMatrixAt(i, zeroMat);
-        } else {
-          finalMat.multiplyMatrices(carMat, helmetLocalMat);
-          helmetsRef.current.setMatrixAt(i, finalMat);
-          colorTmp.set(car.teamAccent);
-          helmetsRef.current.setColorAt(i, colorTmp);
+        finalMat.multiplyMatrices(carMat, helmetLocalMat);
+        helmetsRef.current.setMatrixAt(i, finalMat);
+        colorTmp.set(car.teamAccent);
+        helmetsRef.current.setColorAt(i, colorTmp);
 
-          finalMat.multiplyMatrices(carMat, visorLocalMat);
-          visorsRef.current.setMatrixAt(i, finalMat);
-        }
+        finalMat.multiplyMatrices(carMat, visorLocalMat);
+        visorsRef.current.setMatrixAt(i, finalMat);
       }
 
       const blink = state.trackWetness > 20 && Math.sin(clock.elapsedTime * 11 + i) > 0;
 
-      // 3. All 19 real artist-sculpted RB22 LOD InstancedMeshes
+      // 3. All 20 real artist-sculpted RB22 LOD InstancedMeshes
       for (let m = 0; m < lodEntries.length; m++) {
         const inst = instRefs.current[m];
         if (!inst) continue;
-
-        if (useHeroModel) {
-          inst.setMatrixAt(i, zeroMat);
-          continue;
-        }
 
         const entry = lodEntries[m];
         finalMat.multiplyMatrices(carMat, entry.worldMatrix);
@@ -1571,16 +2098,16 @@ function RacingCarsRB22Instanced({
 
       {/* Glossy Driver Helmets & Mirrored Visors for all 20 cars */}
       <instancedMesh
-        castShadow={shadowsEnabled}
+        castShadow={effectiveShadows}
         frustumCulled={false}
         ref={helmetsRef}
         args={[undefined, undefined, 20]}
       >
-        <sphereGeometry args={[0.155, 16, 12]} />
+        <sphereGeometry args={[0.155, 14, 10]} />
         <meshStandardMaterial roughness={0.14} metalness={0.4} envMapIntensity={1.55} />
       </instancedMesh>
       <instancedMesh frustumCulled={false} ref={visorsRef} args={[undefined, undefined, 20]}>
-        <sphereGeometry args={[0.145, 14, 10, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
+        <sphereGeometry args={[0.145, 12, 8, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
         <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} envMapIntensity={1.9} />
       </instancedMesh>
 
@@ -1588,8 +2115,8 @@ function RacingCarsRB22Instanced({
       {lodEntries.map((entry, idx) => (
         <instancedMesh
           key={entry.key}
-          castShadow={shadowsEnabled}
-          receiveShadow={shadowsEnabled}
+          castShadow={effectiveShadows}
+          receiveShadow={effectiveShadows}
           frustumCulled={false}
           ref={(el) => {
             instRefs.current[idx] = el;
@@ -1597,22 +2124,6 @@ function RacingCarsRB22Instanced({
           args={[entry.geometry, entry.material, 20]}
         />
       ))}
-
-      {/* Full 280.9K-tri Hero RB22 Car with Driver Helmet & Real Shadows for focused driver */}
-      {!batterySaver && (
-        <Suspense fallback={null}>
-          <group ref={heroGroupRef}>
-            <RB22CarModel
-              team={heroTeam}
-              compound={heroCompound}
-              wetMode={heroWet}
-              scale={CAR_SCALE}
-              showDriver
-              castShadow={shadowsEnabled}
-            />
-          </group>
-        </Suspense>
-      )}
 
       {/* Subtle Selection Halo */}
       <mesh ref={highlightRef} rotation={[-Math.PI / 2, 0, 0]}>
@@ -1631,7 +2142,7 @@ function RacingCarsRB22Instanced({
 
 /**
  * Broadcast Camera, Photographic 360-degree HDRI Sky & Dynamic Tracking Sun Shadow Camera Rig.
- * Keeps a tight ±56m shadow frustum centered on the focused car for crisp 5cm real sun shadows!
+ * Keeps a tight ±44m shadow frustum centered on the focused car for crisp 8cm mobile-friendly shadows!
  */
 function BroadcastCameraAndAtmosphere({
   simClient,
@@ -1650,7 +2161,7 @@ function BroadcastCameraAndAtmosphere({
   simSpeed: SimSpeed;
   graphicsQuality: GraphicsQuality;
 }) {
-  const { camera, scene, invalidate } = useThree();
+  const { camera, scene, gl, invalidate } = useThree();
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const sunTargetRef = useRef<THREE.Object3D | null>(null);
   const scLightRef = useRef<THREE.PointLight | null>(null);
@@ -1669,9 +2180,10 @@ function BroadcastCameraAndAtmosphere({
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
 
-  const shadowsEnabled = graphicsQuality !== 'SAVER';
-  const shadowMapSize = graphicsQuality === 'ULTRA' ? 2048 : 1024;
-  const useHdriSky = graphicsQuality !== 'SAVER';
+  const isSoftwareGpu = useMemo(() => isSoftwareWebGL(gl), [gl]);
+  const shadowsEnabled = graphicsQuality !== 'SAVER' && !isSoftwareGpu;
+  const shadowMapSize = 1024;
+  const useHdriSky = graphicsQuality !== 'SAVER' && !isSoftwareGpu;
 
   useEffect(() => {
     if (dirLightRef.current && sunTargetRef.current) {
@@ -1722,7 +2234,6 @@ function BroadcastCameraAndAtmosphere({
     const sy = pose.y;
     const sz = pose.z;
 
-    // Track focused car with tight ±56m sun shadow frustum so shadows stay razor-sharp everywhere
     if (dirLightRef.current && sunTargetRef.current) {
       sunTargetRef.current.position.set(sx, sy, sz);
       sunTargetRef.current.updateMatrixWorld();
@@ -1782,7 +2293,6 @@ function BroadcastCameraAndAtmosphere({
       );
     }
 
-    // Scale camera stiffness cleanly with simSpeed so 2x / 4x / 16x stay locked tight on the car!
     const speedBoost = Math.max(1, Math.min(4.2, activeSpeed * 0.9));
     const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 11 : 7.5;
     const lerpRate = Math.min(1, clampedDt * baseRate * speedBoost);
@@ -1831,7 +2341,6 @@ function BroadcastCameraAndAtmosphere({
             <Environment
               files="/hdri/gp_daylight_1k.hdr"
               background
-              backgroundBlurriness={0.012}
               environmentIntensity={1.05}
             />
           </Suspense>
@@ -1851,12 +2360,12 @@ function BroadcastCameraAndAtmosphere({
         color="#fff6e5"
         castShadow={shadowsEnabled}
         shadow-mapSize={[shadowMapSize, shadowMapSize]}
-        shadow-camera-left={-56}
-        shadow-camera-right={56}
-        shadow-camera-top={56}
-        shadow-camera-bottom={-56}
+        shadow-camera-left={-44}
+        shadow-camera-right={44}
+        shadow-camera-top={44}
+        shadow-camera-bottom={-44}
         shadow-camera-near={10}
-        shadow-camera-far={260}
+        shadow-camera-far={240}
         shadow-bias={-0.0004}
         shadow-normalBias={0.04}
       />
@@ -1866,32 +2375,28 @@ function BroadcastCameraAndAtmosphere({
   );
 }
 
-/**
- * Hardware-accelerated SMAA HIGH anti-pixelation + subtle broadcast Bloom & Vignette.
- * Auto-skips on software WebGL (SwiftShader/llvmpipe) so headless/low-end environments stay responsive.
- */
-function BroadcastPostProcessing({ enabled }: { enabled: boolean }) {
-  const { gl } = useThree();
-  const isSoftwareGpu = useMemo(() => {
-    try {
-      const ctx = gl.getContext();
-      const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
-      const renderer = dbg ? String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-      return /SwiftShader|llvmpipe|Software/i.test(renderer);
-    } catch {
-      return false;
+function detectSoftwareWebGLSync(): boolean {
+  if (cachedIsSoftwareWebGL !== null) return cachedIsSoftwareWebGL;
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const hwCtx =
+      probeCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: true }) ??
+      probeCanvas.getContext('webgl', { failIfMajorPerformanceCaveat: true });
+    if (!hwCtx) {
+      cachedIsSoftwareWebGL = true;
+      return true;
     }
-  }, [gl]);
-
-  if (!enabled || isSoftwareGpu) return null;
-
-  return (
-    <EffectComposer multisampling={0}>
-      <SMAA preset={SMAAPreset.HIGH} />
-      <Bloom mipmapBlur luminanceThreshold={1.18} intensity={0.26} />
-      <Vignette darkness={0.26} offset={0.28} />
-    </EffectComposer>
-  );
+    const dbg = hwCtx.getExtension('WEBGL_debug_renderer_info');
+    const renderer = dbg ? String(hwCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+    const baseRenderer = String(hwCtx.getParameter(hwCtx.RENDERER) ?? '');
+    hwCtx.getExtension('WEBGL_lose_context')?.loseContext();
+    cachedIsSoftwareWebGL = /SwiftShader|llvmpipe|Software|Subzero|Basic Render|Mesa OffScreen/i.test(
+      `${renderer} ${baseRenderer}`
+    );
+    return cachedIsSoftwareWebGL;
+  } catch {
+    return false;
+  }
 }
 
 export function TrackScene3D({
@@ -1907,16 +2412,17 @@ export function TrackScene3D({
 }: TrackScene3DProps) {
   const circuit = useMemo(() => getCircuitById(circuitId), [circuitId]);
   const samples = useMemo(() => buildHighResTrackSamples(circuit), [circuit]);
+  const isSoftware = useMemo(() => detectSoftwareWebGLSync(), []);
   const quality: GraphicsQuality = graphicsQuality ?? (batterySaver ? 'SAVER' : 'ULTRA');
-  const shadowsEnabled = quality !== 'SAVER';
+  const shadowsEnabled = quality !== 'SAVER' && !isSoftware;
 
   return (
     <div className="viewport-canvas-wrap">
       <WebGLErrorBoundary onFallback={onFallback2D}>
         <Canvas
-          shadows={shadowsEnabled ? 'percentage' : false}
+          shadows={shadowsEnabled}
           frameloop={paused ? 'demand' : 'always'}
-          dpr={quality === 'SAVER' ? [1, 1.35] : [1, 2]}
+          dpr={isSoftware ? 1 : quality === 'SAVER' ? [1, 1.35] : [1, 2]}
           camera={{ position: [0, 32, 48], fov: 45, near: 0.5, far: 2400 }}
           gl={{
             antialias: quality !== 'SAVER',
@@ -1943,7 +2449,7 @@ export function TrackScene3D({
               <CircuitModularArchitectureGLB
                 circuit={circuit}
                 trackScale={TRACK_SCALE}
-                batterySaver={quality === 'SAVER'}
+                batterySaver={quality === 'SAVER' || isSoftware}
               />
             </Suspense>
           </SilentPropBoundary>
@@ -1954,11 +2460,9 @@ export function TrackScene3D({
               samples={samples}
               selectedDriverId={selectedDriverId}
               simSpeed={simSpeed}
-              batterySaver={quality === 'SAVER'}
               shadowsEnabled={shadowsEnabled}
             />
           </Suspense>
-          <BroadcastPostProcessing enabled={quality === 'ULTRA'} />
         </Canvas>
       </WebGLErrorBoundary>
     </div>

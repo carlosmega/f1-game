@@ -20,8 +20,10 @@ El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los sigu
 - **Barreras de Concreto FIA**: `public/models/track-barrier.glb` — [*"Concrete Road Barrier 02"*](https://polyhaven.com/a/concrete_road_barrier_02)
 - **Pilas de Llantas de Contención**: `public/models/track-tyre.glb` — [*"Old Tyre"*](https://polyhaven.com/a/old_tyre)
 - **Vallas Perimetrales FIA**: `public/models/track-fence.glb` — [*"Modular Chainlink Fence"*](https://polyhaven.com/a/modular_chainlink_fence)
-- **Árboles 3D por Bioma**: `public/models/track-tree-jacaranda.glb` ([*"Jacaranda Tree"*](https://polyhaven.com/a/jacaranda_tree) para CDMX, Interlagos y Mónaco) y `public/models/track-tree-pine.glb` ([*"Pine Tree 01"*](https://polyhaven.com/a/pine_tree_01) para Spa, Silverstone y Monza)
-- **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/) (optimizados a `.glb` Meshopt para renderizado instanciado en GPU).
+- **Árboles 3D por Bioma (Bosque Mixto)**: `public/models/track-tree-jacaranda.glb` ([*"Jacaranda Tree"*](https://polyhaven.com/a/jacaranda_tree)), `public/models/track-tree-pine.glb` ([*"Pine Tree 01"*](https://polyhaven.com/a/pine_tree_01)) y `public/models/track-tree-broadleaf.glb` ([*"Island Tree 01"*](https://polyhaven.com/a/island_tree_01))
+- **Arbustos y Vegetación de Talud**: `public/models/track-shrub.glb` — [*"Shrub 02"*](https://polyhaven.com/a/shrub_02)
+- **Afloramientos Rocosos / Acantilados**: `public/models/track-rock-face.glb` — [*"Rock Face 01"*](https://polyhaven.com/a/rock_face_01)
+- **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/) (optimizados a `.glb` Meshopt con texturas 512px para renderizado instanciado en GPU).
 
 ## Trazados GPS de Circuitos FIA
 - **Archivo**: `src/engine/circuitGpsData.ts`

@@ -1,6 +1,6 @@
 {
   "packageId": "com.apex26.f1strategy.twa",
-  "host": "apex26-f1.pages.dev",
+  "host": "f1-game-iota.vercel.app",
   "name": "APEX 26 — Estrategia F1",
   "launcherName": "APEX 26 F1",
   "display": "standalone",
@@ -13,8 +13,8 @@
   "backgroundColor": "#090C12",
   "enableNotifications": false,
   "startUrl": "/",
-  "iconUrl": "https://apex26-f1.pages.dev/pwa-icon.svg",
-  "maskableIconUrl": "https://apex26-f1.pages.dev/pwa-icon.svg",
+  "iconUrl": "https://f1-game-iota.vercel.app/pwa-icon.svg",
+  "maskableIconUrl": "https://f1-game-iota.vercel.app/pwa-icon.svg",
   "splashScreenFadeOutDuration": 250,
   "signingKey": {
     "path": "./android.keystore",
@@ -24,7 +24,7 @@
   "appVersionCode": 1,
   "shortcuts": [],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://apex26-f1.pages.dev/manifest.webmanifest",
+  "webManifestUrl": "https://f1-game-iota.vercel.app/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {},
   "orientation": "default",

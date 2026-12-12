@@ -3,10 +3,10 @@
 El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los siguientes activos externos con licencias abiertas compatibles (CC BY 4.0, CC0 1.0 y MIT):
 
 ## Modelo 3D del Monoplaza F1 2026
-- **Archivos**: `public/models/f1-2026-rb22.glb` (280,939 tris, Showroom/Garaje/Protagonista) y `public/models/f1-2026-rb22-lod.glb` (23,876 tris, versión simplificada con Meshopt para la parrilla completa de 20 autos en pista)
+- **Archivos**: `public/models/f1-2026-rb22.glb` (280,939 tris, Showroom/Garaje), `public/models/f1-2026-rb22-hero.glb` (69,850 tris, monoplaza protagonista en pista conservando el 100% de los patrocinadores y calcas originales con `lockBorder`) y `public/models/f1-2026-rb22-lod.glb` (55,020 tris, LOD de normales suaves con Meshopt para los 19 autos rivales instanciados en GPU)
 - **Modelo**: *"2026 Redbull RB22"* por **Tyler_Dave** (Sketchfab)
 - **Licencia**: [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
-- **Modificaciones**: Simplificación Meshopt para LOD de 20 monoplazas instanciados en GPU, repintado dinámico PBR *clearcoat* para las 10 escuderías de la parrilla 2026 y LED trasero interactivo de lluvia / Modo Override 350kW.
+- **Modificaciones**: Simplificación Meshopt preservando normales (`lockBorder: true`) para protagonista Hero + LOD de rivales instanciados en GPU, filtrado anisotrópico 16×, repintado dinámico PBR *clearcoat* para las 10 escuderías de la parrilla 2026 y LED trasero interactivo de lluvia / Modo Override 350kW.
 
 ## Texturas PBR Fotográficas de Circuito (Poly Haven)
 - **Asfalto 2K**: `public/textures/asphalt_diff.webp`, `public/textures/asphalt_nor.webp`, `public/textures/asphalt_rough.webp` — [*"Asphalt Track"*](https://polyhaven.com/a/asphalt_track) por **Dimitrios Savva** (Poly Haven)

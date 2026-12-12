@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { getInterpolatedTrackPose } from '../engine/circuits';
 import type { CircuitDefinition } from '../engine/types';
+import type { HighResTrackSample } from './TrackScene3D';
 
 export interface CircuitVisualTheme {
   runoffPrimary: string;
@@ -391,10 +391,10 @@ function buildSculptedYachtCabinGeometry(): THREE.BufferGeometry {
  */
 export function CircuitHorizon3D({
   circuit,
-  trackScale,
+  samples,
 }: {
   circuit: CircuitDefinition;
-  trackScale: number;
+  samples: HighResTrackSample[];
 }) {
   const theme = useMemo(() => getCircuitVisualTheme(circuit.id), [circuit.id]);
   const seedOffset = useMemo(() => {
@@ -503,16 +503,25 @@ export function CircuitHorizon3D({
       heading: number;
       label: '150' | '100' | '50';
     }> = [];
-    const candidates: Array<{ prog: number; turn: number }> = [];
-    const steps = 120;
-    for (let i = 0; i < steps; i++) {
-      const p0 = getInterpolatedTrackPose(circuit, i / steps);
-      const p1 = getInterpolatedTrackPose(circuit, ((i + 3) % steps) / steps);
-      let d = p1.heading - p0.heading;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      if (Math.abs(d) > 0.65) {
-        candidates.push({ prog: i / steps, turn: Math.abs(d) });
+    const n = samples.length;
+    if (n < 20) return spots;
+
+    const isClearOfTrack = (wx: number, wz: number, minDist: number): boolean => {
+      const minSq = minDist * minDist;
+      for (let i = 0; i < n; i += 2) {
+        const s = samples[i];
+        const dx = wx - s.x;
+        const dz = wz - s.z;
+        if (dx * dx + dz * dz < minSq) return false;
+      }
+      return true;
+    };
+
+    const candidates: Array<{ idx: number; turn: number }> = [];
+    for (let i = 0; i < n; i += 4) {
+      const c = Math.abs(samples[i].signedCurvature);
+      if (c > 0.014) {
+        candidates.push({ idx: i, turn: c });
       }
     }
     const picked: number[] = [];
@@ -520,10 +529,10 @@ export function CircuitHorizon3D({
     for (const c of candidates) {
       if (picked.length >= 4) break;
       const tooClose = picked.some((p) => {
-        const diff = Math.abs(p - c.prog);
+        const diff = Math.abs(p - c.idx) / n;
         return Math.min(diff, 1 - diff) < 0.16;
       });
-      if (!tooClose) picked.push(c.prog);
+      if (!tooClose) picked.push(c.idx);
     }
 
     const offsets: Array<{ delta: number; label: '150' | '100' | '50' }> = [
@@ -531,24 +540,29 @@ export function CircuitHorizon3D({
       { delta: 0.024, label: '100' },
       { delta: 0.012, label: '50' },
     ];
-    const boardLateral = theme.isStreetCircuit ? 6.8 : 9.1;
-    for (const cornerProg of picked) {
+    const minClear = theme.isStreetCircuit ? 5.6 : 9.0;
+    for (const cornerIdx of picked) {
+      const cornerSample = samples[cornerIdx];
+      // Outside of the corner: turning toward +rx (c > 0) puts LEFT (-1) on the outside
+      const side: -1 | 1 = cornerSample.signedCurvature >= 0 ? -1 : 1;
       for (const off of offsets) {
-        const bp = (((cornerProg - off.delta) % 1) + 1) % 1;
-        const pose = getInterpolatedTrackPose(circuit, bp);
-        const rx = Math.cos(pose.heading);
-        const rz = -Math.sin(pose.heading);
+        const bIdx = (cornerIdx - Math.round(off.delta * n) + n * 4) % n;
+        const s = samples[bIdx];
+        const lateral = ((side > 0 ? s.wallOffR : s.wallOffL) + 0.45) * side;
+        const wx = s.x + s.rx * lateral;
+        const wz = s.z + s.rz * lateral;
+        if (!isClearOfTrack(wx, wz, minClear)) continue;
         spots.push({
-          x: pose.x * trackScale - rx * boardLateral,
-          y: pose.y * trackScale + 1.05,
-          z: pose.z * trackScale - rz * boardLateral,
-          heading: pose.heading,
+          x: wx,
+          y: s.y + 1.05 - lateral * Math.sin(s.bankAngle),
+          z: wz,
+          heading: s.heading,
           label: off.label,
         });
       }
     }
     return spots;
-  }, [circuit, trackScale, theme.isStreetCircuit]);
+  }, [samples, theme.isStreetCircuit]);
 
   // Sculpted Monte Carlo Port Hercule luxury superyachts moored along the Mediterranean harbour
   const yachtHullRef = useRef<THREE.InstancedMesh | null>(null);

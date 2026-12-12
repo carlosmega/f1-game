@@ -4,6 +4,7 @@ import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef } from 
 import * as THREE from 'three';
 import { getTheatreController } from '../choreography/theatre';
 import { getCircuitById } from '../engine/circuits';
+import { getDriverById, getTeamById } from '../engine/teams';
 import type { AppSettings, CircuitDefinition, SimSpeed } from '../engine/types';
 import type { SimWorkerClient } from '../worker/simClient';
 import {
@@ -13,7 +14,7 @@ import {
   getPaintedRunoffTexture,
 } from './CircuitHorizon3D';
 import { CircuitModularArchitectureGLB } from './CircuitPropsGLB';
-import { useRB22LodGLTF } from './RB22CarModel';
+import { RB22CarModel, useRB22LodGLTF } from './RB22CarModel';
 
 let cachedIsSoftwareWebGL: boolean | null = null;
 function isSoftwareWebGL(gl: THREE.WebGLRenderer): boolean {
@@ -108,7 +109,7 @@ class SilentPropBoundary extends Component<
   }
 }
 
-interface HighResTrackSample {
+export interface HighResTrackSample {
   x: number;
   y: number;
   z: number;
@@ -128,6 +129,11 @@ interface HighResTrackSample {
   /** Smooth 0..1 organic envelope for outside-corner runoff & gravel trap widening on -rx (left) and +rx (right) */
   outsideWeightL: number;
   outsideWeightR: number;
+  /** Smooth 0..1 tapered height envelope for 3D beveled kerbs on left (-rx) and right (+rx) */
+  kerbWeightL: number;
+  kerbWeightR: number;
+  /** Smooth 0..1 heavy braking-zone rubber darkening weight approaching corners */
+  brakingWeight: number;
   /** Per-sample organic boundary offsets (positive magnitudes from centerline) */
   runoffEndL: number;
   runoffEndR: number;
@@ -194,6 +200,9 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
       maxRightOffset: 19.5,
       outsideWeightL: 0,
       outsideWeightR: 0,
+      kerbWeightL: 0,
+      kerbWeightR: 0,
+      brakingWeight: 0,
       runoffEndL: isStreet ? 6.02 : 7.1,
       runoffEndR: isStreet ? 6.02 : 7.1,
       gravelEndL: isStreet ? 6.02 : 7.1,
@@ -244,11 +253,24 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
   // Compute organic cosine-smoothed outside-corner weights so gravel traps & barriers blossom naturally ONLY on corners!
   const rawOutL = new Float32Array(count);
   const rawOutR = new Float32Array(count);
+  const rawKerbL = new Float32Array(count);
+  const rawKerbR = new Float32Array(count);
+  const rawBrake = new Float32Array(count);
   for (let i = 0; i < count; i++) {
     const c = out[i].signedCurvature;
+    const absC = Math.abs(c);
     // Turning toward +rx (c > 0) puts LEFT (-rx) on the outside; turning toward -rx (c < 0) puts RIGHT (+rx) on the outside
     if (c > 0.0045) rawOutL[i] = Math.min(1, (c - 0.0045) / 0.018);
     if (c < -0.0045) rawOutR[i] = Math.min(1, (-c - 0.0045) / 0.018);
+    // Kerbs sit on inside apex AND outside exit of corners; asymmetric weights look authentic
+    if (absC > 0.0042) {
+      const kStr = Math.min(1, (absC - 0.0042) / 0.006);
+      rawKerbL[i] = c < 0 ? kStr : kStr * 0.92;
+      rawKerbR[i] = c > 0 ? kStr : kStr * 0.92;
+    }
+    if (absC > 0.009) {
+      rawBrake[i] = Math.min(1, (absC - 0.009) / 0.018);
+    }
   }
 
   // Asymmetric braking-zone bell filter: swells early on corner entry (-18 samples) & tapers gracefully on exit (+12 samples)
@@ -271,6 +293,36 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
     const smoothR = sR * sR * (3 - 2 * sR);
     out[i].outsideWeightL = smoothL;
     out[i].outsideWeightR = smoothR;
+
+    // Smooth 7-sample kerb ramp (eliminates abrupt vertical cutoffs at corner entry & exit!)
+    let kAccL = 0;
+    let kAccR = 0;
+    let kWSum = 0;
+    for (let k = -6; k <= 6; k++) {
+      const u = (k + 6) / 12;
+      const w = 0.5 - 0.5 * Math.cos(u * Math.PI * 2);
+      const idx = (i + k + count) % count;
+      kAccL += rawKerbL[idx] * w;
+      kAccR += rawKerbR[idx] * w;
+      kWSum += w;
+    }
+    const kl = Math.min(1, (kAccL / (kWSum || 1)) * 1.35);
+    const kr = Math.min(1, (kAccR / (kWSum || 1)) * 1.35);
+    out[i].kerbWeightL = kl * kl * (3 - 2 * kl);
+    out[i].kerbWeightR = kr * kr * (3 - 2 * kr);
+
+    // Braking-zone rubber darkening ahead of corner apexes (+2 to +18 samples ahead)
+    let bAcc = 0;
+    let bWSum = 0;
+    for (let k = 2; k <= 18; k++) {
+      const u = (k - 2) / 16;
+      const w = Math.sin(u * Math.PI);
+      const idx = (i + k) % count;
+      bAcc += rawBrake[idx] * w;
+      bWSum += w;
+    }
+    const bw = Math.min(1, (bAcc / (bWSum || 1)) * 1.65);
+    out[i].brakingWeight = bw * bw * (3 - 2 * bw);
 
     if (isStreet) {
       // Monaco street walls hug tightly, widening slightly only at escape pockets
@@ -360,12 +412,14 @@ function buildTrackStripGeometry(
   metersPerTileV: number,
   uTilesAcross = 1,
   onlyOnCorners = false,
-  applyBanking = true
+  applyBanking = true,
+  applyBrakingTint = false
 ): THREE.BufferGeometry {
   const n = samples.length;
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
 
   const totalLoopDist =
@@ -398,6 +452,10 @@ function buildTrackStripGeometry(
     );
     normals.push(0, 1, 0, 0, 1, 0);
     uvs.push(0, v, uTilesAcross, v);
+    if (applyBrakingTint) {
+      const shade = 1.0 - s.brakingWeight * 0.2;
+      colors.push(shade, shade, shade, shade, shade, shade);
+    }
 
     if (i < n) {
       const next = samples[(i + 1) % n];
@@ -416,6 +474,9 @@ function buildTrackStripGeometry(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (applyBrakingTint) {
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  }
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -515,7 +576,7 @@ function build3DBeveledKerbGeometry(
       : 1;
 
   const width = outerMag - innerMag;
-  // Local profile along magnitude from centerline: [mag, y, u]
+  // Local profile along magnitude from centerline: [mag, yFull, u]
   const profile: Array<[number, number, number]> = [
     [innerMag, 0.08, 0.0],
     [innerMag + width * 0.16, 0.148, 0.16],
@@ -528,12 +589,15 @@ function build3DBeveledKerbGeometry(
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
     const bankSin = Math.sin(s.bankAngle);
+    const kw = sideSign > 0 ? s.kerbWeightR : s.kerbWeightL;
 
     // Order vertices strictly from smaller offset (-rx) to larger offset (+rx) for upward (+Y) winding
     const ordered = sideSign > 0 ? profile : [...profile].reverse();
     for (let c = 0; c < cols; c++) {
-      const [mag, py, pu] = ordered[c];
+      const [mag, pyFull, pu] = ordered[c];
       const eff = clampLateralOffset(s, sideSign * mag);
+      // Smoothly ramp kerb crown height up from flush asphalt (0.074m) -> full 3D bevel -> flush taper
+      const py = 0.074 + (pyFull - 0.074) * kw;
       positions.push(
         s.x + s.rx * eff,
         s.y + py - eff * bankSin,
@@ -544,9 +608,8 @@ function build3DBeveledKerbGeometry(
 
     if (i < n) {
       const next = samples[(i + 1) % n];
-      const onCorner =
-        Math.abs(s.signedCurvature) > 0.0046 || Math.abs(next.signedCurvature) > 0.0046;
-      if (onCorner) {
+      const nextKw = sideSign > 0 ? next.kerbWeightR : next.kerbWeightL;
+      if (kw > 0.025 || nextKw > 0.025) {
         for (let c = 0; c < cols - 1; c++) {
           const a = i * cols + c;
           const b = a + 1;
@@ -629,7 +692,8 @@ function buildApexRacingGrooveGeometry(
 
 /**
  * Builds a continuous 4-ring sculpted organic hillside terrain mesh textured with real Poly Haven grass
- * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally!
+ * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally,
+ * with a non-adjacent track-clearance guard so embankments NEVER clip onto nearby hairpin/chicane asphalt!
  */
 function buildOrganicEmbankmentGeometry(
   samples: HighResTrackSample[],
@@ -650,6 +714,8 @@ function buildOrganicEmbankmentGeometry(
         Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
       : 1;
 
+  const minClearSq = 13.5 * 13.5;
+
   // Natural ambient occlusion & sunlit hillside tinting (multiplies with Poly Haven grass texture)
   const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#85967a');
   const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#c8d4ba');
@@ -657,7 +723,8 @@ function buildOrganicEmbankmentGeometry(
   const tmpCol = new THREE.Color();
 
   for (let i = 0; i <= n; i++) {
-    const s = samples[i % n];
+    const idx = i % n;
+    const s = samples[idx];
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / 18.0;
     const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
@@ -678,17 +745,35 @@ function buildOrganicEmbankmentGeometry(
     const y1 = Math.max(groundY + 0.05, topY * 0.68 + groundY * 0.32 + hillUndulation * 0.45);
     const y2 = Math.max(groundY + 0.02, topY * 0.22 + groundY * 0.78 + hillUndulation * 0.25);
 
-    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color }> = [
-      { off: effEdge, y: topY, u: 0, col: colWallAO },
-      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill },
-      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill },
-      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow },
+    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color; isInnerEdge: boolean }> = [
+      { off: effEdge, y: topY, u: 0, col: colWallAO, isInnerEdge: true },
+      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill, isInnerEdge: false },
+      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill, isInnerEdge: false },
+      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow, isInnerEdge: false },
     ];
 
     const ordered = sideSign > 0 ? ringSpecs : [...ringSpecs].reverse();
     for (let c = 0; c < cols; c++) {
       const r = ordered[c];
-      positions.push(s.x + s.rx * r.off, r.y, s.z + s.rz * r.off);
+      const vx = s.x + s.rx * r.off;
+      const vz = s.z + s.rz * r.off;
+      let vy = r.y;
+
+      // Guard outer embankment rings so they NEVER rise above any non-adjacent hairpin/chicane asphalt
+      if (!r.isInnerEdge) {
+        for (let j = 0; j < n; j += 4) {
+          const wrapDiff = Math.min(Math.abs(j - idx), n - Math.abs(j - idx));
+          if (wrapDiff < 22) continue;
+          const other = samples[j];
+          const dx = vx - other.x;
+          const dz = vz - other.z;
+          if (dx * dx + dz * dz < minClearSq) {
+            vy = Math.min(vy, other.y - 0.38);
+          }
+        }
+      }
+
+      positions.push(vx, vy, vz);
       uvs.push(r.u, v);
       // Subtle organic patchiness across the hillside
       const patch = 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);
@@ -827,6 +912,40 @@ function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = anisotropy;
   cachedGrooveTex = tex;
+  return tex;
+}
+
+/** Realistic fine-grain FIA green synthetic astroturf corner-exit texture with tire scuff wear */
+let cachedAstroturfTex: THREE.CanvasTexture | null = null;
+function getAstroturfTexture(anisotropy: number): THREE.CanvasTexture {
+  if (cachedAstroturfTex) return cachedAstroturfTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#1e5e32';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Fine synthetic turf blade grain
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 53) % 256;
+    const y = (i * 97) % 256;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(62, 136, 76, 0.35)' : 'rgba(12, 42, 22, 0.32)';
+    ctx.fillRect(x, y, 2, 3);
+  }
+  // Subtle dark rubber tire scrub marks from cars running wide over exit kerbs
+  ctx.fillStyle = 'rgba(14, 18, 22, 0.16)';
+  for (let i = 0; i < 10; i++) {
+    ctx.fillRect(14 + ((i * 29) % 190), (i * 47) % 210, 18, 56);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedAstroturfTex = tex;
   return tex;
 }
 
@@ -1087,7 +1206,7 @@ function CircuitEnvironment({
 
     if (isStreet) {
       return {
-        asphalt: buildTrackStripGeometry(samples, -4.2, 4.2, 0.08, 0.08, 9.0, 2),
+        asphalt: buildTrackStripGeometry(samples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, false, true, true),
         groove: buildApexRacingGrooveGeometry(samples, 1.75, 1.85, 0.088, 12.0),
         whiteLineL: buildTrackStripGeometry(samples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
         whiteLineR: buildTrackStripGeometry(samples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
@@ -1131,7 +1250,7 @@ function CircuitEnvironment({
     }
 
     return {
-      asphalt: buildTrackStripGeometry(samples, -5.0, 5.0, 0.08, 0.08, 9.0, 2),
+      asphalt: buildTrackStripGeometry(samples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, false, true, true),
       groove: buildApexRacingGrooveGeometry(samples, 2.05, 2.45, 0.088, 12.0),
       whiteLineL: buildTrackStripGeometry(samples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
       whiteLineR: buildTrackStripGeometry(samples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
@@ -1295,6 +1414,7 @@ function CircuitEnvironment({
     [circuit.id, maxAniso]
   );
   const grooveTex = useMemo(() => getRacingGrooveTexture(maxAniso), [maxAniso]);
+  const astroturfTex = useMemo(() => getAstroturfTexture(maxAniso), [maxAniso]);
   const checkeredTex = useMemo(() => getCheckeredLineTexture(maxAniso), [maxAniso]);
   const barrierWallTex = useMemo(() => getBarrierWallTexture(maxAniso), [maxAniso]);
   const bridgeTex = useMemo(() => getSponsorBridgeTexture(maxAniso), [maxAniso]);
@@ -1571,10 +1691,10 @@ function CircuitEnvironment({
       {geometries.astroturfL && geometries.astroturfR && (
         <>
           <mesh geometry={geometries.astroturfL} receiveShadow>
-            <meshStandardMaterial color="#1f6434" roughness={0.9} metalness={0.02} />
+            <meshStandardMaterial map={astroturfTex} roughness={0.9} metalness={0.02} />
           </mesh>
           <mesh geometry={geometries.astroturfR} receiveShadow>
-            <meshStandardMaterial color="#1f6434" roughness={0.9} metalness={0.02} />
+            <meshStandardMaterial map={astroturfTex} roughness={0.9} metalness={0.02} />
           </mesh>
         </>
       )}
@@ -1593,7 +1713,7 @@ function CircuitEnvironment({
         <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
 
-      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface */}
+      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface with Braking-Zone Rubber Darkening */}
       <mesh geometry={geometries.asphalt} receiveShadow>
         <meshStandardMaterial
           ref={asphaltMatRef}
@@ -1601,6 +1721,7 @@ function CircuitEnvironment({
           normalMap={asphaltNor}
           normalScale={asphaltNormalScale}
           roughnessMap={asphaltRough}
+          vertexColors
           roughness={0.82}
           metalness={0.05}
           envMapIntensity={0.9}
@@ -1786,6 +1907,20 @@ function RacingCarsRB22Instanced({
   const lodGltf = useRB22LodGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
+  const selectedTeam = useMemo(() => {
+    const drv = getDriverById(selectedDriverId);
+    return getTeamById(drv?.teamId ?? 'redbull') ?? getTeamById('redbull')!;
+  }, [selectedDriverId]);
+
+  const totalLoopDist = useMemo(() => {
+    const n = samples.length;
+    if (n < 2) return 1400;
+    return (
+      samples[n - 1].arcDist +
+      Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+    );
+  }, [samples]);
+
   const lodEntries = useMemo<RB22LodMeshEntry[]>(() => {
     lodGltf.scene.updateMatrixWorld(true);
     const entries: RB22LodMeshEntry[] = [];
@@ -1793,6 +1928,7 @@ function RacingCarsRB22Instanced({
     lodGltf.scene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
       const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      const srcStd = origMat instanceof THREE.MeshStandardMaterial ? origMat : null;
       const matName = origMat?.name ?? '';
 
       let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
@@ -1800,18 +1936,27 @@ function RacingCarsRB22Instanced({
 
       if (matName === 'redbull_paint.007') {
         colorRole = 'paint';
-        material = new THREE.MeshStandardMaterial({
+        if (srcStd?.normalMap) {
+          srcStd.normalMap.anisotropy = maxAniso;
+          srcStd.normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+        }
+        material = new THREE.MeshPhysicalMaterial({
           color: '#ffffff',
           roughness: 0.18,
-          metalness: 0.46,
+          metalness: 0.44,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
+          normalMap: srcStd?.normalMap ?? null,
           envMapIntensity: 1.55,
         });
       } else if (matName === 'redbull_color.005') {
         colorRole = 'accent';
-        material = new THREE.MeshStandardMaterial({
+        material = new THREE.MeshPhysicalMaterial({
           color: '#ffffff',
           roughness: 0.16,
-          metalness: 0.5,
+          metalness: 0.48,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
           envMapIntensity: 1.5,
         });
       } else if (matName === 'rear_light_2.007') {
@@ -1822,8 +1967,17 @@ function RacingCarsRB22Instanced({
         if ('envMapIntensity' in clonedMat) {
           clonedMat.envMapIntensity = 1.3;
         }
-        if (clonedMat.map) clonedMat.map.anisotropy = maxAniso;
-        if (clonedMat.normalMap) clonedMat.normalMap.anisotropy = maxAniso;
+        for (const tex of [
+          clonedMat.map,
+          clonedMat.normalMap,
+          clonedMat.roughnessMap,
+          clonedMat.metalnessMap,
+        ]) {
+          if (!tex) continue;
+          tex.anisotropy = maxAniso;
+          tex.minFilter = THREE.LinearMipmapLinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+        }
         material = clonedMat;
       }
 
@@ -1845,6 +1999,7 @@ function RacingCarsRB22Instanced({
     };
   }, [lodEntries]);
 
+  const heroGroupRef = useRef<THREE.Group | null>(null);
   const instRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
   const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
   const visorsRef = useRef<THREE.InstancedMesh | null>(null);
@@ -1865,6 +2020,7 @@ function RacingCarsRB22Instanced({
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
+  const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
   const helmetLocalMat = useMemo(() => {
     const m = new THREE.Matrix4();
     m.compose(
@@ -1918,6 +2074,16 @@ function RacingCarsRB22Instanced({
     const gridLane = isStreet ? 1.5 : 1.75;
     const maxApexLane = isStreet ? 2.15 : 2.95;
     const maxPassLane = isStreet ? 2.55 : 3.4;
+    const apexGain = isStreet ? 62 : 82;
+    const halfWbProg = (1.8 * CAR_SCALE) / Math.max(100, totalLoopDist);
+
+    const computeApexLane = (prog: number) => {
+      const p = sampleHighResPose(samples, prog);
+      const ahead = sampleHighResPose(samples, (prog + 0.006) % 1);
+      const exit = sampleHighResPose(samples, (prog - 0.005 + 1) % 1);
+      const blend = p.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - exit.signedCurvature * 0.25;
+      return Math.max(-maxApexLane, Math.min(maxApexLane, blend * apexGain));
+    };
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
@@ -1942,8 +2108,6 @@ function RacingCarsRB22Instanced({
       smoothProgMapRef.current.set(car.driverId, smoothProg);
 
       const pose = sampleHighResPose(samples, smoothProg);
-      const aheadPose = sampleHighResPose(samples, (smoothProg + 0.006) % 1);
-      const exitPose = sampleHighResPose(samples, (smoothProg - 0.005 + 1) % 1);
 
       const targetRoll =
         state.status === 'RACING'
@@ -1962,26 +2126,21 @@ function RacingCarsRB22Instanced({
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * Math.min(1, clampedDt * 8);
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
+      const curApex = computeApexLane(smoothProg);
       let targetLane = 0;
       if (car.inPitLane) {
         targetLane = pitLane;
       } else if (car.totalProgress < 0.03) {
         targetLane = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
       } else {
-        const apexBlend = pose.signedCurvature * 0.65 + aheadPose.signedCurvature * 0.35;
-        const exitWide = -exitPose.signedCurvature * 0.25;
-        const racingLine = Math.max(
-          -maxApexLane,
-          Math.min(maxApexLane, (apexBlend + exitWide) * (isStreet ? 62 : 82))
-        );
         if (car.interval > 0 && car.interval < 0.68) {
           const passOffset = car.position % 2 === 0 ? 1.65 : -1.65;
           targetLane = Math.max(
             -maxPassLane,
-            Math.min(maxPassLane, racingLine * 0.45 + passOffset)
+            Math.min(maxPassLane, curApex * 0.45 + passOffset)
           );
         } else {
-          targetLane = racingLine;
+          targetLane = curApex;
         }
       }
 
@@ -1989,6 +2148,24 @@ function RacingCarsRB22Instanced({
       const laneRate = Math.min(1, clampedDt * (4.5 * Math.max(1, Math.min(3, activeSpeed * 0.8))));
       const smoothLane = prevLane + (targetLane - prevLane) * laneRate;
       laneMapRef.current.set(car.driverId, smoothLane);
+
+      // True 3.6m wheelbase steering yaw: align chassis along Front Axle -> Rear Axle vector on the racing line!
+      let carHeading = pose.heading;
+      if (!car.inPitLane && car.totalProgress >= 0.03) {
+        const frontProg = (smoothProg + halfWbProg) % 1;
+        const rearProg = (smoothProg - halfWbProg + 1) % 1;
+        const fPose = sampleHighResPose(samples, frontProg);
+        const rPose = sampleHighResPose(samples, rearProg);
+        const laneDelta = smoothLane - curApex;
+        const laneTurnBias = (targetLane - smoothLane) * 0.16;
+        const fLane = computeApexLane(frontProg) + laneDelta + laneTurnBias;
+        const rLane = computeApexLane(rearProg) + laneDelta - laneTurnBias;
+        const fx = fPose.x + fPose.rx * fLane;
+        const fz = fPose.z + fPose.rz * fLane;
+        const rxPos = rPose.x + rPose.rx * rLane;
+        const rzPos = rPose.z + rPose.rz * rLane;
+        carHeading = Math.atan2(fx - rxPos, fz - rzPos);
+      }
 
       const surfaceY = pose.y - smoothLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * smoothLane;
@@ -1999,42 +2176,61 @@ function RacingCarsRB22Instanced({
       const carRoll = pose.bankAngle + smoothRoll;
 
       posVec.set(cx, cy, cz);
-      euler.set(carPitch, pose.heading, carRoll, 'YXZ');
+      euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, scaleVec);
 
       // 1. Grounded Dark AO Contact Shadow lying 100% flush with 3D hills & banked corners
-      roadEuler.set(-pose.slopePitch, pose.heading, pose.bankAngle, 'YXZ');
+      roadEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
       roadQuat.setFromEuler(roadEuler);
       subQuat.copy(roadQuat).multiply(flatPlaneQuat);
       subPos.set(cx, surfaceY + 0.098, cz);
       finalMat.compose(subPos, subQuat, shadowScaleVec);
       shadowsRef.current.setMatrixAt(i, finalMat);
 
-      if (car.driverId === selectedRef.current && highlightRef.current) {
+      const isSelected = car.driverId === selectedRef.current;
+      if (isSelected && highlightRef.current) {
         const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.05;
         highlightRef.current.position.set(cx, surfaceY + 0.108, cz);
         highlightRef.current.quaternion.copy(subQuat);
         highlightRef.current.scale.set(pulse, pulse, 1);
       }
 
-      // 2. Instanced Driver Helmet + Mirrored Visor for all 20 cars
-      if (helmetsRef.current && visorsRef.current) {
-        finalMat.multiplyMatrices(carMat, helmetLocalMat);
-        helmetsRef.current.setMatrixAt(i, finalMat);
-        colorTmp.set(car.teamAccent);
-        helmetsRef.current.setColorAt(i, colorTmp);
+      // Render the selected driver using the 69.8K-tri Hero RB22 GLB with 100% crisp sponsor decals!
+      const useHeroMesh = isSelected && heroGroupRef.current !== null;
+      if (useHeroMesh && heroGroupRef.current) {
+        heroGroupRef.current.visible = true;
+        heroGroupRef.current.position.set(cx, surfaceY + 0.082, cz);
+        heroGroupRef.current.quaternion.copy(quat);
+      }
 
-        finalMat.multiplyMatrices(carMat, visorLocalMat);
-        visorsRef.current.setMatrixAt(i, finalMat);
+      // 2. Instanced Driver Helmet + Mirrored Visor for the 19 rival cars (Hero car includes its own driver)
+      if (helmetsRef.current && visorsRef.current) {
+        if (useHeroMesh) {
+          helmetsRef.current.setMatrixAt(i, zeroMat);
+          visorsRef.current.setMatrixAt(i, zeroMat);
+        } else {
+          finalMat.multiplyMatrices(carMat, helmetLocalMat);
+          helmetsRef.current.setMatrixAt(i, finalMat);
+          colorTmp.set(car.teamAccent);
+          helmetsRef.current.setColorAt(i, colorTmp);
+
+          finalMat.multiplyMatrices(carMat, visorLocalMat);
+          visorsRef.current.setMatrixAt(i, finalMat);
+        }
       }
 
       const blink = state.trackWetness > 20 && Math.sin(clock.elapsedTime * 11 + i) > 0;
 
-      // 3. All 20 real artist-sculpted RB22 LOD InstancedMeshes
+      // 3. 19 rival cars via smooth-normal RB22 LOD InstancedMeshes (selected slot hidden when Hero is active)
       for (let m = 0; m < lodEntries.length; m++) {
         const inst = instRefs.current[m];
         if (!inst) continue;
+
+        if (useHeroMesh) {
+          inst.setMatrixAt(i, zeroMat);
+          continue;
+        }
 
         const entry = lodEntries[m];
         finalMat.multiplyMatrices(carMat, entry.worldMatrix);
@@ -2096,7 +2292,23 @@ function RacingCarsRB22Instanced({
         <meshBasicMaterial map={shadowTex} transparent depthWrite={false} opacity={0.82} />
       </instancedMesh>
 
-      {/* Glossy Driver Helmets & Mirrored Visors for all 20 cars */}
+      {/* Hero Selected Car: 69.8K-tri RB22 with 100% crisp Oracle/Red Bull/Honda/Pirelli sponsors & 16x anisotropy */}
+      <SilentPropBoundary>
+        <Suspense fallback={null}>
+          <group ref={heroGroupRef} visible={false}>
+            <RB22CarModel
+              team={selectedTeam}
+              compound="MEDIUM"
+              scale={CAR_SCALE}
+              showDriver
+              castShadow={effectiveShadows}
+              modelVariant="hero"
+            />
+          </group>
+        </Suspense>
+      </SilentPropBoundary>
+
+      {/* Glossy Driver Helmets & Mirrored Visors for the 19 rival cars */}
       <instancedMesh
         castShadow={effectiveShadows}
         frustumCulled={false}
@@ -2111,7 +2323,7 @@ function RacingCarsRB22Instanced({
         <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} envMapIntensity={1.9} />
       </instancedMesh>
 
-      {/* ALL 20 Real Artist-Sculpted RB22 2026 Cars via GPU InstancedMeshes */}
+      {/* 19 Rival Cars via Smooth-Normal RB22 LOD InstancedMeshes with Clearcoat Physical Paint */}
       {lodEntries.map((entry, idx) => (
         <instancedMesh
           key={entry.key}
@@ -2443,12 +2655,12 @@ export function TrackScene3D({
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
           </Suspense>
-          <CircuitHorizon3D circuit={circuit} trackScale={TRACK_SCALE} />
+          <CircuitHorizon3D circuit={circuit} samples={samples} />
           <SilentPropBoundary>
             <Suspense fallback={null}>
               <CircuitModularArchitectureGLB
                 circuit={circuit}
-                trackScale={TRACK_SCALE}
+                samples={samples}
                 batterySaver={quality === 'SAVER' || isSoftware}
               />
             </Suspense>

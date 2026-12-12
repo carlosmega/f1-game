@@ -1,0 +1,240 @@
+/* ==================== CUSTOM LEAGUE & SEASON EDITOR ==================== */
+
+.league-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.league-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.league-name-field {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.league-name-field label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.league-name-field input,
+.team-edit-form input[type='text'],
+.calendar-add-row select {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  outline: none;
+}
+
+.league-name-field input:focus,
+.team-edit-form input[type='text']:focus {
+  border-color: var(--accent-cyan);
+}
+
+.league-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.league-split-grid {
+  display: grid;
+  grid-template-columns: 0.9fr 1.25fr;
+  gap: 12px;
+}
+
+.league-card {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.league-card h4 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  letter-spacing: 0.04em;
+}
+
+.calendar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.calendar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+}
+
+.cal-idx {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent-cyan);
+  min-width: 26px;
+}
+
+.cal-name {
+  flex: 1;
+}
+
+.cal-name small {
+  color: var(--text-muted);
+}
+
+.cal-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.cal-btns button {
+  padding: 4px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.cal-btns button:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.calendar-add-row {
+  display: flex;
+  gap: 6px;
+}
+
+.calendar-add-row select {
+  flex: 1;
+}
+
+.league-team-pills {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+
+.team-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.field-row-2 label,
+.de-sliders label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.color-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.color-pick-row input[type='color'] {
+  width: 36px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.color-pick-row code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-primary);
+}
+
+.drivers-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.driver-edit-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.de-top {
+  display: flex;
+  gap: 6px;
+}
+
+.code-inp {
+  width: 58px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.name-inp {
+  flex: 1;
+}
+
+.de-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.league-footer {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 860px) {
+  .league-split-grid,
+  .field-row-2,
+  .de-sliders {
+    grid-template-columns: 1fr;
+  }
+}

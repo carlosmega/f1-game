@@ -26,6 +26,6 @@ El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los sigu
 - **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/) (optimizados a `.glb` Meshopt con texturas 512px para renderizado instanciado en GPU).
 
 ## Trazados GPS de Circuitos FIA
-- **Archivo**: `src/engine/circuitGpsData.ts`
+- **Archivo**: `src/domain/circuits/circuitGpsData.ts`
 - **Fuente**: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (`mx-1962`, `gb-1948`, `it-1922`, `be-1925`, `br-1940`, `mc-1929`)
 - **Licencia**: [MIT License](https://github.com/bacinger/f1-circuits/blob/master/LICENSE)

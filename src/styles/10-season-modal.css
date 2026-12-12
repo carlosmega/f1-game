@@ -1,0 +1,190 @@
+/* ==================== SEASON / SETTINGS MODAL ==================== */
+
+.modal-tabs {
+  display: flex;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.modal-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 2px solid transparent;
+}
+
+.modal-tabs button.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-red);
+}
+
+.status-banner {
+  padding: 8px 16px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  font-size: 0.8rem;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.modal-content-scroll {
+  padding: 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.season-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 0.82rem;
+}
+
+.standings-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.st-head,
+.st-row {
+  display: grid;
+  grid-template-columns: 36px 1.3fr 1.2fr 42px 42px 48px;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 10px;
+  font-size: 0.78rem;
+}
+
+.st-head {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.st-row {
+  border-top: 1px solid rgba(148, 163, 184, 0.07);
+}
+
+.st-row.highlight {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.st-team {
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+}
+
+.json-backup-box,
+.setting-card,
+.saved-race-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.json-backup-box h4,
+.setting-card h4 {
+  margin: 0 0 3px;
+  font-size: 0.88rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.json-backup-box p,
+.setting-card p {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  max-width: 520px;
+}
+
+.json-actions,
+.sr-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.saved-race-list,
+.settings-grid,
+.saves-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sub-heading {
+  margin: 8px 0 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.muted-note {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-red);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.btn-mini-danger {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.text-danger {
+  color: #f87171 !important;
+}
+.text-ok {
+  color: #4ade80 !important;
+}
+.text-cyan {
+  color: #38bdf8 !important;
+}
+.text-amber {
+  color: #f59e0b !important;
+}
+.text-blue {
+  color: #60a5fa !important;
+}

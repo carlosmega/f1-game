@@ -5,19 +5,20 @@ import { SMAAPreset } from 'postprocessing';
 import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../choreography/theatre';
-import { getCircuitById, getInterpolatedTrackPose } from '../engine/circuits';
+import { getCircuitById } from '../engine/circuits';
 import { getDriverById, getTeamById } from '../engine/teams';
-import type { AppSettings, CircuitDefinition } from '../engine/types';
+import type { AppSettings, CircuitDefinition, SimSpeed } from '../engine/types';
 import type { SimWorkerClient } from '../worker/simClient';
 import { CircuitHorizon3D, getPaintedRunoffTexture } from './CircuitHorizon3D';
 import { CircuitModularArchitectureGLB } from './CircuitPropsGLB';
 import { RB22CarModel, useRB22LodGLTF } from './RB22CarModel';
 
 /**
- * Scale the spline world up 2.6x so a 4.3km-7km F1 circuit has authentic proportions,
- * realistic 2x2 starting grid spacing, wide runoff gravel traps, and zero car overlapping.
+ * Scale the spline world up 5.2x (~1.4–1.8 km 3D world loop) so:
+ * 1) Visual F1 speed at 1x/2x/4x/16x feels thrillingly fast and authentic,
+ * 2) Tight hairpins (Mexico Foro Sol, Monaco Loews, Spa La Source) have wide natural radii with ZERO ribbon folding!
  */
-const TRACK_SCALE = 2.6;
+const TRACK_SCALE = 5.2;
 const CAR_SCALE = 0.62;
 const HIGH_RES_TRACK_SAMPLES = 960;
 
@@ -28,6 +29,7 @@ interface TrackScene3DProps {
   circuitId: string;
   selectedDriverId: string;
   cameraMode: AppSettings['cameraMode'];
+  simSpeed?: SimSpeed;
   batterySaver: boolean;
   graphicsQuality?: GraphicsQuality;
   paused?: boolean;
@@ -78,11 +80,27 @@ interface HighResTrackSample {
   rz: number;
   heading: number;
   arcDist: number;
+  /** Signed curvature (1/R in rad/m): >0 turns toward +right vector, <0 turns toward -left */
+  signedCurvature: number;
+  /** Safe max outward offset on -rx (left) and +rx (right) sides to prevent inner-corner self-intersection */
+  maxLeftOffset: number;
+  maxRightOffset: number;
+}
+
+function wrapAngleDelta(delta: number): number {
+  let d = delta;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  return a + wrapAngleDelta(b - a) * t;
 }
 
 /**
  * Builds a razor-smooth 960-point Catmull-Rom curve from the FIA GPS circuit waypoints
- * with cumulative arc-length distances in world meters for zero UV stretching and zero corner faceting.
+ * with smoothed signed curvature and inner-corner radius clamps for ZERO ribbon folding or pixelation.
  */
 function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSample[] {
   const rawPts = circuit.sampledPoints ?? [];
@@ -119,12 +137,77 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
       rz: tx / len,
       heading: Math.atan2(tx, tz),
       arcDist,
+      signedCurvature: 0,
+      maxLeftOffset: 14.0,
+      maxRightOffset: 14.0,
     });
   }
+
+  // Compute smoothed signed curvature (1/R) over a ±5 sample window to eliminate noise & inner-corner folding
+  const avgSegLen = count > 1 ? out[count - 1].arcDist / (count - 1) : 1.5;
+  const rawCurv = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const prev = out[(i - 2 + count) % count];
+    const next = out[(i + 2) % count];
+    // +rx points to (-tz, tx); turning toward +rx corresponds to negative heading delta
+    const dHeading = wrapAngleDelta(next.heading - prev.heading);
+    rawCurv[i] = -dHeading / (4 * avgSegLen);
+  }
+
+  const win = 5;
+  for (let i = 0; i < count; i++) {
+    let sum = 0;
+    for (let k = -win; k <= win; k++) {
+      sum += rawCurv[(i + k + count) % count];
+    }
+    const curv = sum / (win * 2 + 1);
+    out[i].signedCurvature = curv;
+    // Clamp inner side of tight hairpins to 72% of local radius of curvature so ribbons NEVER fold!
+    if (curv > 0.002) {
+      out[i].maxRightOffset = Math.max(5.0, Math.min(14.0, 0.72 / curv));
+    } else if (curv < -0.002) {
+      out[i].maxLeftOffset = Math.max(5.0, Math.min(14.0, 0.72 / Math.abs(curv)));
+    }
+  }
+
   return out;
 }
 
-/** Builds a non-overlapping track surface strip with upward (+Y) winding & true arc-length UVs */
+/** Smoothly samples world pose & curvature from the EXACT same 960-sample Catmull-Rom curve as the road */
+function sampleHighResPose(samples: HighResTrackSample[], progress: number) {
+  const n = samples.length;
+  if (n === 0) {
+    return { x: 0, y: 0, z: 0, rx: 1, rz: 0, heading: 0, signedCurvature: 0 };
+  }
+  const norm = ((progress % 1) + 1) % 1;
+  const exact = norm * n;
+  const idx = Math.floor(exact) % n;
+  const nextIdx = (idx + 1) % n;
+  const t = exact - Math.floor(exact);
+  const a = samples[idx];
+  const b = samples[nextIdx];
+  const heading = lerpAngle(a.heading, b.heading, t);
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    rx: -Math.cos(heading),
+    rz: Math.sin(heading),
+    heading,
+    signedCurvature: a.signedCurvature + (b.signedCurvature - a.signedCurvature) * t,
+  };
+}
+
+function clampLateralOffset(s: HighResTrackSample, offset: number): number {
+  if (offset > 0) return Math.min(offset, s.maxRightOffset);
+  if (offset < 0) return Math.max(offset, -s.maxLeftOffset);
+  return 0;
+}
+
+/**
+ * Builds a non-overlapping, zero-fold track surface strip with upward (+Y) winding & true arc-length UVs.
+ * Automatically clamps inner-corner vertices by local radius of curvature so hairpins stay razor-clean.
+ */
 function buildTrackStripGeometry(
   samples: HighResTrackSample[],
   offsetA: number,
@@ -132,7 +215,8 @@ function buildTrackStripGeometry(
   yA: number,
   yB: number,
   metersPerTileV: number,
-  uTilesAcross = 1
+  uTilesAcross = 1,
+  onlyOnCorners = false
 ): THREE.BufferGeometry {
   const n = samples.length;
   const positions: number[] = [];
@@ -151,20 +235,33 @@ function buildTrackStripGeometry(
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
 
+    const cA = clampLateralOffset(s, offsetA);
+    const cB = clampLateralOffset(s, offsetB);
+    // Keep thin 0.04m minimum separation on extreme tight clamps so normals never flip
+    const effA = offsetA < offsetB ? Math.min(cA, cB - 0.04) : cA;
+    const effB = offsetA < offsetB ? cB : Math.max(cB, cA + 0.04);
+
     positions.push(
-      s.x + s.rx * offsetA,
+      s.x + s.rx * effA,
       s.y + yA,
-      s.z + s.rz * offsetA,
-      s.x + s.rx * offsetB,
+      s.z + s.rz * effA,
+      s.x + s.rx * effB,
       s.y + yB,
-      s.z + s.rz * offsetB
+      s.z + s.rz * effB
     );
     normals.push(0, 1, 0, 0, 1, 0);
     uvs.push(0, v, uTilesAcross, v);
 
     if (i < n) {
-      const base = i * 2;
-      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      const next = samples[(i + 1) % n];
+      const include =
+        !onlyOnCorners ||
+        Math.abs(s.signedCurvature) > 0.0055 ||
+        Math.abs(next.signedCurvature) > 0.0055;
+      if (include) {
+        const base = i * 2;
+        indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      }
     }
   }
 
@@ -177,7 +274,7 @@ function buildTrackStripGeometry(
   return geo;
 }
 
-/** Builds continuous curved FIA trackside TechPro / sponsor barrier walls */
+/** Builds continuous curved FIA trackside Armco / concrete safety walls with zero hairpin folding */
 function buildTrackWallGeometry(
   samples: HighResTrackSample[],
   offset: number,
@@ -200,8 +297,9 @@ function buildTrackWallGeometry(
     const s = samples[i % n];
     const dist = i === n ? totalLoopDist : s.arcDist;
     const u = dist / metersPerTileU;
-    const wx = s.x + s.rx * offset;
-    const wz = s.z + s.rz * offset;
+    const effOff = clampLateralOffset(s, offset);
+    const wx = s.x + s.rx * effOff;
+    const wz = s.z + s.rz * effOff;
 
     positions.push(wx, s.y + yBottom, wz, wx, s.y + yTop, wz);
     uvs.push(u, 0, u, 1);
@@ -239,7 +337,7 @@ function getCarShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution 512x1024 painted FIA red/white kerb concrete texture */
+/** High-resolution 512x1024 weathered FIA concrete kerb texture (natural desaturated tones prevent moire) */
 let cachedHighResKerbTex: THREE.CanvasTexture | null = null;
 function getHighResKerbTexture(anisotropy: number): THREE.CanvasTexture {
   if (cachedHighResKerbTex) return cachedHighResKerbTex;
@@ -248,26 +346,30 @@ function getHighResKerbTexture(anisotropy: number): THREE.CanvasTexture {
   c.height = 1024;
   const ctx = c.getContext('2d')!;
 
-  ctx.fillStyle = '#cf1b1b';
+  // Authentic sun-weathered FIA crimson & warm concrete off-white
+  ctx.fillStyle = '#a32828';
   ctx.fillRect(0, 0, 512, 512);
-  ctx.fillStyle = '#f1f5f9';
+  ctx.fillStyle = '#d3dae2';
   ctx.fillRect(0, 512, 512, 512);
 
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
-  ctx.fillRect(0, 0, 512, 8);
-  ctx.fillRect(0, 508, 512, 8);
+  // Concrete expansion joints
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+  ctx.fillRect(0, 0, 512, 10);
+  ctx.fillRect(0, 506, 512, 10);
 
+  // Soft molded 3D bevel + concrete dust gradient
   const bevel = ctx.createLinearGradient(0, 0, 512, 0);
-  bevel.addColorStop(0, 'rgba(0, 0, 0, 0.35)');
-  bevel.addColorStop(0.14, 'rgba(255, 255, 255, 0.14)');
-  bevel.addColorStop(0.84, 'rgba(0, 0, 0, 0.04)');
-  bevel.addColorStop(1, 'rgba(0, 0, 0, 0.38)');
+  bevel.addColorStop(0, 'rgba(15, 20, 28, 0.34)');
+  bevel.addColorStop(0.16, 'rgba(255, 255, 255, 0.1)');
+  bevel.addColorStop(0.84, 'rgba(0, 0, 0, 0.05)');
+  bevel.addColorStop(1, 'rgba(15, 20, 28, 0.38)');
   ctx.fillStyle = bevel;
   ctx.fillRect(0, 0, 512, 1024);
 
-  ctx.fillStyle = 'rgba(15, 18, 24, 0.14)';
-  for (let i = 0; i < 16; i++) {
-    ctx.fillRect(60 + ((i * 73) % 380), (i * 157) % 900, 22, 120);
+  // Realistic tire rubber scrub streaks over painted apex kerbs
+  ctx.fillStyle = 'rgba(15, 18, 24, 0.18)';
+  for (let i = 0; i < 22; i++) {
+    ctx.fillRect(45 + ((i * 73) % 410), (i * 157) % 900, 24, 130);
   }
 
   const tex = new THREE.CanvasTexture(c);
@@ -320,7 +422,7 @@ function getCheckeredLineTexture(anisotropy: number): THREE.CanvasTexture {
   const ch = c.height / rows;
   for (let r = 0; r < rows; r++) {
     for (let col = 0; col < cols; col++) {
-      ctx.fillStyle = (r + col) % 2 === 0 ? '#f8fafc' : '#0f172a';
+      ctx.fillStyle = (r + col) % 2 === 0 ? '#e5eaf0' : '#141a24';
       ctx.fillRect(col * cw, r * ch, cw, ch);
     }
   }
@@ -331,7 +433,7 @@ function getCheckeredLineTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution 2048x256 FIA trackside sponsor & TechPro safety wall banner */
+/** Realistic weathered FIA Armco galvanized steel & concrete trackside barrier with tasteful sponsor boards */
 let cachedBarrierWallTex: THREE.CanvasTexture | null = null;
 function getBarrierWallTexture(anisotropy: number): THREE.CanvasTexture {
   if (cachedBarrierWallTex) return cachedBarrierWallTex;
@@ -340,32 +442,39 @@ function getBarrierWallTexture(anisotropy: number): THREE.CanvasTexture {
   c.height = 256;
   const ctx = c.getContext('2d')!;
 
-  ctx.fillStyle = '#0f172a';
+  // Weathered galvanized steel / concrete base
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#788492');
+  grad.addColorStop(0.28, '#55606e');
+  grad.addColorStop(0.5, '#828e9b');
+  grad.addColorStop(0.75, '#47515e');
+  grad.addColorStop(1, '#363f4b');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 2048, 256);
-  ctx.fillStyle = '#e10600';
-  ctx.fillRect(0, 0, 2048, 24);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(0, 232, 2048, 24);
 
-  const panels = [
-    { bg: '#0c1626', fg: '#f8fafc', accent: '#f5c518', text: 'PIRELLI' },
-    { bg: '#10221b', fg: '#34d399', accent: '#10b981', text: 'HYBRID 2026' },
-    { bg: '#180c12', fg: '#f8fafc', accent: '#e10600', text: 'APEX 26 F1' },
-    { bg: '#0d1b2a', fg: '#38bdf8', accent: '#0284c7', text: 'ACTIVE AERO X/Z' },
+  // Subtle vertical Armco support posts
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+  for (let x = 0; x < 2048; x += 128) {
+    ctx.fillRect(x, 0, 6, 256);
+  }
+
+  // Tasteful spaced FIA sponsor boards (50% clean Armco steel, 50% crisp dark sponsor boards)
+  const boards = [
+    { x: 140, w: 460, bg: '#111827', accent: '#f5c518', fg: '#f8fafc', text: 'PIRELLI' },
+    { x: 1120, w: 480, bg: '#0f172a', accent: '#dc2626', fg: '#f1f5f9', text: 'APEX 26 · F1' },
   ];
 
-  panels.forEach((p, idx) => {
-    const x0 = idx * 512;
-    ctx.fillStyle = p.bg;
-    ctx.fillRect(x0 + 6, 28, 500, 200);
-    ctx.fillStyle = p.accent;
-    ctx.fillRect(x0 + 6, 28, 14, 200);
-    ctx.fillStyle = p.fg;
-    ctx.font = 'italic 900 68px "Barlow Condensed", sans-serif';
+  for (const b of boards) {
+    ctx.fillStyle = b.bg;
+    ctx.fillRect(b.x, 34, b.w, 188);
+    ctx.fillStyle = b.accent;
+    ctx.fillRect(b.x, 34, b.w, 12);
+    ctx.fillStyle = b.fg;
+    ctx.font = 'italic 900 72px "Barlow Condensed", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(p.text, x0 + 260, 132);
-  });
+    ctx.fillText(b.text, b.x + b.w / 2, 134);
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
@@ -428,7 +537,7 @@ function AtmosphericSkyFallback({ simClient }: { simClient: SimWorkerClient }) {
 
   return (
     <>
-      <mesh scale={[580, 580, 580]}>
+      <mesh scale={[1350, 1350, 1350]}>
         <sphereGeometry args={[1, 24, 16]} />
         <shaderMaterial
           ref={matRef}
@@ -475,24 +584,23 @@ function AtmosphericSkyFallback({ simClient }: { simClient: SimWorkerClient }) {
 
 /**
  * Photorealistic Grand Prix Circuit Surface:
- * - Anti-pixelation calibrated Poly Haven 2K Asphalt PBR (smooth normalScale 0.26 prevents motion shimmer)
- * - Modern FIA painted high-grip runoff tarmac aprons per circuit
- * - 3D beveled kerbs, Poly Haven gravel traps, Poly Haven grass terrain, continuous TechPro sponsor walls,
- *   20 starting grid boxes, checkered start/finish line, overhead bridges, and full receiveShadow support.
+ * - Zero-fold curvature-clamped strips on a 960-sample smooth spline (zero corner pixelation!)
+ * - Calibrated Poly Haven 2K Asphalt PBR (smooth normalScale 0.24 prevents motion shimmer)
+ * - Corner-only weathered FIA kerbs + weathered dark tarmac runoff + Armco walls + receiveShadow.
  */
 function CircuitEnvironment({
   circuit,
+  samples,
   simClient,
 }: {
   circuit: CircuitDefinition;
+  samples: HighResTrackSample[];
   simClient: SimWorkerClient;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
 
-  const samples = useMemo(() => buildHighResTrackSamples(circuit), [circuit]);
-
-  // Non-overlapping track cross-section strips (zero stacked planes -> zero z-fighting!)
+  // Non-overlapping, curvature-clamped track cross-section strips (ZERO folding on hairpins!)
   const geometries = useMemo(() => {
     if (samples.length < 4) return null;
     return {
@@ -500,15 +608,18 @@ function CircuitEnvironment({
       groove: buildTrackStripGeometry(samples, -2.3, 2.3, 0.086, 0.086, 12.0, 1),
       whiteLineL: buildTrackStripGeometry(samples, -4.72, -4.48, 0.094, 0.094, 10.0, 1),
       whiteLineR: buildTrackStripGeometry(samples, 4.48, 4.72, 0.094, 0.094, 10.0, 1),
-      kerbL: buildTrackStripGeometry(samples, -5.85, -4.75, 0.045, 0.115, 2.4, 1),
-      kerbR: buildTrackStripGeometry(samples, 4.75, 5.85, 0.115, 0.045, 2.4, 1),
-      // Modern F1 painted high-grip asphalt runoff strips immediately outside kerbs
-      runoffL: buildTrackStripGeometry(samples, -7.85, -5.85, 0.04, 0.045, 8.0, 1),
-      runoffR: buildTrackStripGeometry(samples, 5.85, 7.85, 0.045, 0.04, 8.0, 1),
-      gravelL: buildTrackStripGeometry(samples, -12.8, -7.85, 0.02, 0.04, 10.0, 1.1),
-      gravelR: buildTrackStripGeometry(samples, 7.85, 12.8, 0.04, 0.02, 10.0, 1.1),
-      wallL: buildTrackWallGeometry(samples, -12.85, 0.0, 1.18, 22.0),
-      wallR: buildTrackWallGeometry(samples, 12.85, 0.0, 1.18, 22.0),
+      // Calm dark concrete shoulder along full perimeter + painted red/white FIA kerbs ONLY on corners!
+      shoulderL: buildTrackStripGeometry(samples, -5.85, -4.75, 0.042, 0.072, 8.0, 1),
+      shoulderR: buildTrackStripGeometry(samples, 4.75, 5.85, 0.072, 0.042, 8.0, 1),
+      kerbL: buildTrackStripGeometry(samples, -5.82, -4.76, 0.055, 0.118, 2.8, 1, true),
+      kerbR: buildTrackStripGeometry(samples, 4.76, 5.82, 0.118, 0.055, 2.8, 1, true),
+      // Realistic weathered motorsport tarmac runoff aprons outside shoulders
+      runoffL: buildTrackStripGeometry(samples, -8.2, -5.85, 0.036, 0.042, 10.0, 1),
+      runoffR: buildTrackStripGeometry(samples, 5.85, 8.2, 0.042, 0.036, 10.0, 1),
+      gravelL: buildTrackStripGeometry(samples, -13.2, -8.2, 0.018, 0.036, 11.0, 1.1),
+      gravelR: buildTrackStripGeometry(samples, 8.2, 13.2, 0.036, 0.018, 11.0, 1.1),
+      wallL: buildTrackWallGeometry(samples, -13.25, 0.0, 1.18, 36.0),
+      wallR: buildTrackWallGeometry(samples, 13.25, 0.0, 1.18, 36.0),
     };
   }, [samples]);
 
@@ -551,9 +662,8 @@ function CircuitEnvironment({
     asphaltDiff.colorSpace = THREE.SRGBColorSpace;
     grassDiff.colorSpace = THREE.SRGBColorSpace;
     gravelDiff.colorSpace = THREE.SRGBColorSpace;
-    // Calibrated 34x34 grass repeat avoids distant moire shimmer during fast heli camera pans
-    grassDiff.repeat.set(34, 34);
-    grassNor.repeat.set(34, 34);
+    grassDiff.repeat.set(68, 68);
+    grassNor.repeat.set(68, 68);
   }, [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor, maxAniso]);
 
   const kerbTex = useMemo(() => getHighResKerbTexture(maxAniso), [maxAniso]);
@@ -614,37 +724,35 @@ function CircuitEnvironment({
 
   const bridgePoses = useMemo(() => {
     return [0, 0.34, 0.68].map((prog) => {
-      const pose = getInterpolatedTrackPose(circuit, prog);
+      const pose = sampleHighResPose(samples, prog);
       return {
-        x: pose.x * TRACK_SCALE,
-        y: pose.y * TRACK_SCALE,
-        z: pose.z * TRACK_SCALE,
+        x: pose.x,
+        y: pose.y,
+        z: pose.z,
         heading: pose.heading,
         isStart: prog === 0,
       };
     });
-  }, [circuit]);
+  }, [samples]);
 
   const gridSlots = useMemo(() => {
     return Array.from({ length: 20 }, (_, idx) => {
       const prog = (((1 - 0.004 - idx * 0.0052) % 1) + 1) % 1;
-      const pose = getInterpolatedTrackPose(circuit, prog);
+      const pose = sampleHighResPose(samples, prog);
       const lane = idx % 2 === 0 ? -1.7 : 1.7;
-      const rightX = Math.cos(pose.heading);
-      const rightZ = -Math.sin(pose.heading);
       return {
-        x: pose.x * TRACK_SCALE + rightX * lane,
-        y: pose.y * TRACK_SCALE + 0.091,
-        z: pose.z * TRACK_SCALE + rightZ * lane,
+        x: pose.x + pose.rx * lane,
+        y: pose.y + 0.091,
+        z: pose.z + pose.rz * lane,
         heading: pose.heading,
       };
     });
-  }, [circuit]);
+  }, [samples]);
 
   // Calibrated normal scales eliminate crawling specular shimmer when camera moves
-  const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.26, 0.26), []);
-  const grassNormalScale = useMemo(() => new THREE.Vector2(0.3, 0.3), []);
-  const gravelNormalScale = useMemo(() => new THREE.Vector2(0.35, 0.35), []);
+  const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.24, 0.24), []);
+  const grassNormalScale = useMemo(() => new THREE.Vector2(0.28, 0.28), []);
+  const gravelNormalScale = useMemo(() => new THREE.Vector2(0.32, 0.32), []);
 
   if (!geometries) return null;
 
@@ -652,7 +760,7 @@ function CircuitEnvironment({
     <group>
       {/* Real Poly Haven CC0 Photographic Turf / Grass Terrain */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.25, 0]} receiveShadow>
-        <planeGeometry args={[860, 860]} />
+        <planeGeometry args={[1900, 1900]} />
         <meshStandardMaterial
           map={grassDiff}
           normalMap={grassNor}
@@ -690,12 +798,18 @@ function CircuitEnvironment({
         <meshStandardMaterial map={runoffTex} roughness={0.82} metalness={0.04} />
       </mesh>
 
-      {/* 3D Beveled High-Resolution Painted FIA Red/White Kerbs */}
+      {/* Calm Concrete Track Shoulders along straights + Weathered Red/White FIA Kerbs on Corners */}
+      <mesh geometry={geometries.shoulderL} receiveShadow>
+        <meshStandardMaterial color="#3c434f" roughness={0.86} metalness={0.04} />
+      </mesh>
+      <mesh geometry={geometries.shoulderR} receiveShadow>
+        <meshStandardMaterial color="#3c434f" roughness={0.86} metalness={0.04} />
+      </mesh>
       <mesh geometry={geometries.kerbL} receiveShadow>
-        <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
+        <meshStandardMaterial map={kerbTex} roughness={0.76} metalness={0.03} />
       </mesh>
       <mesh geometry={geometries.kerbR} receiveShadow>
-        <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
+        <meshStandardMaterial map={kerbTex} roughness={0.76} metalness={0.03} />
       </mesh>
 
       {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface (calibrated anti-shimmer normalScale) */}
@@ -829,13 +943,17 @@ interface RB22LodMeshEntry {
 function RacingCarsRB22Instanced({
   simClient,
   circuit,
+  samples,
   selectedDriverId,
+  simSpeed,
   batterySaver,
   shadowsEnabled,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
+  samples: HighResTrackSample[];
   selectedDriverId: string;
+  simSpeed: SimSpeed;
   batterySaver: boolean;
   shadowsEnabled: boolean;
 }) {
@@ -913,6 +1031,8 @@ function RacingCarsRB22Instanced({
 
   const selectedRef = useRef(selectedDriverId);
   selectedRef.current = selectedDriverId;
+  const speedRef = useRef<SimSpeed>(simSpeed);
+  speedRef.current = simSpeed;
 
   const heroTeam = useMemo(() => {
     const driver = getDriverById(selectedDriverId);
@@ -966,75 +1086,88 @@ function RacingCarsRB22Instanced({
 
   useFrame(({ clock }, delta) => {
     const state = simClient.latestState;
-    if (!state || !shadowsRef.current) return;
+    if (!state || !shadowsRef.current || samples.length === 0) return;
 
     const cars = state.cars;
     const clampedDt = Math.min(0.05, delta);
+    const activeSpeed = speedRef.current;
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
 
-      // 60 FPS smooth circular interpolation of lapProgress
+      // True 60 FPS velocity-extrapolated circular progress between 20 Hz Web Worker snapshots
+      // Ensures exact, responsive 1x / 2x / 4x / 16x speed scaling with zero lag!
       let smoothProg = smoothProgMapRef.current.get(car.driverId);
-      if (smoothProg === undefined || state.status !== 'RACING') {
+      if (smoothProg === undefined || state.status !== 'RACING' || activeSpeed === 0) {
         smoothProg = car.lapProgress;
       } else {
-        let diff = car.lapProgress - smoothProg;
+        const estSpeedMps = Math.max(25, car.speedKmh) / 3.6;
+        const estDelta = (estSpeedMps / (circuit.lengthKm * 1000)) * clampedDt * activeSpeed;
+        const predicted = (((smoothProg + estDelta) % 1) + 1) % 1;
+        let diff = car.lapProgress - predicted;
         if (diff < -0.5) diff += 1;
         if (diff > 0.5) diff -= 1;
-        smoothProg =
-          Math.abs(diff) > 0.15
-            ? car.lapProgress
-            : (((smoothProg + diff * Math.min(1, clampedDt * 20)) % 1) + 1) % 1;
+        if (Math.abs(diff) > 0.14) {
+          smoothProg = car.lapProgress;
+        } else {
+          const pullRate = Math.min(1, clampedDt * (10 + activeSpeed * 2.4));
+          smoothProg = (((predicted + diff * pullRate) % 1) + 1) % 1;
+        }
       }
       smoothProgMapRef.current.set(car.driverId, smoothProg);
 
-      const pose = getInterpolatedTrackPose(circuit, smoothProg);
-      const aheadPose = getInterpolatedTrackPose(circuit, (smoothProg + 0.005) % 1);
+      // Sample pose on the EXACT same 960-sample smooth Catmull-Rom curve as the asphalt
+      const pose = sampleHighResPose(samples, smoothProg);
+      const aheadPose = sampleHighResPose(samples, (smoothProg + 0.006) % 1);
+      const exitPose = sampleHighResPose(samples, (smoothProg - 0.005 + 1) % 1);
 
-      // Compute subtle realistic suspension roll in corners and pitch under braking/acceleration
-      let turnDelta = aheadPose.heading - pose.heading;
-      while (turnDelta > Math.PI) turnDelta -= Math.PI * 2;
-      while (turnDelta < -Math.PI) turnDelta += Math.PI * 2;
+      // Realistic F1 lateral G-force roll (lean outward in corners) & braking nose-dive pitch
       const targetRoll =
         state.status === 'RACING'
-          ? Math.max(-0.045, Math.min(0.045, turnDelta * 0.22 * (car.speedKmh / 240)))
+          ? Math.max(-0.042, Math.min(0.042, -pose.signedCurvature * 1.45 * (car.speedKmh / 240)))
           : 0;
       const prevRoll = rollMapRef.current.get(car.driverId) ?? 0;
-      const smoothRoll = prevRoll + (targetRoll - prevRoll) * Math.min(1, clampedDt * 7);
+      const smoothRoll = prevRoll + (targetRoll - prevRoll) * Math.min(1, clampedDt * 8);
       rollMapRef.current.set(car.driverId, smoothRoll);
 
       const prevSpd = prevSpeedMapRef.current.get(car.driverId) ?? car.speedKmh;
       prevSpeedMapRef.current.set(car.driverId, car.speedKmh);
       const accel = car.speedKmh - prevSpd;
       const targetPitch =
-        state.status === 'RACING' ? Math.max(-0.022, Math.min(0.022, -accel * 0.0018)) : 0;
+        state.status === 'RACING' ? Math.max(-0.02, Math.min(0.02, -accel * 0.0018)) : 0;
       const prevPitch = pitchMapRef.current.get(car.driverId) ?? 0;
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * Math.min(1, clampedDt * 8);
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
-      // Authentic lateral lane logic
+      // Authentic F1 Apex-Clipping Racing Line:
+      // Swing outside on entry -> hug the inside apex kerb -> drift cleanly wide on exit!
       let targetLane = 0;
       if (car.inPitLane) {
         targetLane = 6.2;
-      } else if (car.totalProgress < 0.04) {
+      } else if (car.totalProgress < 0.03) {
         targetLane = car.gridPosition % 2 === 1 ? -1.7 : 1.7;
-      } else if (car.interval > 0 && car.interval < 0.68) {
-        targetLane = car.position % 2 === 0 ? 1.85 : -1.85;
       } else {
-        targetLane = Math.sin(smoothProg * Math.PI * 6 + car.number) * 0.45;
+        // Positive signedCurvature curves toward +pose.rx -> inside apex is +lane
+        const apexBlend = pose.signedCurvature * 0.65 + aheadPose.signedCurvature * 0.35;
+        const exitWide = -exitPose.signedCurvature * 0.25;
+        const racingLine = Math.max(-2.65, Math.min(2.65, (apexBlend + exitWide) * 78));
+        if (car.interval > 0 && car.interval < 0.68) {
+          // Pull to the alternate overtaking line cleanly inside the asphalt
+          const passOffset = car.position % 2 === 0 ? 1.75 : -1.75;
+          targetLane = Math.max(-3.1, Math.min(3.1, racingLine * 0.45 + passOffset));
+        } else {
+          targetLane = racingLine;
+        }
       }
 
       const prevLane = laneMapRef.current.get(car.driverId) ?? targetLane;
-      const smoothLane = prevLane + (targetLane - prevLane) * Math.min(1, clampedDt * 3.8);
+      const laneRate = Math.min(1, clampedDt * (4.5 * Math.max(1, Math.min(3, activeSpeed * 0.8))));
+      const smoothLane = prevLane + (targetLane - prevLane) * laneRate;
       laneMapRef.current.set(car.driverId, smoothLane);
 
-      const rightX = Math.cos(pose.heading);
-      const rightZ = -Math.sin(pose.heading);
-
-      const cx = pose.x * TRACK_SCALE + rightX * smoothLane;
-      const cy = pose.y * TRACK_SCALE + 0.082 + 0.032 * CAR_SCALE;
-      const cz = pose.z * TRACK_SCALE + rightZ * smoothLane;
+      const cx = pose.x + pose.rx * smoothLane;
+      const cy = pose.y + 0.082 + 0.032 * CAR_SCALE;
+      const cz = pose.z + pose.rz * smoothLane;
 
       posVec.set(cx, cy, cz);
       euler.set(smoothPitch, pose.heading, smoothRoll, 'YXZ');
@@ -1042,7 +1175,7 @@ function RacingCarsRB22Instanced({
       carMat.compose(posVec, quat, scaleVec);
 
       // 1. Grounded Dark AO Contact Shadow directly under floor
-      subPos.set(cx, pose.y * TRACK_SCALE + 0.098, cz);
+      subPos.set(cx, pose.y + 0.098, cz);
       subEuler.set(-Math.PI / 2, pose.heading, 0, 'YXZ');
       subQuat.setFromEuler(subEuler);
       finalMat.compose(subPos, subQuat, shadowScaleVec);
@@ -1051,7 +1184,7 @@ function RacingCarsRB22Instanced({
 
       if (car.driverId === selectedRef.current && highlightRef.current) {
         const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.05;
-        highlightRef.current.position.set(cx, pose.y * TRACK_SCALE + 0.105, cz);
+        highlightRef.current.position.set(cx, pose.y + 0.105, cz);
         highlightRef.current.scale.set(pulse, pulse, 1);
       }
 
@@ -1059,7 +1192,7 @@ function RacingCarsRB22Instanced({
         !batterySaver && car.driverId === selectedRef.current && heroGroupRef.current !== null;
 
       if (useHeroModel && heroGroupRef.current) {
-        heroGroupRef.current.position.set(cx, pose.y * TRACK_SCALE + 0.082, cz);
+        heroGroupRef.current.position.set(cx, pose.y + 0.082, cz);
         heroGroupRef.current.rotation.set(smoothPitch, pose.heading, smoothRoll, 'YXZ');
       }
 
@@ -1127,12 +1260,12 @@ function RacingCarsRB22Instanced({
     const proj = state.pitProjections[selectedRef.current];
     if (pitGhostRef.current) {
       if (proj) {
-        const gp = getInterpolatedTrackPose(circuit, proj.predictedLapProgress);
+        const gp = sampleHighResPose(samples, proj.predictedLapProgress);
         pitGhostRef.current.visible = true;
         pitGhostRef.current.position.set(
-          gp.x * TRACK_SCALE,
-          gp.y * TRACK_SCALE + 1.15 + Math.sin(clock.elapsedTime * 4) * 0.25,
-          gp.z * TRACK_SCALE
+          gp.x,
+          gp.y + 1.15 + Math.sin(clock.elapsedTime * 4) * 0.25,
+          gp.z
         );
         (pitGhostRef.current.material as THREE.MeshBasicMaterial).color.set(
           proj.inTraffic ? '#f97316' : '#22c55e'
@@ -1218,14 +1351,18 @@ function RacingCarsRB22Instanced({
 function BroadcastCameraAndAtmosphere({
   simClient,
   circuit,
+  samples,
   selectedDriverId,
   cameraMode,
+  simSpeed,
   graphicsQuality,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
+  samples: HighResTrackSample[];
   selectedDriverId: string;
   cameraMode: AppSettings['cameraMode'];
+  simSpeed: SimSpeed;
   graphicsQuality: GraphicsQuality;
 }) {
   const { camera, scene, invalidate } = useThree();
@@ -1237,6 +1374,8 @@ function BroadcastCameraAndAtmosphere({
   selectedRef.current = selectedDriverId;
   const modeRef = useRef(cameraMode);
   modeRef.current = cameraMode;
+  const speedRef = useRef<SimSpeed>(simSpeed);
+  speedRef.current = simSpeed;
 
   const targetPos = useMemo(() => new THREE.Vector3(), []);
   const lookAtPos = useMemo(() => new THREE.Vector3(), []);
@@ -1267,32 +1406,38 @@ function BroadcastCameraAndAtmosphere({
 
   useFrame(({ clock }, delta) => {
     const state = simClient.latestState;
-    if (!state) return;
+    if (!state || samples.length === 0) return;
 
     const selected =
       state.cars.find((c) => c.driverId === selectedRef.current) ?? state.cars[0];
 
     const clampedDt = Math.min(0.05, delta);
+    const activeSpeed = speedRef.current;
     let camProg = smoothCamProgRef.current;
-    if (camProg === null || state.status !== 'RACING') {
+    if (camProg === null || state.status !== 'RACING' || activeSpeed === 0) {
       camProg = selected.lapProgress;
     } else {
-      let diff = selected.lapProgress - camProg;
+      const estSpeedMps = Math.max(25, selected.speedKmh) / 3.6;
+      const estDelta = (estSpeedMps / (circuit.lengthKm * 1000)) * clampedDt * activeSpeed;
+      const predicted = (((camProg + estDelta) % 1) + 1) % 1;
+      let diff = selected.lapProgress - predicted;
       if (diff < -0.5) diff += 1;
       if (diff > 0.5) diff -= 1;
-      camProg =
-        Math.abs(diff) > 0.15
-          ? selected.lapProgress
-          : (((camProg + diff * Math.min(1, clampedDt * 20)) % 1) + 1) % 1;
+      if (Math.abs(diff) > 0.14) {
+        camProg = selected.lapProgress;
+      } else {
+        const pullRate = Math.min(1, clampedDt * (10 + activeSpeed * 2.4));
+        camProg = (((predicted + diff * pullRate) % 1) + 1) % 1;
+      }
     }
     smoothCamProgRef.current = camProg;
 
-    const pose = getInterpolatedTrackPose(circuit, camProg);
-    const sx = pose.x * TRACK_SCALE;
-    const sy = pose.y * TRACK_SCALE;
-    const sz = pose.z * TRACK_SCALE;
+    const pose = sampleHighResPose(samples, camProg);
+    const sx = pose.x;
+    const sy = pose.y;
+    const sz = pose.z;
 
-    // Track focused car with the tight ±56m sun shadow frustum so shadows stay razor-sharp everywhere
+    // Track focused car with tight ±56m sun shadow frustum so shadows stay razor-sharp everywhere
     if (dirLightRef.current && sunTargetRef.current) {
       sunTargetRef.current.position.set(sx, sy, sz);
       sunTargetRef.current.updateMatrixWorld();
@@ -1310,7 +1455,7 @@ function BroadcastCameraAndAtmosphere({
     const zoom = pitVal.zoomFactor;
 
     if (mode === 'OVERVIEW') {
-      targetPos.set(Math.sin(rigVal.sweepAngle) * 35, 138 + rigVal.heightBoost, 112 * zoom);
+      targetPos.set(Math.sin(rigVal.sweepAngle) * 70, 265 + rigVal.heightBoost, 220 * zoom);
       lookAtPos.set(0, 0, 0);
     } else if (mode === 'CHASE') {
       const dist = 6.6 * zoom;
@@ -1320,9 +1465,9 @@ function BroadcastCameraAndAtmosphere({
         sz - Math.cos(pose.heading) * dist
       );
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 6.8,
+        sx + Math.sin(pose.heading) * 7.2,
         sy + 0.65,
-        sz + Math.cos(pose.heading) * 6.8
+        sz + Math.cos(pose.heading) * 7.2
       );
     } else if (mode === 'ONBOARD') {
       targetPos.set(
@@ -1350,7 +1495,10 @@ function BroadcastCameraAndAtmosphere({
       );
     }
 
-    const lerpRate = Math.min(1, clampedDt * (mode === 'ONBOARD' ? 16 : 6.0));
+    // Scale camera stiffness cleanly with simSpeed so 2x / 4x / 16x stay locked tight on the car!
+    const speedBoost = Math.max(1, Math.min(4.2, activeSpeed * 0.9));
+    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 11 : 7.5;
+    const lerpRate = Math.min(1, clampedDt * baseRate * speedBoost);
     camera.position.lerp(targetPos, lerpRate);
     smoothLookAt.lerp(lookAtPos, lerpRate);
     camera.lookAt(smoothLookAt);
@@ -1368,7 +1516,6 @@ function BroadcastCameraAndAtmosphere({
     if (dirLightRef.current) {
       dirLightRef.current.intensity = 2.65 - wetness * 1.45;
     }
-    // Smoothly darken photographic HDRI sky & reflections when rain rolls in
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
       scene.environmentIntensity = 1.05 - wetness * 0.35;
@@ -1376,7 +1523,7 @@ function BroadcastCameraAndAtmosphere({
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
       scene.fog.color.lerp(new THREE.Color(fogHex), Math.min(1, clampedDt * 1.2));
-      const targetDensity = 0.00095 + wetness * 0.003;
+      const targetDensity = 0.00048 + wetness * 0.0022;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }
 
@@ -1391,7 +1538,6 @@ function BroadcastCameraAndAtmosphere({
 
   return (
     <>
-      {/* Real 360° Photographic Poly Haven CC0 Sky HDRI with graceful procedural fallback */}
       {useHdriSky ? (
         <SilentPropBoundary fallback={<AtmosphericSkyFallback simClient={simClient} />}>
           <Suspense fallback={<AtmosphericSkyFallback simClient={simClient} />}>
@@ -1407,7 +1553,7 @@ function BroadcastCameraAndAtmosphere({
         <AtmosphericSkyFallback simClient={simClient} />
       )}
 
-      <fogExp2 attach="fog" args={['#a8c6dc', 0.00095]} />
+      <fogExp2 attach="fog" args={['#a8c6dc', 0.00048]} />
       <object3D ref={sunTargetRef} />
 
       <ambientLight intensity={0.34} color="#dbeafe" />
@@ -1466,12 +1612,14 @@ export function TrackScene3D({
   circuitId,
   selectedDriverId,
   cameraMode,
+  simSpeed = 1,
   batterySaver,
   graphicsQuality,
   paused = false,
   onFallback2D,
 }: TrackScene3DProps) {
   const circuit = useMemo(() => getCircuitById(circuitId), [circuitId]);
+  const samples = useMemo(() => buildHighResTrackSamples(circuit), [circuit]);
   const quality: GraphicsQuality = graphicsQuality ?? (batterySaver ? 'SAVER' : 'ULTRA');
   const shadowsEnabled = quality !== 'SAVER';
 
@@ -1482,7 +1630,7 @@ export function TrackScene3D({
           shadows={shadowsEnabled ? 'percentage' : false}
           frameloop={paused ? 'demand' : 'always'}
           dpr={quality === 'SAVER' ? [1, 1.35] : [1, 2]}
-          camera={{ position: [0, 28, 42], fov: 45, near: 0.5, far: 1200 }}
+          camera={{ position: [0, 32, 48], fov: 45, near: 0.5, far: 2400 }}
           gl={{
             antialias: quality !== 'SAVER',
             powerPreference: quality === 'SAVER' ? 'low-power' : 'high-performance',
@@ -1493,12 +1641,14 @@ export function TrackScene3D({
           <BroadcastCameraAndAtmosphere
             simClient={simClient}
             circuit={circuit}
+            samples={samples}
             selectedDriverId={selectedDriverId}
             cameraMode={cameraMode}
+            simSpeed={simSpeed}
             graphicsQuality={quality}
           />
           <Suspense fallback={null}>
-            <CircuitEnvironment circuit={circuit} simClient={simClient} />
+            <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
           </Suspense>
           <CircuitHorizon3D circuit={circuit} trackScale={TRACK_SCALE} />
           <SilentPropBoundary>
@@ -1514,7 +1664,9 @@ export function TrackScene3D({
             <RacingCarsRB22Instanced
               simClient={simClient}
               circuit={circuit}
+              samples={samples}
               selectedDriverId={selectedDriverId}
+              simSpeed={simSpeed}
               batterySaver={quality === 'SAVER'}
               shadowsEnabled={shadowsEnabled}
             />

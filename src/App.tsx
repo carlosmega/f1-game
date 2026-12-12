@@ -381,6 +381,7 @@ export function App() {
               circuitId={raceState.circuitId}
               selectedDriverId={selectedDriverId}
               cameraMode={settings.cameraMode}
+              simSpeed={simSpeed}
               batterySaver={settings.batterySaver}
               graphicsQuality={settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA')}
               paused={simSpeed === 0 && raceState.status === 'RACING'}

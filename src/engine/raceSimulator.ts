@@ -581,11 +581,13 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             (step.overrideActive ? 0.48 : 0) +
             (step.activeAero === 'X' && point.isStraight ? 0.2 : 0) +
             (driver.racecraft - 90) * 0.015;
-          const passChance = Math.max(
+          const basePassRate = Math.max(
             0.05,
             Math.min(0.95, circuit.overtakingFactor * 0.55 + paceAdv * 0.25 + overtakeBonus)
           );
-          if (rng.next() > passChance) {
+          // Scale probability cleanly with dtSec so 1x, 2x, 4x, and 16x have identical overtaking dynamics
+          const stepPassChance = 1 - Math.pow(1 - basePassRate, Math.max(0.02, dtSec) / 0.05);
+          if (rng.next() > stepPassChance) {
             // Hold realistic close-following gap behind car ahead in dirty air
             progressDelta = Math.max(0, ahead.totalProgress - minFollowProgress - car.totalProgress);
           } else if (car.isPlayer || ahead.isPlayer) {

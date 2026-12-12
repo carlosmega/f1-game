@@ -82,19 +82,25 @@ export function getPaintedRunoffTexture(
   c.height = 512;
   const ctx = c.getContext('2d')!;
 
-  ctx.fillStyle = theme.runoffPrimary;
+  // Realistic dark weathered high-grip motorsport tarmac runoff (not loud neon stripes)
+  ctx.fillStyle = '#2a303a';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle modern F1 painted high-grip diagonal/parallel runoff bands
+  // Subtle faded FIA painted accent strip along inner kerb side + thin outer edge accent
+  ctx.fillStyle = theme.runoffPrimary;
+  ctx.globalAlpha = 0.42;
+  ctx.fillRect(0, 0, 170, 512);
   ctx.fillStyle = theme.runoffStripe;
+  ctx.globalAlpha = 0.36;
   for (let y = 0; y < 512; y += 128) {
-    ctx.fillRect(0, y, 512, 34);
+    ctx.fillRect(28, y, 110, 26);
   }
+  ctx.globalAlpha = 1.0;
 
-  // Fine anti-slip tarmac micro-grain so it looks painted on concrete, not plastic
-  for (let i = 0; i < 3200; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.08)';
-    ctx.fillRect((i * 79) % 512, (i * 137) % 512, 3, 3);
+  // Fine anti-slip tarmac aggregate grain so it blends naturally with Poly Haven 2K asphalt
+  for (let i = 0; i < 4200; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.09)';
+    ctx.fillRect((i * 79) % 512, (i * 137) % 512, 2, 2);
   }
 
   const tex = new THREE.CanvasTexture(c);
@@ -142,8 +148,8 @@ function buildHorizonRingGeometry(
 ): THREE.BufferGeometry {
   const segs = 128;
   const rings = 6;
-  const innerR = 215;
-  const outerR = 540;
+  const innerR = 440;
+  const outerR = 1040;
 
   const positions: number[] = [];
   const colors: number[] = [];
@@ -154,9 +160,8 @@ function buildHorizonRingGeometry(
   const tmpCol = new THREE.Color();
 
   for (let r = 0; r <= rings; r++) {
-    const t = r / rings; // 0 at inner flat edge -> 1 at outer ridge
+    const t = r / rings;
     const radius = innerR + (outerR - innerR) * t;
-    // Smooth rise from ground level (-0.3) up to ridge peak around t=0.65..0.85
     const envelope = Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.78);
 
     for (let s = 0; s <= segs; s++) {
@@ -164,19 +169,21 @@ function buildHorizonRingGeometry(
       const x = Math.cos(a) * radius;
       const z = Math.sin(a) * radius;
 
-      // In Monaco, leave the southern harbour side (+Z) open for the Mediterranean Sea
-      const seaFlatten = theme.hasSea && z > 60 ? Math.max(0, 1 - (z - 60) / 140) : 1;
+      const seaFlatten = theme.hasSea && z > 120 ? Math.max(0, 1 - (z - 120) / 260) : 1;
 
       const wave =
         0.5 +
         0.28 * Math.sin(a * 5 + seedOffset) +
         0.16 * Math.cos(a * 11 - seedOffset * 1.7) +
         0.09 * Math.sin(a * 23 + t * 4);
-      const h = r === 0 ? -0.35 : -0.3 + theme.hillHeight * envelope * Math.max(0.12, wave) * seaFlatten;
+      const h =
+        r === 0
+          ? -0.35
+          : -0.3 + theme.hillHeight * 1.45 * envelope * Math.max(0.12, wave) * seaFlatten;
 
       positions.push(x, h, z);
 
-      const heightRatio = Math.min(1, Math.max(0, h / Math.max(10, theme.hillHeight)));
+      const heightRatio = Math.min(1, Math.max(0, h / Math.max(15, theme.hillHeight * 1.45)));
       tmpCol.copy(lowCol).lerp(highCol, heightRatio);
       colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
     }
@@ -230,7 +237,7 @@ export function CircuitHorizon3D({
 
   // Skyline / hillside towers for Monaco, Mexico City & Interlagos
   const skylineRef = useRef<THREE.InstancedMesh | null>(null);
-  const skylineCount = theme.hasCitySkyline ? (theme.hasSea ? 75 : 55) : theme.hasHangars ? 14 : 0;
+  const skylineCount = theme.hasCitySkyline ? (theme.hasSea ? 80 : 60) : theme.hasHangars ? 16 : 0;
 
   useEffect(() => {
     if (!skylineRef.current || skylineCount === 0) return;
@@ -242,27 +249,22 @@ export function CircuitHorizon3D({
     for (let i = 0; i < skylineCount; i++) {
       if (theme.hasHangars) {
         const angle = (i / skylineCount) * Math.PI * 2;
-        const dist = 195 + (i % 3) * 32;
-        dummy.position.set(Math.cos(angle) * dist, 5.5, Math.sin(angle) * dist);
+        const dist = 390 + (i % 3) * 55;
+        dummy.position.set(Math.cos(angle) * dist, 7.5, Math.sin(angle) * dist);
         dummy.rotation.set(0, angle + 0.4, 0);
-        dummy.scale.set(22, 11, 14);
+        dummy.scale.set(32, 15, 20);
         dummy.updateMatrix();
         skylineRef.current.setMatrixAt(i, dummy.matrix);
         colorTmp.set(i % 2 === 0 ? '#64748b' : '#475569');
         skylineRef.current.setColorAt(i, colorTmp);
       } else {
-        // Place Monaco towers tightly on the northern cliffside; Mexico/Interlagos around outer city ring
         const angle = theme.hasSea
           ? Math.PI * 1.05 + (i / skylineCount) * Math.PI * 0.9
           : (i / skylineCount) * Math.PI * 2;
-        const dist = theme.hasSea
-          ? 155 + (i % 5) * 26
-          : 235 + (i % 4) * 38;
-        const h = theme.hasSea
-          ? 18 + (i % 6) * 8.5
-          : 22 + (i % 7) * 11;
-        const w = 10 + (i % 4) * 4.5;
-        const baseElev = theme.hasSea ? (i % 5) * 5.5 : 0;
+        const dist = theme.hasSea ? 320 + (i % 5) * 44 : 460 + (i % 4) * 65;
+        const h = theme.hasSea ? 26 + (i % 6) * 12 : 34 + (i % 7) * 16;
+        const w = 15 + (i % 4) * 6.5;
+        const baseElev = theme.hasSea ? (i % 5) * 9.0 : 0;
         dummy.position.set(
           Math.cos(angle) * dist,
           baseElev + h * 0.5 - 0.5,
@@ -352,8 +354,8 @@ export function CircuitHorizon3D({
 
       {/* Shimmering Mediterranean Sea for Monaco GP */}
       {theme.hasSea && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 255]}>
-          <planeGeometry args={[920, 420]} />
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 490]}>
+          <planeGeometry args={[1800, 840]} />
           <meshStandardMaterial
             color="#0b4f7a"
             roughness={0.14}

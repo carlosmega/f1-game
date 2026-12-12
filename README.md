@@ -32,7 +32,14 @@ npm run build      # Compilación TypeScript + bundle de producción PWA en dist
 npm run preview    # Previsualizar el build de producción localmente
 ```
 
-## Despliegue en Cloudflare Pages (\$0/mes)
+## Despliegue en Vercel
+
+El proyecto incluye [`vercel.json`](vercel.json) con cabeceras optimizadas para PWA (`/sw.js` sin caché, `/assets/*` inmutable y MIME correcto para `manifest.webmanifest`):
+
+1. Importa `carlosmega/f1-game` en [Vercel](https://vercel.com/new) (o ejecuta `npx vercel --prod`).
+2. Vercel detecta automáticamente **Vite**, `npm run build` y salida `dist`.
+
+## Despliegue Alternativo en Cloudflare Pages (\$0/mes)
 
 1. Conecta este repositorio en **Cloudflare Pages**.
 2. Configura:

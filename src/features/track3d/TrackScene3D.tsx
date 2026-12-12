@@ -15,6 +15,7 @@ import { detectSoftwareWebGLSync } from './webgl';
 import { PostEffects } from './scene/PostEffects';
 import { PerfHud, usePerfHudEnabled } from './scene/PerfHud';
 import { CircuitHorizon3D } from './scene/CircuitHorizon3D';
+import { ShaderWarmup } from './scene/ShaderWarmup';
 import { CircuitModularArchitectureGLB } from './scene/CircuitArchitecture';
 
 interface TrackScene3DProps {
@@ -97,6 +98,7 @@ export function TrackScene3D({
           />
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
+            <ShaderWarmup />
           </Suspense>
           <CircuitHorizon3D circuit={circuit} samples={samples} />
           <SilentPropBoundary>
@@ -107,6 +109,7 @@ export function TrackScene3D({
                 batterySaver={quality === 'SAVER' || isSoftware}
                 teams={roster.teams}
               />
+              <ShaderWarmup />
             </Suspense>
           </SilentPropBoundary>
           <Suspense fallback={null}>
@@ -120,6 +123,7 @@ export function TrackScene3D({
               farLodDistance={profile.farLodDistance}
               roster={roster}
             />
+            <ShaderWarmup />
           </Suspense>
           {withComposer && <PostEffects mode={profile.postFx === 'full' ? 'full' : 'lite'} />}
           {!isSoftware && !paused && (

@@ -52,6 +52,11 @@ export function BroadcastCameraAndAtmosphere({
   const fogTarget = useMemo(() => new THREE.Color(), []);
   const lookAtPos = useMemo(() => new THREE.Vector3(), []);
   const smoothLookAt = useMemo(() => new THREE.Vector3(0, 0, 0), []);
+  // Follow-camera state, kept relative to the followed car (see the smoothing block in useFrame)
+  const followOffset = useMemo(() => new THREE.Vector3(), []);
+  const followLookOffset = useMemo(() => new THREE.Vector3(), []);
+  const followBaseY = useRef(0);
+  const followingMode = useRef<string | null>(null);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
 
@@ -82,6 +87,7 @@ export function BroadcastCameraAndAtmosphere({
   }, [circuit.id, theatre]);
 
   useEffect(() => {
+    followingMode.current = null; // re-anchor (glide) when the followed car or mode changes
     invalidate();
   }, [cameraMode, selectedDriverId, invalidate]);
 
@@ -161,18 +167,41 @@ export function BroadcastCameraAndAtmosphere({
       );
     }
 
+    // Frame-rate independent damping: the same response at 30, 60 or 120 fps (a linear
+    // `dt * rate` factor eases more per second on slow frames and less on fast ones).
     const speedBoost = Math.max(1, Math.min(4.2, activeSpeed * 0.9));
-    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 11 : 7.5;
-    const lerpRate = Math.min(1, clampedDt * baseRate * speedBoost);
-    camera.position.lerp(targetPos, lerpRate);
-    smoothLookAt.lerp(lookAtPos, lerpRate);
+    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 9 : 7.5;
+    const k = 1 - Math.exp(-Math.min(delta, 0.1) * baseRate * speedBoost);
+
+    if (mode === 'OVERVIEW') {
+      followingMode.current = null;
+      camera.position.lerp(targetPos, k);
+      smoothLookAt.lerp(lookAtPos, k);
+    } else {
+      // Smoothed in the followed car's frame, not in world space. A world-space follower trails
+      // a moving target by a distance that depends on frame time (≈ speed × dt), so uneven frames
+      // made the car surge back and forth on screen, worst through corners. Relative to the car,
+      // a steady run keeps the framing steady while turns and camera moves are still eased.
+      if (followingMode.current !== mode) {
+        // Mode or car switch: start from where the camera is and glide to the new framing
+        followingMode.current = mode;
+        followBaseY.current = sy;
+        followOffset.set(camera.position.x - sx, camera.position.y - sy, camera.position.z - sz);
+        followLookOffset.set(smoothLookAt.x - sx, smoothLookAt.y - sy, smoothLookAt.z - sz);
+      }
+      followBaseY.current += (sy - followBaseY.current) * k;
+      followOffset.lerp(targetPos.set(targetPos.x - sx, targetPos.y - sy, targetPos.z - sz), k);
+      followLookOffset.lerp(lookAtPos.set(lookAtPos.x - sx, lookAtPos.y - sy, lookAtPos.z - sz), k);
+      camera.position.set(sx, followBaseY.current, sz).add(followOffset);
+      smoothLookAt.set(sx, followBaseY.current, sz).add(followLookOffset);
+    }
     camera.lookAt(smoothLookAt);
     camera.rotation.z += pitVal.dutchRoll;
 
     if (camera instanceof THREE.PerspectiveCamera) {
       const targetFov = mode === 'ONBOARD' ? 58 : mode === 'CHASE' ? 45 : rigVal.fov;
       if (Math.abs(camera.fov - targetFov) > 0.1) {
-        camera.fov += (targetFov - camera.fov) * Math.min(1, clampedDt * 4);
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-Math.min(delta, 0.1) * 4));
         camera.updateProjectionMatrix();
       }
     }

@@ -8,7 +8,7 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HeaderBar } from './components/HeaderBar';
 import { MonteCarloPanel } from './components/MonteCarloPanel';
 import { PreRaceSetup } from './components/PreRaceSetup';
@@ -49,6 +49,10 @@ import {
 import { triggerHaptic } from './utils/haptics';
 import { SimWorkerClient } from './worker/simClient';
 
+const CarPrototypeModal = lazy(() =>
+  import('./prototype/CarPrototypeModal').then((m) => ({ default: m.CarPrototypeModal }))
+);
+
 type CenterAnalyticsTab = 'MONTE_CARLO' | 'TELEMETRY' | 'FEED';
 type MobileTab = 'STRATEGY' | 'MONTE_CARLO' | 'TELEMETRY' | 'TIMING' | 'FEED';
 
@@ -72,6 +76,10 @@ export function App() {
   const [mobileTab, setMobileTab] = useState<MobileTab>('STRATEGY');
   const [showSetup, setShowSetup] = useState(false);
   const [showSeason, setShowSeason] = useState(false);
+  const [showPrototype, setShowPrototype] = useState(() =>
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('prototype') === '1'
+  );
   const [saveFlash, setSaveFlash] = useState(false);
   const recordedRaceIdsRef = useRef<Set<string>>(new Set());
 
@@ -355,6 +363,7 @@ export function App() {
         onQuickSave={handleQuickSave}
         onOpenSetup={() => setShowSetup(true)}
         onOpenSeason={() => setShowSeason(true)}
+        onOpenPrototype={() => setShowPrototype(true)}
         saveFlash={saveFlash}
       />
 
@@ -372,7 +381,11 @@ export function App() {
         {/* Column 2: 3D/2D Track Viewport + Analytics Deck */}
         <div className="col-center">
           <section className="track-viewport-card" aria-label="Visualización de Carrera">
-            {settings.renderMode === '3D' ? (
+            {showPrototype || showSetup ? (
+              <div className="webgl-fallback">
+                <span>Vista de pista pausada mientras inspeccionas el monoplaza 3D</span>
+              </div>
+            ) : settings.renderMode === '3D' ? (
               <TrackScene3D
                 simClient={simClient}
                 circuitId={raceState.circuitId}
@@ -601,6 +614,15 @@ export function App() {
           onImported={() => void handleRefreshStorage()}
           onClose={() => setShowSeason(false)}
         />
+      )}
+
+      {showPrototype && (
+        <Suspense fallback={null}>
+          <CarPrototypeModal
+            initialTeamId={raceState.playerTeamId}
+            onClose={() => setShowPrototype(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

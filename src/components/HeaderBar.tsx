@@ -8,6 +8,7 @@ import {
   Pause,
   Play,
   Save,
+  Sparkles,
   Sun,
   Trophy,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ interface HeaderBarProps {
   onQuickSave: () => void;
   onOpenSetup: () => void;
   onOpenSeason: () => void;
+  onOpenPrototype: () => void;
   saveFlash: boolean;
 }
 
@@ -47,6 +49,7 @@ export function HeaderBar({
   onQuickSave,
   onOpenSetup,
   onOpenSeason,
+  onOpenPrototype,
   saveFlash,
 }: HeaderBarProps) {
   const circuit = getCircuitById(raceState.circuitId);
@@ -152,6 +155,16 @@ export function HeaderBar({
             </select>
           </label>
         )}
+
+        <button
+          type="button"
+          className="btn-toolbar btn-proto-highlight"
+          onClick={onOpenPrototype}
+          title="Abrir Prototipo 3D Realista (GLB + Patrocinadores + Bloom)"
+        >
+          <Sparkles size={14} />
+          <span>Prototipo 3D</span>
+        </button>
 
         <button
           type="button"

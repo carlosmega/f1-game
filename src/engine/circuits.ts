@@ -14,10 +14,10 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
 }
 
 /**
- * Generates an evenly parameterized dense track loop (default 320 samples)
- * from real-world FIA GPS coordinates with curvature and X-Mode straight zone annotations.
+ * Generates an evenly parameterized dense track loop (default 480 samples)
+ * from high-resolution 180-point FIA GPS coordinates with curvature, elevation, and X-Mode annotations.
  */
-export function sampleCircuitTrack(circuit: CircuitDefinition, samples = 320): TrackPoint[] {
+export function sampleCircuitTrack(circuit: CircuitDefinition, samples = 480): TrackPoint[] {
   const pts = circuit.controlPoints;
   const n = pts.length;
   const raw: Array<{ x: number; y: number; z: number; isStraightHint: boolean }> = [];

@@ -199,25 +199,29 @@ function getTimingTowerTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** Detailed Covered F1 Grandstand with concrete tiers, cantilever canopy roof, truss ribs & railings */
+/** Detailed Covered F1 Grandstand with deep hillside plinth, concrete tiers, cantilever canopy roof & truss ribs */
 function CoveredGrandstand({
   position,
   rotationY,
   length = 42,
   crowdTex,
+  fasciaColor = '#e10600',
+  tricolorFascia = false,
 }: {
   position: [number, number, number];
   rotationY: number;
   length?: number;
   crowdTex: THREE.CanvasTexture;
+  fasciaColor?: string;
+  tricolorFascia?: boolean;
 }) {
   const columnCount = Math.max(4, Math.floor(length / 9));
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
-      {/* Concrete structural base */}
-      <mesh position={[0, 1.1, 0]} castShadow receiveShadow>
-        <boxGeometry args={[9.2, 2.2, length]} />
-        <meshStandardMaterial color="#334155" roughness={0.85} metalness={0.08} />
+      {/* Deep concrete structural plinth so hillside grandstands (Spa, Monaco, Interlagos) never float */}
+      <mesh position={[0, -1.0, 0]} castShadow receiveShadow>
+        <boxGeometry args={[9.4, 6.4, length]} />
+        <meshStandardMaterial color="#334155" roughness={0.86} metalness={0.08} />
       </mesh>
       {/* Tiered seating deck with crowd texture */}
       <mesh position={[-0.6, 3.8, 0]} rotation={[0, 0, -0.34]} castShadow receiveShadow>
@@ -234,11 +238,28 @@ function CoveredGrandstand({
         <boxGeometry args={[11.6, 0.32, length + 2]} />
         <meshStandardMaterial color="#e2e8f0" roughness={0.35} metalness={0.48} />
       </mesh>
-      {/* Red FIA trim fascia along canopy front edge */}
-      <mesh position={[6.1, 8.05, 0]}>
-        <boxGeometry args={[0.25, 0.65, length + 2]} />
-        <meshStandardMaterial color="#e10600" roughness={0.35} metalness={0.25} />
-      </mesh>
+      {/* Country/FIA trim fascia along canopy front edge (Mexican tricolor for Foro Sol!) */}
+      {tricolorFascia ? (
+        <>
+          <mesh position={[6.1, 8.05, -(length + 2) / 3]}>
+            <boxGeometry args={[0.25, 0.72, (length + 2) / 3]} />
+            <meshStandardMaterial color="#0b6e45" roughness={0.35} metalness={0.22} />
+          </mesh>
+          <mesh position={[6.1, 8.05, 0]}>
+            <boxGeometry args={[0.25, 0.72, (length + 2) / 3]} />
+            <meshStandardMaterial color="#f1f5f9" roughness={0.35} metalness={0.22} />
+          </mesh>
+          <mesh position={[6.1, 8.05, (length + 2) / 3]}>
+            <boxGeometry args={[0.25, 0.72, (length + 2) / 3]} />
+            <meshStandardMaterial color="#ce1126" roughness={0.35} metalness={0.22} />
+          </mesh>
+        </>
+      ) : (
+        <mesh position={[6.1, 8.05, 0]}>
+          <boxGeometry args={[0.25, 0.65, length + 2]} />
+          <meshStandardMaterial color={fasciaColor} roughness={0.35} metalness={0.25} />
+        </mesh>
+      )}
       {/* Steel roof support trusses */}
       {Array.from({ length: columnCount }, (_, i) => {
         const z = -length / 2 + 2 + (i / (columnCount - 1)) * (length - 4);
@@ -261,7 +282,8 @@ function CoveredGrandstand({
 
 /**
  * Architectural F1 Pit Building (10 illuminated Team Garages + Paddock Club VIP + Race Control + Timing Tower)
- * + 3 Covered Grandstands + 6 Poly Haven CC0 Photogrammetry 3D GLB Props automatically placed on all 6 circuits!
+ * + Circuit-Specific Iconic Grandstands (Mexico Foro Sol Stadium, Spa Eau Rouge Hillside)
+ * + 6 Poly Haven CC0 Photogrammetry 3D GLB Props automatically adapted for permanent vs street circuits!
  */
 export function CircuitModularArchitectureGLB({
   circuit,
@@ -277,6 +299,16 @@ export function CircuitModularArchitectureGLB({
   const crowdTex = useMemo(() => getCrowdTexture(maxAniso), [maxAniso]);
   const timingTowerTex = useMemo(() => getTimingTowerTexture(maxAniso), [maxAniso]);
 
+  const isStreet = circuit.id === 'monaco';
+  const fasciaColor =
+    circuit.id === 'spa'
+      ? '#d4a31c'
+      : circuit.id === 'interlagos'
+        ? '#147842'
+        : circuit.id === 'monza'
+          ? '#157347'
+          : '#e10600';
+
   // Biome selection: Jacarandas for Mexico/Interlagos/Monaco, Pines for Spa/Silverstone/Monza
   const useJacaranda =
     circuit.id === 'mexico' || circuit.id === 'interlagos' || circuit.id === 'monaco';
@@ -286,8 +318,6 @@ export function CircuitModularArchitectureGLB({
 
   const layout = useMemo(() => {
     const sf = getInterpolatedTrackPose(circuit, 0);
-    const s2 = getInterpolatedTrackPose(circuit, 0.36);
-    const s3 = getInterpolatedTrackPose(circuit, 0.72);
 
     const toWorld = (prog: number, lateral: number, yOff = 0) => {
       const p = getInterpolatedTrackPose(circuit, prog);
@@ -301,16 +331,16 @@ export function CircuitModularArchitectureGLB({
       };
     };
 
-    // 1. Real 3D Photogrammetry Trees (26 hero trees around circuit perimeter, clear of grandstands)
-    const treeCount = batterySaver ? 14 : 26;
+    // 1. Real 3D Photogrammetry Trees (clear of pit complex & Foro Sol; kept high on Monaco cliffs)
+    const treeCount = isStreet ? (batterySaver ? 6 : 12) : batterySaver ? 16 : 28;
     const trees: PropTransform[] = [];
     for (let i = 0; i < treeCount; i++) {
       const prog = (i + 0.35) / treeCount;
-      // Keep main pit complex area clear
       if (prog < 0.06 || prog > 0.94) continue;
+      if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
       const side = i % 2 === 0 ? 1 : -1;
-      const dist = 23 + (i % 4) * 5.5;
-      const w = toWorld(prog, dist * side, -0.18);
+      const dist = isStreet ? 28 + (i % 3) * 8 : 23 + (i % 4) * 5.5;
+      const w = toWorld(prog, dist * side, -0.2);
       const sc = (useJacaranda ? 0.56 : 0.62) + (i % 3) * 0.14;
       trees.push({
         x: w.x,
@@ -325,12 +355,12 @@ export function CircuitModularArchitectureGLB({
     const lightCount = batterySaver ? 14 : 24;
     const floodlights: PropTransform[] = [];
     const lightPoles: Array<{ x: number; y: number; z: number; heading: number }> = [];
+    const poleOffset = isStreet ? 8.2 : 14.6;
     for (let i = 0; i < lightCount; i++) {
       const prog = i / lightCount;
       const side = i % 2 === 0 ? 1 : -1;
-      const w = toWorld(prog, 14.4 * side, 0);
+      const w = toWorld(prog, poleOffset * side, 0);
       lightPoles.push({ x: w.x, y: w.y, z: w.z, heading: w.heading });
-      // Face the floodlight bank inward toward the asphalt
       floodlights.push({
         x: w.x,
         y: w.y + 9.4,
@@ -341,12 +371,12 @@ export function CircuitModularArchitectureGLB({
       });
     }
 
-    // 3. Real 3D FIA Concrete Jersey Road Barriers (pit lane divider + Monaco/corner wall sections)
+    // 3. Real 3D FIA Concrete Jersey Road Barriers (pit divider + tight Monaco street walls / corner barriers)
     const barriers: PropTransform[] = [];
-    // Pit wall concrete barrier row along main straight
+    const pitWallOff = isStreet ? 5.2 : 6.9;
     for (let b = 0; b < 22; b++) {
       const prog = (((1 - 0.08 + b * 0.0065) % 1) + 1) % 1;
-      const w = toWorld(prog, 6.9, 0.02);
+      const w = toWorld(prog, pitWallOff, 0.02);
       barriers.push({
         x: w.x,
         y: w.y,
@@ -355,30 +385,30 @@ export function CircuitModularArchitectureGLB({
         scale: 1.15,
       });
     }
-    // Extra outer apex concrete barriers on corners
-    const cornerBarrierCount = circuit.id === 'monaco' ? 28 : 14;
+    const cornerBarrierCount = isStreet ? 42 : 16;
+    const barrierLateral = isStreet ? 6.2 : 12.2;
     for (let b = 0; b < cornerBarrierCount; b++) {
-      const prog = 0.12 + (b / cornerBarrierCount) * 0.78;
+      const prog = 0.08 + (b / cornerBarrierCount) * 0.84;
       const side = b % 2 === 0 ? -1 : 1;
-      const w = toWorld(prog, 11.4 * side, 0.02);
+      const w = toWorld(prog, barrierLateral * side, 0.02);
       barriers.push({
         x: w.x,
         y: w.y,
         z: w.z,
         rotY: w.heading + Math.PI / 2,
-        scale: 1.2,
+        scale: isStreet ? 1.15 : 1.2,
       });
     }
 
     // 4. Real 3D Tire Wall Stacks (3-high stacked Poly Haven old_tyre at braking zones)
     const tyres: PropTransform[] = [];
     const stackSpots = batterySaver ? 10 : 18;
+    const tyreLateral = isStreet ? 5.8 : 11.4;
     for (let s = 0; s < stackSpots; s++) {
       const prog = 0.09 + (s / stackSpots) * 0.82;
       const side = s % 2 === 0 ? 1 : -1;
       for (let pair = -1; pair <= 1; pair++) {
-        const w = toWorld((((prog + pair * 0.0018) % 1) + 1) % 1, 10.6 * side, 0.03);
-        // 3 tires stacked vertically per column
+        const w = toWorld((((prog + pair * 0.0018) % 1) + 1) % 1, tyreLateral * side, 0.03);
         for (let h = 0; h < 3; h++) {
           tyres.push({
             x: w.x,
@@ -392,12 +422,15 @@ export function CircuitModularArchitectureGLB({
       }
     }
 
-    // 5. Real 3D FIA Chainlink Debris Catch Fencing along Main Straight (12 sections = ~100m)
+    // 5. Real 3D FIA Chainlink Debris Catch Fencing along Main Straight (and tight Monaco street walls)
     const fences: PropTransform[] = [];
-    const fenceCount = batterySaver ? 6 : 12;
+    const fenceCount = isStreet ? (batterySaver ? 10 : 20) : batterySaver ? 6 : 12;
+    const fenceLateral = isStreet ? -6.35 : -13.35;
     for (let f = 0; f < fenceCount; f++) {
-      const prog = (((1 - 0.065 + f * 0.0115) % 1) + 1) % 1;
-      const w = toWorld(prog, -13.1, 0.02);
+      const prog = isStreet
+        ? (f / fenceCount) * 0.92
+        : (((1 - 0.065 + f * 0.0115) % 1) + 1) % 1;
+      const w = toWorld(prog, fenceLateral, 0.02);
       fences.push({
         x: w.x,
         y: w.y,
@@ -407,10 +440,45 @@ export function CircuitModularArchitectureGLB({
       });
     }
 
-    // Grandstand poses (Main Straight + Sector 2 + Sector 3)
-    const gsMain = toWorld(0.992, -19.5, 0);
-    const gsS2 = toWorld(0.36, -19.5, 0);
-    const gsS3 = toWorld(0.72, 19.5, 0);
+    // Standard grandstands (adapted lateral offset for street vs permanent circuits)
+    const gsOff = isStreet ? 14.5 : 20.5;
+    const gsMain = toWorld(0.992, -gsOff, 0);
+    const gsS2 = toWorld(0.36, -gsOff, 0);
+    const gsS3 = toWorld(0.72, gsOff, 0);
+
+    // Iconic circuit-specific landmark grandstands:
+    // - Mexico City: Twin Foro Sol Stadium Grandstands framing T12-T15 stadium bowl!
+    // - Spa-Francorchamps: Eau Rouge / Raidillon Hillside Grandstand!
+    const landmarkStands: Array<{
+      x: number;
+      y: number;
+      z: number;
+      rotationY: number;
+      length: number;
+      tricolor?: boolean;
+    }> = [];
+
+    if (circuit.id === 'mexico') {
+      const foroNorthA = toWorld(0.815, -18.5, 0);
+      const foroSouthA = toWorld(0.815, 18.5, 0);
+      const foroNorthB = toWorld(0.855, -18.5, 0);
+      const foroSouthB = toWorld(0.855, 18.5, 0);
+      landmarkStands.push(
+        { x: foroNorthA.x, y: foroNorthA.y, z: foroNorthA.z, rotationY: foroNorthA.heading, length: 44, tricolor: true },
+        { x: foroSouthA.x, y: foroSouthA.y, z: foroSouthA.z, rotationY: foroSouthA.heading + Math.PI, length: 44, tricolor: true },
+        { x: foroNorthB.x, y: foroNorthB.y, z: foroNorthB.z, rotationY: foroNorthB.heading, length: 38, tricolor: true },
+        { x: foroSouthB.x, y: foroSouthB.y, z: foroSouthB.z, rotationY: foroSouthB.heading + Math.PI, length: 38, tricolor: true }
+      );
+    } else if (circuit.id === 'spa') {
+      const eauRougeGs = toWorld(0.115, -21.0, 0);
+      landmarkStands.push({
+        x: eauRougeGs.x,
+        y: eauRougeGs.y,
+        z: eauRougeGs.z,
+        rotationY: eauRougeGs.heading,
+        length: 54,
+      });
+    }
 
     return {
       sf: {
@@ -419,11 +487,10 @@ export function CircuitModularArchitectureGLB({
         z: sf.z * trackScale,
         heading: sf.heading,
       },
-      s2,
-      s3,
       gsMain,
       gsS2,
       gsS3,
+      landmarkStands,
       trees,
       floodlights,
       lightPoles,
@@ -431,7 +498,7 @@ export function CircuitModularArchitectureGLB({
       tyres,
       fences,
     };
-  }, [circuit, trackScale, batterySaver, useJacaranda]);
+  }, [circuit, trackScale, batterySaver, useJacaranda, isStreet]);
 
   const poleInstRef = useRef<THREE.InstancedMesh | null>(null);
   useEffect(() => {
@@ -447,6 +514,8 @@ export function CircuitModularArchitectureGLB({
     poleInstRef.current.instanceMatrix.needsUpdate = true;
   }, [layout.lightPoles]);
 
+  const pitBaseX = isStreet ? 14.2 : 17.8;
+
   return (
     <group>
       {/* Steel Stadium Floodlight Poles supporting the real Poly Haven 3D floodlight fixtures */}
@@ -461,18 +530,18 @@ export function CircuitModularArchitectureGLB({
 
       {/* Architectural F1 Pit Building (10 Illuminated Team Garages + Paddock Club + Race Control + Timing Tower) */}
       <group position={[layout.sf.x, layout.sf.y, layout.sf.z]} rotation={[0, layout.sf.heading, 0]}>
-        {/* Main 2-story Paddock Building Core */}
-        <mesh position={[17.8, 3.6, -12]}>
-          <boxGeometry args={[9.0, 7.2, 54]} />
+        {/* Main 2-story Paddock Building Core (with foundation plinth extending downward) */}
+        <mesh position={[pitBaseX, 2.6, -12]}>
+          <boxGeometry args={[9.0, 9.2, 54]} />
           <meshStandardMaterial color="#182234" metalness={0.35} roughness={0.45} />
         </mesh>
         {/* Cantilever Pit Lane Roof Canopy */}
-        <mesh position={[12.4, 4.1, -12]}>
+        <mesh position={[pitBaseX - 5.4, 4.1, -12]}>
           <boxGeometry args={[4.4, 0.35, 54]} />
           <meshStandardMaterial color="#e2e8f0" metalness={0.55} roughness={0.3} />
         </mesh>
         {/* 2nd-Floor Paddock Club VIP Panoramic Glass Facade */}
-        <mesh position={[13.25, 5.65, -12]}>
+        <mesh position={[pitBaseX - 4.55, 5.65, -12]}>
           <boxGeometry args={[0.25, 2.3, 52]} />
           <meshStandardMaterial color="#0f172a" metalness={0.92} roughness={0.08} />
         </mesh>
@@ -480,13 +549,11 @@ export function CircuitModularArchitectureGLB({
         {TEAMS.map((team, idx) => {
           const z = 11 - idx * 5.0;
           return (
-            <group key={team.id} position={[13.25, 0, z]}>
-              {/* Open dark garage bay portal */}
+            <group key={team.id} position={[pitBaseX - 4.55, 0, z]}>
               <mesh position={[0, 1.45, 0]}>
                 <boxGeometry args={[0.22, 2.8, 3.9]} />
                 <meshStandardMaterial color="#090d16" roughness={0.8} />
               </mesh>
-              {/* Team color illuminated header board above garage */}
               <mesh position={[0.12, 3.3, 0]}>
                 <boxGeometry args={[0.16, 0.65, 4.4]} />
                 <meshStandardMaterial
@@ -501,17 +568,17 @@ export function CircuitModularArchitectureGLB({
         })}
 
         {/* Glass FIA Race Control Tower */}
-        <mesh position={[14.2, 8.6, 8]}>
+        <mesh position={[pitBaseX - 3.6, 8.6, 8]}>
           <boxGeometry args={[5.4, 3.2, 11]} />
           <meshStandardMaterial color="#0b1322" metalness={0.9} roughness={0.1} />
         </mesh>
-        <mesh position={[14.2, 10.35, 8]}>
+        <mesh position={[pitBaseX - 3.6, 10.35, 8]}>
           <boxGeometry args={[6.0, 0.3, 12]} />
           <meshStandardMaterial color="#f1f5f9" metalness={0.5} roughness={0.3} />
         </mesh>
 
         {/* Tall Illuminated FIA Live Position Timing Tower */}
-        <group position={[10.8, 7.2, 17]}>
+        <group position={[pitBaseX - 7.0, 7.2, 17]}>
           <mesh>
             <boxGeometry args={[2.2, 14.4, 2.2]} />
             <meshStandardMaterial map={timingTowerTex} roughness={0.3} metalness={0.2} />
@@ -529,19 +596,36 @@ export function CircuitModularArchitectureGLB({
         rotationY={layout.gsMain.heading}
         length={50}
         crowdTex={crowdTex}
+        fasciaColor={fasciaColor}
+        tricolorFascia={circuit.id === 'mexico'}
       />
       <CoveredGrandstand
         position={[layout.gsS2.x, layout.gsS2.y, layout.gsS2.z]}
         rotationY={layout.gsS2.heading}
         length={36}
         crowdTex={crowdTex}
+        fasciaColor={fasciaColor}
       />
       <CoveredGrandstand
         position={[layout.gsS3.x, layout.gsS3.y, layout.gsS3.z]}
         rotationY={layout.gsS3.heading + Math.PI}
         length={36}
         crowdTex={crowdTex}
+        fasciaColor={fasciaColor}
       />
+
+      {/* Iconic Circuit Landmarks (Mexico Foro Sol Stadium Bowl / Spa Eau Rouge Grandstand) */}
+      {layout.landmarkStands.map((st, idx) => (
+        <CoveredGrandstand
+          key={idx}
+          position={[st.x, st.y, st.z]}
+          rotationY={st.rotationY}
+          length={st.length}
+          crowdTex={crowdTex}
+          fasciaColor={fasciaColor}
+          tricolorFascia={st.tricolor}
+        />
+      ))}
 
       {/* 6 Real Poly Haven CC0 3D Photogrammetry Modular GLBs (Instanced in GPU) */}
       <Suspense fallback={null}>

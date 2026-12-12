@@ -6,6 +6,8 @@ import type { CircuitDefinition } from '../engine/types';
 export interface CircuitVisualTheme {
   runoffPrimary: string;
   runoffStripe: string;
+  kerbColors: [string, string] | [string, string, string];
+  isStreetCircuit?: boolean;
   hillLowColor: string;
   hillHighColor: string;
   hillHeight: number;
@@ -18,6 +20,8 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
   mexico: {
     runoffPrimary: '#0e4d7a',
     runoffStripe: '#147a4c',
+    // Iconic Autódromo Hermanos Rodríguez Mexican tricolor kerbs!
+    kerbColors: ['#0b6e45', '#d6dde4', '#b02228'],
     hillLowColor: '#364d3c',
     hillHighColor: '#5c7282',
     hillHeight: 68,
@@ -26,6 +30,7 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
   silverstone: {
     runoffPrimary: '#1d4375',
     runoffStripe: '#991b1b',
+    kerbColors: ['#1e2430', '#d6dde4'],
     hillLowColor: '#325233',
     hillHighColor: '#4c694b',
     hillHeight: 24,
@@ -34,6 +39,8 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
   monza: {
     runoffPrimary: '#14532d',
     runoffStripe: '#b91c1c',
+    // Iconic Italian tricolor kerbs at Temple of Speed
+    kerbColors: ['#157347', '#d6dde4', '#b02228'],
     hillLowColor: '#254229',
     hillHighColor: '#667a8a',
     hillHeight: 46,
@@ -41,6 +48,8 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
   spa: {
     runoffPrimary: '#7f1d1d',
     runoffStripe: '#ca8a04',
+    // Iconic Belgian Red & Yellow Spa-Francorchamps kerbs!
+    kerbColors: ['#aa2424', '#d4a31c'],
     hillLowColor: '#213d26',
     hillHighColor: '#395545',
     hillHeight: 74,
@@ -48,6 +57,8 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
   interlagos: {
     runoffPrimary: '#14613a',
     runoffStripe: '#ca8a04',
+    // Iconic Brazilian Green / Yellow / White Interlagos kerbs!
+    kerbColors: ['#147842', '#d4a61a', '#d6dde4'],
     hillLowColor: '#2e4e34',
     hillHighColor: '#4f6457',
     hillHeight: 44,
@@ -56,6 +67,8 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
   monaco: {
     runoffPrimary: '#334155',
     runoffStripe: '#991b1b',
+    kerbColors: ['#aa2424', '#d6dde4'],
+    isStreetCircuit: true,
     hillLowColor: '#6b7268',
     hillHighColor: '#8b8f86',
     hillHeight: 82,
@@ -66,6 +79,56 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
 
 export function getCircuitVisualTheme(circuitId: string): CircuitVisualTheme {
   return CIRCUIT_THEMES[circuitId] ?? CIRCUIT_THEMES.mexico;
+}
+
+/** High-resolution 512x1024 country-accurate weathered FIA concrete kerb texture */
+const kerbTexCache = new Map<string, THREE.CanvasTexture>();
+export function getCircuitKerbTexture(
+  circuitId: string,
+  anisotropy: number
+): THREE.CanvasTexture {
+  const cached = kerbTexCache.get(circuitId);
+  if (cached) return cached;
+  const theme = getCircuitVisualTheme(circuitId);
+  const colors = theme.kerbColors;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 1024;
+  const ctx = c.getContext('2d')!;
+
+  const bandH = 1024 / colors.length;
+  colors.forEach((col, idx) => {
+    const y0 = Math.floor(idx * bandH);
+    ctx.fillStyle = col;
+    ctx.fillRect(0, y0, 512, Math.ceil(bandH));
+    // Concrete block expansion seam
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.3)';
+    ctx.fillRect(0, y0, 512, 9);
+  });
+
+  // Molded 3D kerb bevel shading + subtle weathered dust
+  const bevel = ctx.createLinearGradient(0, 0, 512, 0);
+  bevel.addColorStop(0, 'rgba(12, 16, 22, 0.36)');
+  bevel.addColorStop(0.16, 'rgba(255, 255, 255, 0.11)');
+  bevel.addColorStop(0.84, 'rgba(0, 0, 0, 0.05)');
+  bevel.addColorStop(1, 'rgba(12, 16, 22, 0.4)');
+  ctx.fillStyle = bevel;
+  ctx.fillRect(0, 0, 512, 1024);
+
+  // Authentic rubber tire scrub marks across apex blocks
+  ctx.fillStyle = 'rgba(12, 14, 18, 0.18)';
+  for (let i = 0; i < 24; i++) {
+    ctx.fillRect(40 + ((i * 71) % 420), (i * 151) % 900, 22, 130);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  kerbTexCache.set(circuitId, tex);
+  return tex;
 }
 
 /** High-res painted FIA modern runoff tarmac apron texture (subtle high-grip painted stripes) */
@@ -323,6 +386,7 @@ export function CircuitHorizon3D({
       { delta: 0.024, label: '100' },
       { delta: 0.012, label: '50' },
     ];
+    const boardLateral = theme.isStreetCircuit ? 6.8 : 11.4;
     for (const cornerProg of picked) {
       for (const off of offsets) {
         const bp = (((cornerProg - off.delta) % 1) + 1) % 1;
@@ -330,16 +394,62 @@ export function CircuitHorizon3D({
         const rx = Math.cos(pose.heading);
         const rz = -Math.sin(pose.heading);
         spots.push({
-          x: pose.x * trackScale - rx * 11.2,
+          x: pose.x * trackScale - rx * boardLateral,
           y: pose.y * trackScale + 1.05,
-          z: pose.z * trackScale - rz * 11.2,
+          z: pose.z * trackScale - rz * boardLateral,
           heading: pose.heading,
           label: off.label,
         });
       }
     }
     return spots;
-  }, [circuit, trackScale]);
+  }, [circuit, trackScale, theme.isStreetCircuit]);
+
+  // Monte Carlo Port Hercule luxury yachts moored along the Mediterranean harbour
+  const yachtHullRef = useRef<THREE.InstancedMesh | null>(null);
+  const yachtCabinRef = useRef<THREE.InstancedMesh | null>(null);
+  const yachtMastRef = useRef<THREE.InstancedMesh | null>(null);
+  const yachtCount = theme.hasSea ? 26 : 0;
+
+  useEffect(() => {
+    if (!theme.hasSea || !yachtHullRef.current || !yachtCabinRef.current || !yachtMastRef.current) {
+      return;
+    }
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < yachtCount; i++) {
+      const row = i % 2;
+      const col = Math.floor(i / 2);
+      const x = -230 + col * 38 + (row === 1 ? 16 : 0);
+      const z = 195 + row * 72 + ((i * 19) % 24);
+      const yaw = (row === 0 ? 0.18 : -0.22) + ((i % 5) - 2) * 0.08;
+      const len = 18 + (i % 4) * 5.5;
+      const beam = 4.6 + (i % 3) * 1.1;
+
+      // White yacht hull
+      dummy.position.set(x, 0.9, z);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(beam, 2.2, len);
+      dummy.updateMatrix();
+      yachtHullRef.current.setMatrixAt(i, dummy.matrix);
+
+      // Upper deck / dark-tinted bridge superstructure
+      dummy.position.set(x, 2.75, z - len * 0.08);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(beam * 0.72, 1.85, len * 0.56);
+      dummy.updateMatrix();
+      yachtCabinRef.current.setMatrixAt(i, dummy.matrix);
+
+      // Radar mast / antenna arch
+      dummy.position.set(x, 4.9, z - len * 0.05);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(0.32, 3.2, 0.32);
+      dummy.updateMatrix();
+      yachtMastRef.current.setMatrixAt(i, dummy.matrix);
+    }
+    yachtHullRef.current.instanceMatrix.needsUpdate = true;
+    yachtCabinRef.current.instanceMatrix.needsUpdate = true;
+    yachtMastRef.current.instanceMatrix.needsUpdate = true;
+  }, [theme.hasSea, yachtCount]);
 
   const boardTex150 = useMemo(() => getBrakingBoardTexture('150'), []);
   const boardTex100 = useMemo(() => getBrakingBoardTexture('100'), []);
@@ -352,17 +462,48 @@ export function CircuitHorizon3D({
         <meshStandardMaterial vertexColors roughness={0.94} metalness={0.02} />
       </mesh>
 
-      {/* Shimmering Mediterranean Sea for Monaco GP */}
+      {/* Shimmering Mediterranean Sea + Port Hercule Yachts for Monaco GP */}
       {theme.hasSea && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 490]}>
-          <planeGeometry args={[1800, 840]} />
-          <meshStandardMaterial
-            color="#0b4f7a"
-            roughness={0.14}
-            metalness={0.42}
-            envMapIntensity={1.75}
-          />
-        </mesh>
+        <group>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 490]}>
+            <planeGeometry args={[1800, 840]} />
+            <meshStandardMaterial
+              color="#0b4f7a"
+              roughness={0.14}
+              metalness={0.42}
+              envMapIntensity={1.75}
+            />
+          </mesh>
+          {/* Port Hercule Limestone Quay Promenade */}
+          <mesh position={[0, 0.35, 168]} receiveShadow>
+            <boxGeometry args={[560, 1.4, 18]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.82} metalness={0.04} />
+          </mesh>
+          <instancedMesh
+            frustumCulled={false}
+            ref={yachtHullRef}
+            args={[undefined, undefined, yachtCount]}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#f8fafc" roughness={0.22} metalness={0.18} />
+          </instancedMesh>
+          <instancedMesh
+            frustumCulled={false}
+            ref={yachtCabinRef}
+            args={[undefined, undefined, yachtCount]}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.16} metalness={0.62} />
+          </instancedMesh>
+          <instancedMesh
+            frustumCulled={false}
+            ref={yachtMastRef}
+            args={[undefined, undefined, yachtCount]}
+          >
+            <cylinderGeometry args={[0.45, 0.65, 1, 6]} />
+            <meshStandardMaterial color="#e2e8f0" roughness={0.3} metalness={0.6} />
+          </instancedMesh>
+        </group>
       )}
 
       {/* Distant City Skyline / Monte Carlo Cliff Towers / Silverstone Hangars */}

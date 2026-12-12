@@ -22,6 +22,7 @@ interface HeaderBarProps {
   onSetSpeed: (speed: SimSpeed) => void;
   onStartRace: () => void;
   onToggleRenderMode: () => void;
+  onCycleQuality: () => void;
   onChangeCamera: (mode: AppSettings['cameraMode']) => void;
   onQuickSave: () => void;
   onOpenSetup: () => void;
@@ -45,6 +46,7 @@ export function HeaderBar({
   onSetSpeed,
   onStartRace,
   onToggleRenderMode,
+  onCycleQuality,
   onChangeCamera,
   onQuickSave,
   onOpenSetup,
@@ -53,6 +55,8 @@ export function HeaderBar({
   saveFlash,
 }: HeaderBarProps) {
   const circuit = getCircuitById(raceState.circuitId);
+  const quality = settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA');
+  const qualityLabel = quality === 'ULTRA' ? 'Ultra' : quality === 'STANDARD' ? 'Std' : 'Eco';
 
   const WeatherIcon =
     raceState.weather === 'HEAVY_RAIN'
@@ -142,18 +146,28 @@ export function HeaderBar({
         </button>
 
         {settings.renderMode === '3D' && (
-          <label className="cam-select-wrap" title="Cámara 3D">
-            <Camera size={13} />
-            <select
-              value={settings.cameraMode}
-              onChange={(e) => onChangeCamera(e.target.value as AppSettings['cameraMode'])}
+          <>
+            <button
+              type="button"
+              className="btn-toolbar"
+              onClick={onCycleQuality}
+              title="Calidad 3D: Ultra (SMAA + HDRI + Sombras 2K) / Estándar / Eco"
             >
-              <option value="TV_HELI">TV Heli</option>
-              <option value="CHASE">Chase</option>
-              <option value="ONBOARD">T-Cam</option>
-              <option value="OVERVIEW">Aérea</option>
-            </select>
-          </label>
+              <span>{qualityLabel}</span>
+            </button>
+            <label className="cam-select-wrap" title="Cámara 3D">
+              <Camera size={13} />
+              <select
+                value={settings.cameraMode}
+                onChange={(e) => onChangeCamera(e.target.value as AppSettings['cameraMode'])}
+              >
+                <option value="TV_HELI">TV Heli</option>
+                <option value="CHASE">Chase</option>
+                <option value="ONBOARD">T-Cam</option>
+                <option value="OVERVIEW">Aérea</option>
+              </select>
+            </label>
+          </>
         )}
 
         <button

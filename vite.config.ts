@@ -37,10 +37,10 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         runtimeCaching: [
           {
-            urlPattern: /\.(?:glb|webp|jpg|jpeg)$/i,
+            urlPattern: /\.(?:glb|webp|jpg|jpeg|hdr)$/i,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'apex26-3d-assets-v2',
+              cacheName: 'apex26-3d-assets-v3',
               expiration: {
                 maxEntries: 40,
                 maxAgeSeconds: 60 * 60 * 24 * 90,

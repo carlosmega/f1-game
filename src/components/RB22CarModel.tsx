@@ -34,14 +34,16 @@ export interface RB22CarInstanceProps {
   aeroMode?: 'Z' | 'X';
   wetMode?: boolean;
   scale?: number;
+  showDriver?: boolean;
+  castShadow?: boolean;
 }
 
 /**
  * Renders the real artist-sculpted F1 2026 GLB (`f1-2026-rb22.glb`) with:
  * - Authentic Red Bull RB22 livery when team is `redbull`
  * - Dynamic metallic clearcoat team repaint + accent trim for all other 9 F1 2026 teams
- * - Dynamic Pirelli compound sidewall stripe tint (Soft/Medium/Hard/Inter/Wet)
  * - Dynamic FIA Rear Rain / 350kW Override LED glow
+ * - Optional driver helmet & mirrored visor inside the cockpit for on-track realism
  */
 export function RB22CarModel({
   team,
@@ -49,6 +51,8 @@ export function RB22CarModel({
   aeroMode = 'Z',
   wetMode = false,
   scale = 1,
+  showDriver = false,
+  castShadow = false,
 }: RB22CarInstanceProps) {
   const { invalidate } = useThree();
   const gltf = useRB22GLTF();
@@ -98,6 +102,8 @@ export function RB22CarModel({
       const matName = (obj.userData.origMatName as string) ?? '';
 
       obj.visible = true;
+      obj.castShadow = castShadow;
+      obj.receiveShadow = castShadow;
 
       if (matName === 'redbull_paint.007') {
         if (isRedBull && origMat) {
@@ -149,7 +155,7 @@ export function RB22CarModel({
     return () => {
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, team, compound, aeroMode, wetMode, invalidate]);
+  }, [cloned, team, compound, aeroMode, wetMode, castShadow, invalidate]);
 
   useFrame(({ clock }) => {
     if (!rearLedMatRef.current) return;
@@ -172,6 +178,38 @@ export function RB22CarModel({
   return (
     <group scale={[scale, scale, scale]} position={[0, 0.032 * scale, 0]}>
       <primitive object={cloned} />
+      {showDriver && (
+        <group position={[0, 0.68, 0.08]}>
+          {/* Glossy F1 Driver Helmet */}
+          <mesh scale={[0.92, 0.96, 1.1]} castShadow={castShadow}>
+            <sphereGeometry args={[0.155, 20, 16]} />
+            <meshPhysicalMaterial
+              color={team.accentColor}
+              roughness={0.14}
+              metalness={0.35}
+              clearcoat={1}
+              clearcoatRoughness={0.05}
+              envMapIntensity={1.6}
+            />
+          </mesh>
+          {/* Mirrored Dark Iridescent Visor */}
+          <mesh position={[0, 0.015, 0.075]} scale={[0.94, 0.42, 0.85]}>
+            <sphereGeometry args={[0.145, 16, 12, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
+            <meshPhysicalMaterial
+              color="#0b1220"
+              roughness={0.06}
+              metalness={0.92}
+              clearcoat={1}
+              envMapIntensity={2.0}
+            />
+          </mesh>
+          {/* Fireproof Racing Suit Shoulders & HANS Collar */}
+          <mesh position={[0, -0.17, 0.03]} scale={[1.3, 0.7, 0.85]}>
+            <sphereGeometry args={[0.16, 12, 10]} />
+            <meshStandardMaterial color={team.secondaryColor} roughness={0.85} />
+          </mesh>
+        </group>
+      )}
     </group>
   );
 }

@@ -56,6 +56,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cameraMode: 'TV_HELI',
   soundEnabled: true,
   batterySaver: false,
+  graphicsQuality: 'ULTRA',
   monteCarloIterations: 240,
 };
 

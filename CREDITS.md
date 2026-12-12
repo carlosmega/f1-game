@@ -12,6 +12,7 @@ El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los sigu
 - **Asfalto 2K**: `public/textures/asphalt_diff.webp`, `public/textures/asphalt_nor.webp`, `public/textures/asphalt_rough.webp` — [*"Asphalt Track"*](https://polyhaven.com/a/asphalt_track) por **Dimitrios Savva** (Poly Haven)
 - **Césped 1K**: `public/textures/grass_diff.webp`, `public/textures/grass_nor.webp` — [*"Grass Ground"*](https://polyhaven.com/a/grass_ground) (Poly Haven)
 - **Grava 1K**: `public/textures/gravel_diff.webp`, `public/textures/gravel_nor.webp` — [*"Gravelly Sand"*](https://polyhaven.com/a/gravelly_sand) (Poly Haven)
+- **Cielo 360° HDRI 1K**: `public/hdri/gp_daylight_1k.hdr` — [*"Kloofendal 48d Partly Cloudy (Pure Sky)"*](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) (Poly Haven)
 - **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/)
 
 ## Activos Modulares 3D `.glb` de Pista (Poly Haven Fotogrametría)

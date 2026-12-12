@@ -350,6 +350,15 @@ export function App() {
             renderMode: settings.renderMode === '3D' ? '2D' : '3D',
           })
         }
+        onCycleQuality={() => {
+          const cur = settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA');
+          const next = cur === 'ULTRA' ? 'STANDARD' : cur === 'STANDARD' ? 'SAVER' : 'ULTRA';
+          handleUpdateSettings({
+            ...settings,
+            graphicsQuality: next,
+            batterySaver: next === 'SAVER',
+          });
+        }}
         onChangeCamera={(cameraMode) => handleUpdateSettings({ ...settings, cameraMode })}
         onQuickSave={handleQuickSave}
         onOpenSetup={() => setShowSetup(true)}
@@ -373,6 +382,7 @@ export function App() {
               selectedDriverId={selectedDriverId}
               cameraMode={settings.cameraMode}
               batterySaver={settings.batterySaver}
+              graphicsQuality={settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA')}
               paused={simSpeed === 0 && raceState.status === 'RACING'}
               onFallback2D={() => handleUpdateSettings({ ...settings, renderMode: '2D' })}
             />

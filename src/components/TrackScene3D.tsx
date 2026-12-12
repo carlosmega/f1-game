@@ -1,5 +1,7 @@
 import { Environment, Lightformer, useTexture } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Bloom, EffectComposer, SMAA, Vignette } from '@react-three/postprocessing';
+import { SMAAPreset } from 'postprocessing';
 import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../choreography/theatre';
@@ -7,6 +9,7 @@ import { getCircuitById, getInterpolatedTrackPose } from '../engine/circuits';
 import { getDriverById, getTeamById } from '../engine/teams';
 import type { AppSettings, CircuitDefinition } from '../engine/types';
 import type { SimWorkerClient } from '../worker/simClient';
+import { CircuitHorizon3D, getPaintedRunoffTexture } from './CircuitHorizon3D';
 import { CircuitModularArchitectureGLB } from './CircuitPropsGLB';
 import { RB22CarModel, useRB22LodGLTF } from './RB22CarModel';
 
@@ -18,12 +21,15 @@ const TRACK_SCALE = 2.6;
 const CAR_SCALE = 0.62;
 const HIGH_RES_TRACK_SAMPLES = 960;
 
+type GraphicsQuality = NonNullable<AppSettings['graphicsQuality']>;
+
 interface TrackScene3DProps {
   simClient: SimWorkerClient;
   circuitId: string;
   selectedDriverId: string;
   cameraMode: AppSettings['cameraMode'];
   batterySaver: boolean;
+  graphicsQuality?: GraphicsQuality;
   paused?: boolean;
   onFallback2D: () => void;
 }
@@ -51,6 +57,19 @@ class WebGLErrorBoundary extends Component<
   }
 }
 
+class SilentPropBoundary extends Component<
+  { children: ReactNode; fallback?: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    return this.state.hasError ? (this.props.fallback ?? null) : this.props.children;
+  }
+}
+
 interface HighResTrackSample {
   x: number;
   y: number;
@@ -69,7 +88,6 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
   const rawPts = circuit.sampledPoints ?? [];
   if (rawPts.length < 4) return [];
 
-  // Use every 4th waypoint to feed a silky smooth centripetal Catmull-Rom spline
   const ctrl: THREE.Vector3[] = [];
   const stride = Math.max(1, Math.floor(rawPts.length / 160));
   for (let i = 0; i < rawPts.length; i += stride) {
@@ -79,7 +97,6 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
 
   const curve = new THREE.CatmullRomCurve3(ctrl, true, 'centripetal', 0.5);
   const spaced = curve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES);
-  // getSpacedPoints(N) returns N+1 points with last == first; keep N unique samples
   const count = spaced.length - 1;
   const out: HighResTrackSample[] = [];
   let arcDist = 0;
@@ -107,7 +124,7 @@ function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSampl
   return out;
 }
 
-/** Builds a non-overlapping track surface strip with true arc-length UVs (eliminates UV stretch & z-fighting) */
+/** Builds a non-overlapping track surface strip with upward (+Y) winding & true arc-length UVs */
 function buildTrackStripGeometry(
   samples: HighResTrackSample[],
   offsetA: number,
@@ -203,7 +220,7 @@ function buildTrackWallGeometry(
   return geo;
 }
 
-/** Soft dark radial contact shadow placed under each car to ground it firmly onto asphalt */
+/** Soft dark radial AO contact shadow placed directly under each car floor */
 let cachedCarShadowTex: THREE.CanvasTexture | null = null;
 function getCarShadowTexture(): THREE.CanvasTexture {
   if (cachedCarShadowTex) return cachedCarShadowTex;
@@ -212,8 +229,8 @@ function getCarShadowTexture(): THREE.CanvasTexture {
   c.height = 512;
   const ctx = c.getContext('2d')!;
   const g = ctx.createRadialGradient(128, 256, 28, 128, 256, 122);
-  g.addColorStop(0, 'rgba(0, 0, 0, 0.88)');
-  g.addColorStop(0.58, 'rgba(0, 0, 0, 0.48)');
+  g.addColorStop(0, 'rgba(0, 0, 0, 0.82)');
+  g.addColorStop(0.58, 'rgba(0, 0, 0, 0.42)');
   g.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 256, 512);
@@ -222,7 +239,7 @@ function getCarShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution 512x1024 painted FIA red/white kerb concrete texture with crisp bevels & rubber scuffs */
+/** High-resolution 512x1024 painted FIA red/white kerb concrete texture */
 let cachedHighResKerbTex: THREE.CanvasTexture | null = null;
 function getHighResKerbTexture(anisotropy: number): THREE.CanvasTexture {
   if (cachedHighResKerbTex) return cachedHighResKerbTex;
@@ -231,32 +248,26 @@ function getHighResKerbTexture(anisotropy: number): THREE.CanvasTexture {
   c.height = 1024;
   const ctx = c.getContext('2d')!;
 
-  // Red & crisp white alternating FIA kerb blocks
   ctx.fillStyle = '#cf1b1b';
   ctx.fillRect(0, 0, 512, 512);
   ctx.fillStyle = '#f1f5f9';
   ctx.fillRect(0, 512, 512, 512);
 
-  // Subtle concrete joint seams between painted blocks
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
   ctx.fillRect(0, 0, 512, 8);
   ctx.fillRect(0, 508, 512, 8);
 
-  // Inner/outer bevel shading so the kerb looks genuinely 3D sculpted
   const bevel = ctx.createLinearGradient(0, 0, 512, 0);
-  bevel.addColorStop(0, 'rgba(0, 0, 0, 0.38)');
+  bevel.addColorStop(0, 'rgba(0, 0, 0, 0.35)');
   bevel.addColorStop(0.14, 'rgba(255, 255, 255, 0.14)');
   bevel.addColorStop(0.84, 'rgba(0, 0, 0, 0.04)');
-  bevel.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
+  bevel.addColorStop(1, 'rgba(0, 0, 0, 0.38)');
   ctx.fillStyle = bevel;
   ctx.fillRect(0, 0, 512, 1024);
 
-  // Realistic tire rubber scuff streaks across apex kerbs
   ctx.fillStyle = 'rgba(15, 18, 24, 0.14)';
-  for (let i = 0; i < 18; i++) {
-    const x = 60 + ((i * 73) % 380);
-    const y = (i * 157) % 900;
-    ctx.fillRect(x, y, 22, 120);
+  for (let i = 0; i < 16; i++) {
+    ctx.fillRect(60 + ((i * 73) % 380), (i * 157) % 900, 22, 120);
   }
 
   const tex = new THREE.CanvasTexture(c);
@@ -269,7 +280,7 @@ function getHighResKerbTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution rubberized racing groove overlay for asphalt depth & speed feel */
+/** Smooth rubberized racing groove overlay */
 let cachedGrooveTex: THREE.CanvasTexture | null = null;
 function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture {
   if (cachedGrooveTex) return cachedGrooveTex;
@@ -279,11 +290,11 @@ function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   const g = ctx.createLinearGradient(0, 0, 512, 0);
   g.addColorStop(0.0, 'rgba(10, 12, 16, 0.0)');
-  g.addColorStop(0.24, 'rgba(10, 12, 16, 0.24)');
-  g.addColorStop(0.34, 'rgba(8, 10, 14, 0.38)');
-  g.addColorStop(0.5, 'rgba(12, 14, 18, 0.14)');
-  g.addColorStop(0.66, 'rgba(8, 10, 14, 0.38)');
-  g.addColorStop(0.76, 'rgba(10, 12, 16, 0.24)');
+  g.addColorStop(0.24, 'rgba(10, 12, 16, 0.22)');
+  g.addColorStop(0.34, 'rgba(8, 10, 14, 0.36)');
+  g.addColorStop(0.5, 'rgba(12, 14, 18, 0.12)');
+  g.addColorStop(0.66, 'rgba(8, 10, 14, 0.36)');
+  g.addColorStop(0.76, 'rgba(10, 12, 16, 0.22)');
   g.addColorStop(1.0, 'rgba(10, 12, 16, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 512);
@@ -295,7 +306,7 @@ function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution 512x128 FIA checkered start/finish line strip */
+/** High-resolution 512x128 FIA checkered start/finish strip */
 let cachedCheckeredTex: THREE.CanvasTexture | null = null;
 function getCheckeredLineTexture(anisotropy: number): THREE.CanvasTexture {
   if (cachedCheckeredTex) return cachedCheckeredTex;
@@ -329,23 +340,13 @@ function getBarrierWallTexture(anisotropy: number): THREE.CanvasTexture {
   c.height = 256;
   const ctx = c.getContext('2d')!;
 
-  // Dark slate FIA barrier background
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, 2048, 256);
-
-  // Top & bottom red/white FIA safety stripes
   ctx.fillStyle = '#e10600';
   ctx.fillRect(0, 0, 2048, 24);
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 232, 2048, 24);
 
-  // Subtle vertical TechPro panel joints
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-  for (let x = 0; x < 2048; x += 256) {
-    ctx.fillRect(x, 24, 4, 208);
-  }
-
-  // Alternating crisp sponsor segments
   const panels = [
     { bg: '#0c1626', fg: '#f8fafc', accent: '#f5c518', text: 'PIRELLI' },
     { bg: '#10221b', fg: '#34d399', accent: '#10b981', text: 'HYBRID 2026' },
@@ -401,10 +402,9 @@ function getSponsorBridgeTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** Procedural sunlit-to-stormy atmospheric sky gradient dome */
-function AtmosphericSkyDome({ simClient }: { simClient: SimWorkerClient }) {
+/** Lightweight procedural sky fallback (used in Eco mode or before HDRI finishes loading) */
+function AtmosphericSkyFallback({ simClient }: { simClient: SimWorkerClient }) {
   const matRef = useRef<THREE.ShaderMaterial | null>(null);
-
   const uniforms = useMemo(
     () => ({
       uTopColor: { value: new THREE.Color('#194980') },
@@ -413,64 +413,72 @@ function AtmosphericSkyDome({ simClient }: { simClient: SimWorkerClient }) {
     }),
     []
   );
-
   const targetTop = useMemo(() => new THREE.Color(), []);
   const targetHorizon = useMemo(() => new THREE.Color(), []);
 
   useFrame((_, delta) => {
     if (!matRef.current) return;
-    const state = simClient.latestState;
-    const w = state ? state.trackWetness / 100 : 0;
-
+    const w = simClient.latestState ? simClient.latestState.trackWetness / 100 : 0;
     targetTop.set(w > 0.5 ? '#1c2635' : w > 0.16 ? '#2d4057' : '#194980');
     targetHorizon.set(w > 0.5 ? '#425164' : w > 0.16 ? '#677c94' : '#a3c8e2');
-
     const step = Math.min(1, delta * 1.2);
     matRef.current.uniforms.uTopColor.value.lerp(targetTop, step);
     matRef.current.uniforms.uHorizonColor.value.lerp(targetHorizon, step);
   });
 
   return (
-    <mesh scale={[540, 540, 540]}>
-      <sphereGeometry args={[1, 28, 18]} />
-      <shaderMaterial
-        ref={matRef}
-        side={THREE.BackSide}
-        depthWrite={false}
-        uniforms={uniforms}
-        vertexShader={`
-          varying vec3 vWorldPos;
-          void main() {
-            vec4 wp = modelMatrix * vec4(position, 1.0);
-            vWorldPos = normalize(wp.xyz);
-            gl_Position = projectionMatrix * viewMatrix * wp;
-          }
-        `}
-        fragmentShader={`
-          uniform vec3 uTopColor;
-          uniform vec3 uHorizonColor;
-          uniform vec3 uGroundColor;
-          varying vec3 vWorldPos;
-          void main() {
-            float h = vWorldPos.y;
-            vec3 col = h >= 0.0
-              ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.52))
-              : mix(uHorizonColor, uGroundColor, clamp(-h * 3.0, 0.0, 1.0));
-            gl_FragColor = vec4(col, 1.0);
-          }
-        `}
-      />
-    </mesh>
+    <>
+      <mesh scale={[580, 580, 580]}>
+        <sphereGeometry args={[1, 24, 16]} />
+        <shaderMaterial
+          ref={matRef}
+          side={THREE.BackSide}
+          depthWrite={false}
+          uniforms={uniforms}
+          vertexShader={`
+            varying vec3 vWorldPos;
+            void main() {
+              vec4 wp = modelMatrix * vec4(position, 1.0);
+              vWorldPos = normalize(wp.xyz);
+              gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+          `}
+          fragmentShader={`
+            uniform vec3 uTopColor;
+            uniform vec3 uHorizonColor;
+            uniform vec3 uGroundColor;
+            varying vec3 vWorldPos;
+            void main() {
+              float h = vWorldPos.y;
+              vec3 col = h >= 0.0
+                ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.52))
+                : mix(uHorizonColor, uGroundColor, clamp(-h * 3.0, 0.0, 1.0));
+              gl_FragColor = vec4(col, 1.0);
+            }
+          `}
+        />
+      </mesh>
+      <Environment resolution={128} frames={1}>
+        <Lightformer form="circle" intensity={3.5} color="#fff7ed" position={[18, 28, 16]} scale={16} />
+        <Lightformer
+          form="ring"
+          intensity={1.9}
+          color="#bae6fd"
+          position={[0, 18, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          scale={26}
+        />
+      </Environment>
+    </>
   );
 }
 
 /**
- * Photorealistic Grand Prix Circuit Environment:
- * - 960-sample ultra-smooth spline ribbons (zero polygonal corner faceting)
- * - Zero-overlap non-z-fighting strips with true arc-length UVs and max GPU anisotropy (16x)
- * - 2K Poly Haven CC0 Asphalt PBR + 1K Poly Haven CC0 Grass & Gravel PBR
- * - Crisp FIA white track-limit lines, rubber racing groove, beveled kerbs, checkered line,
- *   20 painted starting grid boxes, continuous sponsor TechPro walls, grandstands & natural trees.
+ * Photorealistic Grand Prix Circuit Surface:
+ * - Anti-pixelation calibrated Poly Haven 2K Asphalt PBR (smooth normalScale 0.26 prevents motion shimmer)
+ * - Modern FIA painted high-grip runoff tarmac aprons per circuit
+ * - 3D beveled kerbs, Poly Haven gravel traps, Poly Haven grass terrain, continuous TechPro sponsor walls,
+ *   20 starting grid boxes, checkered start/finish line, overhead bridges, and full receiveShadow support.
  */
 function CircuitEnvironment({
   circuit,
@@ -484,7 +492,7 @@ function CircuitEnvironment({
 
   const samples = useMemo(() => buildHighResTrackSamples(circuit), [circuit]);
 
-  // Non-overlapping track strips (zero stacked planes -> zero z-fighting!)
+  // Non-overlapping track cross-section strips (zero stacked planes -> zero z-fighting!)
   const geometries = useMemo(() => {
     if (samples.length < 4) return null;
     return {
@@ -494,8 +502,11 @@ function CircuitEnvironment({
       whiteLineR: buildTrackStripGeometry(samples, 4.48, 4.72, 0.094, 0.094, 10.0, 1),
       kerbL: buildTrackStripGeometry(samples, -5.85, -4.75, 0.045, 0.115, 2.4, 1),
       kerbR: buildTrackStripGeometry(samples, 4.75, 5.85, 0.115, 0.045, 2.4, 1),
-      gravelL: buildTrackStripGeometry(samples, -12.8, -5.85, 0.02, 0.04, 10.0, 1.4),
-      gravelR: buildTrackStripGeometry(samples, 5.85, 12.8, 0.04, 0.02, 10.0, 1.4),
+      // Modern F1 painted high-grip asphalt runoff strips immediately outside kerbs
+      runoffL: buildTrackStripGeometry(samples, -7.85, -5.85, 0.04, 0.045, 8.0, 1),
+      runoffR: buildTrackStripGeometry(samples, 5.85, 7.85, 0.045, 0.04, 8.0, 1),
+      gravelL: buildTrackStripGeometry(samples, -12.8, -7.85, 0.02, 0.04, 10.0, 1.1),
+      gravelR: buildTrackStripGeometry(samples, 7.85, 12.8, 0.04, 0.02, 10.0, 1.1),
       wallL: buildTrackWallGeometry(samples, -12.85, 0.0, 1.18, 22.0),
       wallR: buildTrackWallGeometry(samples, 12.85, 0.0, 1.18, 22.0),
     };
@@ -540,11 +551,13 @@ function CircuitEnvironment({
     asphaltDiff.colorSpace = THREE.SRGBColorSpace;
     grassDiff.colorSpace = THREE.SRGBColorSpace;
     gravelDiff.colorSpace = THREE.SRGBColorSpace;
-    grassDiff.repeat.set(64, 64);
-    grassNor.repeat.set(64, 64);
+    // Calibrated 34x34 grass repeat avoids distant moire shimmer during fast heli camera pans
+    grassDiff.repeat.set(34, 34);
+    grassNor.repeat.set(34, 34);
   }, [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor, maxAniso]);
 
   const kerbTex = useMemo(() => getHighResKerbTexture(maxAniso), [maxAniso]);
+  const runoffTex = useMemo(() => getPaintedRunoffTexture(circuit.id, maxAniso), [circuit.id, maxAniso]);
   const grooveTex = useMemo(() => getRacingGrooveTexture(maxAniso), [maxAniso]);
   const checkeredTex = useMemo(() => getCheckeredLineTexture(maxAniso), [maxAniso]);
   const barrierWallTex = useMemo(() => getBarrierWallTexture(maxAniso), [maxAniso]);
@@ -571,8 +584,9 @@ function CircuitEnvironment({
     const wetness = state ? state.trackWetness / 100 : 0;
 
     if (asphaltMatRef.current) {
-      asphaltMatRef.current.roughness = 0.86 - wetness * 0.68;
-      asphaltMatRef.current.metalness = 0.06 + wetness * 0.44;
+      asphaltMatRef.current.roughness = 0.82 - wetness * 0.64;
+      asphaltMatRef.current.metalness = 0.05 + wetness * 0.42;
+      asphaltMatRef.current.envMapIntensity = 0.9 + wetness * 0.85;
     }
 
     if (rainInstRef.current) {
@@ -598,7 +612,6 @@ function CircuitEnvironment({
     }
   });
 
-  // Start/finish + secondary overhead sponsor bridges
   const bridgePoses = useMemo(() => {
     return [0, 0.34, 0.68].map((prog) => {
       const pose = getInterpolatedTrackPose(circuit, prog);
@@ -612,7 +625,6 @@ function CircuitEnvironment({
     });
   }, [circuit]);
 
-  // 20 painted FIA starting grid slots staggered cleanly behind the start/finish line
   const gridSlots = useMemo(() => {
     return Array.from({ length: 20 }, (_, idx) => {
       const prog = (((1 - 0.004 - idx * 0.0052) % 1) + 1) % 1;
@@ -629,90 +641,104 @@ function CircuitEnvironment({
     });
   }, [circuit]);
 
+  // Calibrated normal scales eliminate crawling specular shimmer when camera moves
+  const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.26, 0.26), []);
+  const grassNormalScale = useMemo(() => new THREE.Vector2(0.3, 0.3), []);
+  const gravelNormalScale = useMemo(() => new THREE.Vector2(0.35, 0.35), []);
+
   if (!geometries) return null;
 
   return (
     <group>
       {/* Real Poly Haven CC0 Photographic Turf / Grass Terrain */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.25, 0]}>
-        <planeGeometry args={[840, 840]} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.25, 0]} receiveShadow>
+        <planeGeometry args={[860, 860]} />
         <meshStandardMaterial
           map={grassDiff}
           normalMap={grassNor}
-          normalScale={new THREE.Vector2(0.7, 0.7)}
+          normalScale={grassNormalScale}
           roughness={0.94}
-          metalness={0.02}
+          metalness={0.01}
         />
       </mesh>
 
-      {/* Non-Overlapping Real Poly Haven CC0 Photographic Gravel Runoff Traps */}
-      <mesh geometry={geometries.gravelL}>
+      {/* Non-Overlapping Poly Haven CC0 Photographic Gravel Traps */}
+      <mesh geometry={geometries.gravelL} receiveShadow>
         <meshStandardMaterial
           map={gravelDiff}
           normalMap={gravelNor}
-          normalScale={new THREE.Vector2(0.85, 0.85)}
-          roughness={0.96}
+          normalScale={gravelNormalScale}
+          roughness={0.95}
           metalness={0.0}
         />
       </mesh>
-      <mesh geometry={geometries.gravelR}>
+      <mesh geometry={geometries.gravelR} receiveShadow>
         <meshStandardMaterial
           map={gravelDiff}
           normalMap={gravelNor}
-          normalScale={new THREE.Vector2(0.85, 0.85)}
-          roughness={0.96}
+          normalScale={gravelNormalScale}
+          roughness={0.95}
           metalness={0.0}
         />
+      </mesh>
+
+      {/* Modern FIA Painted High-Grip Asphalt Runoff Strips (circuit-themed colors) */}
+      <mesh geometry={geometries.runoffL} receiveShadow>
+        <meshStandardMaterial map={runoffTex} roughness={0.82} metalness={0.04} />
+      </mesh>
+      <mesh geometry={geometries.runoffR} receiveShadow>
+        <meshStandardMaterial map={runoffTex} roughness={0.82} metalness={0.04} />
       </mesh>
 
       {/* 3D Beveled High-Resolution Painted FIA Red/White Kerbs */}
-      <mesh geometry={geometries.kerbL}>
-        <meshStandardMaterial map={kerbTex} roughness={0.68} metalness={0.04} />
+      <mesh geometry={geometries.kerbL} receiveShadow>
+        <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
-      <mesh geometry={geometries.kerbR}>
-        <meshStandardMaterial map={kerbTex} roughness={0.68} metalness={0.04} />
+      <mesh geometry={geometries.kerbR} receiveShadow>
+        <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
 
-      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface (16x Anisotropy, True Arc-Length UVs) */}
-      <mesh geometry={geometries.asphalt}>
+      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface (calibrated anti-shimmer normalScale) */}
+      <mesh geometry={geometries.asphalt} receiveShadow>
         <meshStandardMaterial
           ref={asphaltMatRef}
           map={asphaltDiff}
           normalMap={asphaltNor}
-          normalScale={new THREE.Vector2(0.85, 0.85)}
+          normalScale={asphaltNormalScale}
           roughnessMap={asphaltRough}
-          roughness={0.86}
-          metalness={0.06}
+          roughness={0.82}
+          metalness={0.05}
+          envMapIntensity={0.9}
         />
       </mesh>
 
-      {/* Rubberized Dark Racing Groove down the optimal line */}
+      {/* Rubberized Dark Racing Groove */}
       <mesh geometry={geometries.groove}>
-        <meshBasicMaterial map={grooveTex} transparent depthWrite={false} opacity={0.75} />
+        <meshBasicMaterial map={grooveTex} transparent depthWrite={false} opacity={0.72} />
       </mesh>
 
       {/* Crisp Painted FIA White Track-Limit Boundary Lines */}
-      <mesh geometry={geometries.whiteLineL}>
-        <meshStandardMaterial color="#f1f5f9" roughness={0.55} metalness={0.05} />
+      <mesh geometry={geometries.whiteLineL} receiveShadow>
+        <meshStandardMaterial color="#f1f5f9" roughness={0.6} metalness={0.04} />
       </mesh>
-      <mesh geometry={geometries.whiteLineR}>
-        <meshStandardMaterial color="#f1f5f9" roughness={0.55} metalness={0.05} />
+      <mesh geometry={geometries.whiteLineR} receiveShadow>
+        <meshStandardMaterial color="#f1f5f9" roughness={0.6} metalness={0.04} />
       </mesh>
 
       {/* Continuous Curved FIA TechPro / Sponsor Trackside Safety Walls */}
-      <mesh geometry={geometries.wallL}>
+      <mesh geometry={geometries.wallL} castShadow receiveShadow>
         <meshStandardMaterial
           map={barrierWallTex}
-          roughness={0.45}
-          metalness={0.22}
+          roughness={0.48}
+          metalness={0.2}
           side={THREE.DoubleSide}
         />
       </mesh>
-      <mesh geometry={geometries.wallR}>
+      <mesh geometry={geometries.wallR} castShadow receiveShadow>
         <meshStandardMaterial
           map={barrierWallTex}
-          roughness={0.45}
-          metalness={0.22}
+          roughness={0.48}
+          metalness={0.2}
           side={THREE.DoubleSide}
         />
       </mesh>
@@ -720,12 +746,10 @@ function CircuitEnvironment({
       {/* 20 Crisp Painted FIA Starting Grid Boxes */}
       {gridSlots.map((gs, idx) => (
         <group key={idx} position={[gs.x, gs.y, gs.z]} rotation={[0, gs.heading, 0]}>
-          {/* Front stop line */}
           <mesh position={[0, 0, 1.35]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[1.65, 0.14]} />
             <meshBasicMaterial color="#f8fafc" transparent opacity={0.82} />
           </mesh>
-          {/* Side box rails */}
           <mesh position={[-0.78, 0, 0.72]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[0.1, 1.25]} />
             <meshBasicMaterial color="#f8fafc" transparent opacity={0.72} />
@@ -737,35 +761,34 @@ function CircuitEnvironment({
         </group>
       ))}
 
-      {/* Overhead Sponsor Bridges & FIA Start Light Gantry */}
+      {/* Overhead Sponsor Bridges & FIA Start Light Gantry (casts real shadow across track!) */}
       {bridgePoses.map((bp, idx) => (
         <group key={idx} position={[bp.x, bp.y, bp.z]} rotation={[0, bp.heading, 0]}>
-          <mesh position={[-6.5, 3.2, 0]}>
+          <mesh position={[-6.5, 3.2, 0]} castShadow receiveShadow>
             <boxGeometry args={[0.55, 6.4, 0.55]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.65} roughness={0.28} />
           </mesh>
-          <mesh position={[6.5, 3.2, 0]}>
+          <mesh position={[6.5, 3.2, 0]} castShadow receiveShadow>
             <boxGeometry args={[0.55, 6.4, 0.55]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.65} roughness={0.28} />
           </mesh>
-          <mesh position={[0, 5.75, 0]}>
+          <mesh position={[0, 5.75, 0]} castShadow receiveShadow>
             <boxGeometry args={[13.8, 1.55, 0.85]} />
             <meshStandardMaterial map={bridgeTex} roughness={0.38} metalness={0.2} />
           </mesh>
           {bp.isStart && (
             <>
-              {/* 5 FIA Red Start Light Pods */}
               {[-2.4, -1.2, 0, 1.2, 2.4].map((lx, lIdx) => (
                 <mesh key={lIdx} position={[lx, 4.72, 0.45]}>
                   <boxGeometry args={[0.42, 0.36, 0.24]} />
                   <meshStandardMaterial
                     color="#111827"
                     emissive="#ef4444"
-                    emissiveIntensity={1.1}
+                    emissiveIntensity={1.4}
+                    toneMapped={false}
                   />
                 </mesh>
               ))}
-              {/* High-Res FIA Checkered Start/Finish Line Strip */}
               <mesh position={[0, 0.092, 0]} rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[9.4, 1.35]} />
                 <meshBasicMaterial map={checkeredTex} />
@@ -776,7 +799,12 @@ function CircuitEnvironment({
       ))}
 
       {/* Instanced Dynamic Rain Particles */}
-      <instancedMesh frustumCulled={false} ref={rainInstRef} args={[undefined, undefined, rainCount]} visible={false}>
+      <instancedMesh
+        frustumCulled={false}
+        ref={rainInstRef}
+        args={[undefined, undefined, rainCount]}
+        visible={false}
+      >
         <boxGeometry args={[1, 1, 1]} />
         <meshBasicMaterial color="#cbd5e1" transparent opacity={0.42} />
       </instancedMesh>
@@ -793,29 +821,29 @@ interface RB22LodMeshEntry {
 }
 
 /**
- * ALL 20 CARS ON TRACK rendered using the REAL artist-sculpted RB22 2026 GLB (`f1-2026-rb22-lod.glb`)
- * via GPU InstancedMeshes (28.7K artist triangles per car, real Pirelli P-Zero tires, real carbon aero,
- * real push-rod suspension, real Halo, real brake discs, vivid metallic team clearcoat liveries),
- * PLUS the FULL 280,939-tri Hero RB22CarModel for the focused driver!
- * Includes 60 FPS sub-tick interpolation between 20 Hz Web Worker updates for silky smooth laps.
+ * ALL 20 CARS ON TRACK using the real artist-sculpted RB22 2026 GLB (`f1-2026-rb22-lod.glb`)
+ * via GPU InstancedMesh + Hero 280.9K-tri RB22CarModel for the focused driver,
+ * complete with glossy Driver Helmets + Dark Mirrored Visors, real shadow casting,
+ * 60 FPS sub-tick interpolation, and physical cornering roll + braking pitch dynamics!
  */
 function RacingCarsRB22Instanced({
   simClient,
   circuit,
   selectedDriverId,
   batterySaver,
+  shadowsEnabled,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
   selectedDriverId: string;
   batterySaver: boolean;
+  shadowsEnabled: boolean;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
   const lodGltf = useRB22LodGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
-  // Extract all 19 real artist-sculpted meshes & local world matrices from f1-2026-rb22-lod.glb
   const lodEntries = useMemo<RB22LodMeshEntry[]>(() => {
     lodGltf.scene.updateMatrixWorld(true);
     const entries: RB22LodMeshEntry[] = [];
@@ -830,29 +858,27 @@ function RacingCarsRB22Instanced({
 
       if (matName === 'redbull_paint.007') {
         colorRole = 'paint';
-        // Pure white metallic base so Three.js instanceColor multiplies cleanly to exact team livery
         material = new THREE.MeshStandardMaterial({
           color: '#ffffff',
-          roughness: 0.2,
+          roughness: 0.18,
           metalness: 0.46,
-          envMapIntensity: 1.5,
+          envMapIntensity: 1.55,
         });
       } else if (matName === 'redbull_color.005') {
         colorRole = 'accent';
         material = new THREE.MeshStandardMaterial({
           color: '#ffffff',
-          roughness: 0.18,
+          roughness: 0.16,
           metalness: 0.5,
-          envMapIntensity: 1.45,
+          envMapIntensity: 1.5,
         });
       } else if (matName === 'rear_light_2.007') {
         colorRole = 'led';
-        material = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+        material = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
       } else {
-        // Preserve original artist PBR textures (Pirelli P-Zero tires, carbon weave, wheel hubs, chrome)
         const clonedMat = (origMat as THREE.MeshStandardMaterial).clone();
         if ('envMapIntensity' in clonedMat) {
-          clonedMat.envMapIntensity = 1.35;
+          clonedMat.envMapIntensity = 1.3;
         }
         if (clonedMat.map) clonedMat.map.anisotropy = maxAniso;
         if (clonedMat.normalMap) clonedMat.normalMap.anisotropy = maxAniso;
@@ -878,6 +904,8 @@ function RacingCarsRB22Instanced({
   }, [lodEntries]);
 
   const instRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
+  const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
+  const visorsRef = useRef<THREE.InstancedMesh | null>(null);
   const shadowsRef = useRef<THREE.InstancedMesh | null>(null);
   const heroGroupRef = useRef<THREE.Group | null>(null);
   const highlightRef = useRef<THREE.Mesh | null>(null);
@@ -895,13 +923,34 @@ function RacingCarsRB22Instanced({
   const heroCompound = initialHeroCar?.compound ?? 'MEDIUM';
   const heroWet = (simClient.latestState?.trackWetness ?? 0) > 20;
 
-  // Per-driver smooth 60 FPS lapProgress & lateral racing lane (mutated directly in useFrame, zero setState)
+  // Per-driver smooth 60 FPS state maps (mutated in useFrame, zero setState)
   const smoothProgMapRef = useRef(new Map<string, number>());
   const laneMapRef = useRef(new Map<string, number>());
+  const prevSpeedMapRef = useRef(new Map<string, number>());
+  const rollMapRef = useRef(new Map<string, number>());
+  const pitchMapRef = useRef(new Map<string, number>());
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
   const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
+  const helmetLocalMat = useMemo(() => {
+    const m = new THREE.Matrix4();
+    m.compose(
+      new THREE.Vector3(0, 0.68, 0.08),
+      new THREE.Quaternion(),
+      new THREE.Vector3(0.92, 0.96, 1.1)
+    );
+    return m;
+  }, []);
+  const visorLocalMat = useMemo(() => {
+    const m = new THREE.Matrix4();
+    m.compose(
+      new THREE.Vector3(0, 0.695, 0.155),
+      new THREE.Quaternion(),
+      new THREE.Vector3(0.94, 0.42, 0.85)
+    );
+    return m;
+  }, []);
   const posVec = useMemo(() => new THREE.Vector3(), []);
   const scaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const shadowScaleVec = useMemo(
@@ -909,7 +958,7 @@ function RacingCarsRB22Instanced({
     []
   );
   const quat = useMemo(() => new THREE.Quaternion(), []);
-  const euler = useMemo(() => new THREE.Euler(), []);
+  const euler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
   const subPos = useMemo(() => new THREE.Vector3(), []);
   const subQuat = useMemo(() => new THREE.Quaternion(), []);
   const subEuler = useMemo(() => new THREE.Euler(), []);
@@ -925,7 +974,7 @@ function RacingCarsRB22Instanced({
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
 
-      // 60 FPS smooth circular interpolation of lapProgress between 20 Hz Web Worker snapshots
+      // 60 FPS smooth circular interpolation of lapProgress
       let smoothProg = smoothProgMapRef.current.get(car.driverId);
       if (smoothProg === undefined || state.status !== 'RACING') {
         smoothProg = car.lapProgress;
@@ -933,20 +982,38 @@ function RacingCarsRB22Instanced({
         let diff = car.lapProgress - smoothProg;
         if (diff < -0.5) diff += 1;
         if (diff > 0.5) diff -= 1;
-        if (Math.abs(diff) > 0.15) {
-          smoothProg = car.lapProgress;
-        } else {
-          smoothProg = (((smoothProg + diff * Math.min(1, clampedDt * 20)) % 1) + 1) % 1;
-        }
+        smoothProg =
+          Math.abs(diff) > 0.15
+            ? car.lapProgress
+            : (((smoothProg + diff * Math.min(1, clampedDt * 20)) % 1) + 1) % 1;
       }
       smoothProgMapRef.current.set(car.driverId, smoothProg);
 
       const pose = getInterpolatedTrackPose(circuit, smoothProg);
+      const aheadPose = getInterpolatedTrackPose(circuit, (smoothProg + 0.005) % 1);
 
-      // Authentic racing line lateral positioning:
-      // 1) Staggered 2x2 F1 grid boxes on start
-      // 2) Pit lane offset when boxing
-      // 3) Pull out cleanly when attacking within 0.68s
+      // Compute subtle realistic suspension roll in corners and pitch under braking/acceleration
+      let turnDelta = aheadPose.heading - pose.heading;
+      while (turnDelta > Math.PI) turnDelta -= Math.PI * 2;
+      while (turnDelta < -Math.PI) turnDelta += Math.PI * 2;
+      const targetRoll =
+        state.status === 'RACING'
+          ? Math.max(-0.045, Math.min(0.045, turnDelta * 0.22 * (car.speedKmh / 240)))
+          : 0;
+      const prevRoll = rollMapRef.current.get(car.driverId) ?? 0;
+      const smoothRoll = prevRoll + (targetRoll - prevRoll) * Math.min(1, clampedDt * 7);
+      rollMapRef.current.set(car.driverId, smoothRoll);
+
+      const prevSpd = prevSpeedMapRef.current.get(car.driverId) ?? car.speedKmh;
+      prevSpeedMapRef.current.set(car.driverId, car.speedKmh);
+      const accel = car.speedKmh - prevSpd;
+      const targetPitch =
+        state.status === 'RACING' ? Math.max(-0.022, Math.min(0.022, -accel * 0.0018)) : 0;
+      const prevPitch = pitchMapRef.current.get(car.driverId) ?? 0;
+      const smoothPitch = prevPitch + (targetPitch - prevPitch) * Math.min(1, clampedDt * 8);
+      pitchMapRef.current.set(car.driverId, smoothPitch);
+
+      // Authentic lateral lane logic
       let targetLane = 0;
       if (car.inPitLane) {
         targetLane = 6.2;
@@ -966,16 +1033,15 @@ function RacingCarsRB22Instanced({
       const rightZ = -Math.sin(pose.heading);
 
       const cx = pose.x * TRACK_SCALE + rightX * smoothLane;
-      // +0.08 asphalt height + 0.032*CAR_SCALE so RB22 wheels sit flush on the asphalt
       const cy = pose.y * TRACK_SCALE + 0.082 + 0.032 * CAR_SCALE;
       const cz = pose.z * TRACK_SCALE + rightZ * smoothLane;
 
       posVec.set(cx, cy, cz);
-      euler.set(0, pose.heading, 0);
+      euler.set(smoothPitch, pose.heading, smoothRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, scaleVec);
 
-      // 1. Grounded Dark Contact Shadow right under the car floor
+      // 1. Grounded Dark AO Contact Shadow directly under floor
       subPos.set(cx, pose.y * TRACK_SCALE + 0.098, cz);
       subEuler.set(-Math.PI / 2, pose.heading, 0, 'YXZ');
       subQuat.setFromEuler(subEuler);
@@ -993,14 +1059,29 @@ function RacingCarsRB22Instanced({
         !batterySaver && car.driverId === selectedRef.current && heroGroupRef.current !== null;
 
       if (useHeroModel && heroGroupRef.current) {
-        // RB22CarModel already adds 0.032 * scale internally, so place base on asphalt y = 0.082
         heroGroupRef.current.position.set(cx, pose.y * TRACK_SCALE + 0.082, cz);
-        heroGroupRef.current.rotation.set(0, pose.heading, 0);
+        heroGroupRef.current.rotation.set(smoothPitch, pose.heading, smoothRoll, 'YXZ');
+      }
+
+      // 2. Instanced Driver Helmet + Mirrored Visor for the 19 LOD cars
+      if (helmetsRef.current && visorsRef.current) {
+        if (useHeroModel) {
+          helmetsRef.current.setMatrixAt(i, zeroMat);
+          visorsRef.current.setMatrixAt(i, zeroMat);
+        } else {
+          finalMat.multiplyMatrices(carMat, helmetLocalMat);
+          helmetsRef.current.setMatrixAt(i, finalMat);
+          colorTmp.set(car.teamAccent);
+          helmetsRef.current.setColorAt(i, colorTmp);
+
+          finalMat.multiplyMatrices(carMat, visorLocalMat);
+          visorsRef.current.setMatrixAt(i, finalMat);
+        }
       }
 
       const blink = state.trackWetness > 20 && Math.sin(clock.elapsedTime * 11 + i) > 0;
 
-      // 2. Update all 19 real artist-sculpted RB22 LOD InstancedMeshes for car i
+      // 3. All 19 real artist-sculpted RB22 LOD InstancedMeshes
       for (let m = 0; m < lodEntries.length; m++) {
         const inst = instRefs.current[m];
         if (!inst) continue;
@@ -1028,6 +1109,13 @@ function RacingCarsRB22Instanced({
     }
 
     shadowsRef.current.instanceMatrix.needsUpdate = true;
+    if (helmetsRef.current) {
+      helmetsRef.current.instanceMatrix.needsUpdate = true;
+      if (helmetsRef.current.instanceColor) helmetsRef.current.instanceColor.needsUpdate = true;
+    }
+    if (visorsRef.current) {
+      visorsRef.current.instanceMatrix.needsUpdate = true;
+    }
     for (let m = 0; m < lodEntries.length; m++) {
       const inst = instRefs.current[m];
       if (!inst) continue;
@@ -1035,7 +1123,7 @@ function RacingCarsRB22Instanced({
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     }
 
-    // Update 3D Pit Exit Projection beacon
+    // 3D Pit Exit Projection beacon
     const proj = state.pitProjections[selectedRef.current];
     if (pitGhostRef.current) {
       if (proj) {
@@ -1057,16 +1145,33 @@ function RacingCarsRB22Instanced({
 
   return (
     <group>
-      {/* Grounded Contact Shadows under all 20 cars */}
+      {/* Grounded AO Contact Shadows under all 20 cars */}
       <instancedMesh frustumCulled={false} ref={shadowsRef} args={[undefined, undefined, 20]}>
         <planeGeometry args={[1, 1]} />
-        <meshBasicMaterial map={shadowTex} transparent depthWrite={false} opacity={0.85} />
+        <meshBasicMaterial map={shadowTex} transparent depthWrite={false} opacity={0.82} />
+      </instancedMesh>
+
+      {/* Glossy Driver Helmets & Mirrored Visors for all 20 cars */}
+      <instancedMesh
+        castShadow={shadowsEnabled}
+        frustumCulled={false}
+        ref={helmetsRef}
+        args={[undefined, undefined, 20]}
+      >
+        <sphereGeometry args={[0.155, 16, 12]} />
+        <meshStandardMaterial roughness={0.14} metalness={0.4} envMapIntensity={1.55} />
+      </instancedMesh>
+      <instancedMesh frustumCulled={false} ref={visorsRef} args={[undefined, undefined, 20]}>
+        <sphereGeometry args={[0.145, 14, 10, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
+        <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} envMapIntensity={1.9} />
       </instancedMesh>
 
       {/* ALL 20 Real Artist-Sculpted RB22 2026 Cars via GPU InstancedMeshes */}
       {lodEntries.map((entry, idx) => (
         <instancedMesh
           key={entry.key}
+          castShadow={shadowsEnabled}
+          receiveShadow={shadowsEnabled}
           frustumCulled={false}
           ref={(el) => {
             instRefs.current[idx] = el;
@@ -1075,7 +1180,7 @@ function RacingCarsRB22Instanced({
         />
       ))}
 
-      {/* Full 280.9K-tri Hero RB22 Car for focused driver (seamlessly swaps in once loaded) */}
+      {/* Full 280.9K-tri Hero RB22 Car with Driver Helmet & Real Shadows for focused driver */}
       {!batterySaver && (
         <Suspense fallback={null}>
           <group ref={heroGroupRef}>
@@ -1084,6 +1189,8 @@ function RacingCarsRB22Instanced({
               compound={heroCompound}
               wetMode={heroWet}
               scale={CAR_SCALE}
+              showDriver
+              castShadow={shadowsEnabled}
             />
           </group>
         </Suspense>
@@ -1092,7 +1199,7 @@ function RacingCarsRB22Instanced({
       {/* Subtle Selection Halo */}
       <mesh ref={highlightRef} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[1.65, 1.95, 36]} />
-        <meshBasicMaterial color="#ffffff" transparent opacity={0.58} side={THREE.DoubleSide} />
+        <meshBasicMaterial color="#ffffff" transparent opacity={0.55} side={THREE.DoubleSide} />
       </mesh>
 
       {/* 3D Pit Exit Projection Beacon */}
@@ -1104,20 +1211,26 @@ function RacingCarsRB22Instanced({
   );
 }
 
-/** Broadcast Camera & Dynamic Daylight-to-Storm Atmosphere Rig */
+/**
+ * Broadcast Camera, Photographic 360-degree HDRI Sky & Dynamic Tracking Sun Shadow Camera Rig.
+ * Keeps a tight ±56m shadow frustum centered on the focused car for crisp 5cm real sun shadows!
+ */
 function BroadcastCameraAndAtmosphere({
   simClient,
   circuit,
   selectedDriverId,
   cameraMode,
+  graphicsQuality,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
   selectedDriverId: string;
   cameraMode: AppSettings['cameraMode'];
+  graphicsQuality: GraphicsQuality;
 }) {
   const { camera, scene, invalidate } = useThree();
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const sunTargetRef = useRef<THREE.Object3D | null>(null);
   const scLightRef = useRef<THREE.PointLight | null>(null);
 
   const selectedRef = useRef(selectedDriverId);
@@ -1131,6 +1244,16 @@ function BroadcastCameraAndAtmosphere({
   const smoothCamProgRef = useRef<number | null>(null);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
+
+  const shadowsEnabled = graphicsQuality !== 'SAVER';
+  const shadowMapSize = graphicsQuality === 'ULTRA' ? 2048 : 1024;
+  const useHdriSky = graphicsQuality !== 'SAVER';
+
+  useEffect(() => {
+    if (dirLightRef.current && sunTargetRef.current) {
+      dirLightRef.current.target = sunTargetRef.current;
+    }
+  }, []);
 
   useEffect(() => {
     theatre.playGridSweep();
@@ -1169,6 +1292,13 @@ function BroadcastCameraAndAtmosphere({
     const sy = pose.y * TRACK_SCALE;
     const sz = pose.z * TRACK_SCALE;
 
+    // Track focused car with the tight ±56m sun shadow frustum so shadows stay razor-sharp everywhere
+    if (dirLightRef.current && sunTargetRef.current) {
+      sunTargetRef.current.position.set(sx, sy, sz);
+      sunTargetRef.current.updateMatrixWorld();
+      dirLightRef.current.position.set(sx + 58, sy + 86, sz + 44);
+    }
+
     if (selected.inPitLane && !wasInPitRef.current) {
       theatre.playPitStopSequence();
     }
@@ -1183,16 +1313,16 @@ function BroadcastCameraAndAtmosphere({
       targetPos.set(Math.sin(rigVal.sweepAngle) * 35, 138 + rigVal.heightBoost, 112 * zoom);
       lookAtPos.set(0, 0, 0);
     } else if (mode === 'CHASE') {
-      const dist = 6.8 * zoom;
+      const dist = 6.6 * zoom;
       targetPos.set(
         sx - Math.sin(pose.heading) * dist,
-        sy + 2.45 * zoom + rigVal.heightBoost * 0.1,
+        sy + 2.38 * zoom + rigVal.heightBoost * 0.1,
         sz - Math.cos(pose.heading) * dist
       );
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 6.5,
+        sx + Math.sin(pose.heading) * 6.8,
         sy + 0.65,
-        sz + Math.cos(pose.heading) * 6.5
+        sz + Math.cos(pose.heading) * 6.8
       );
     } else if (mode === 'ONBOARD') {
       targetPos.set(
@@ -1206,12 +1336,11 @@ function BroadcastCameraAndAtmosphere({
         sz + Math.cos(pose.heading) * 26
       );
     } else {
-      // Dramatic F1 TV Helicopter broadcast shot following the pack cleanly
       const angle = clock.elapsedTime * 0.055 + rigVal.sweepAngle * 0.6;
-      const dist = 15.5 * zoom;
+      const dist = 15.2 * zoom;
       targetPos.set(
         sx + Math.sin(angle) * dist,
-        sy + 8.6 * zoom + rigVal.heightBoost * 0.5,
+        sy + 8.4 * zoom + rigVal.heightBoost * 0.5,
         sz + Math.cos(angle) * dist
       );
       lookAtPos.set(
@@ -1237,12 +1366,17 @@ function BroadcastCameraAndAtmosphere({
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = 2.45 - wetness * 1.25;
+      dirLightRef.current.intensity = 2.65 - wetness * 1.45;
+    }
+    // Smoothly darken photographic HDRI sky & reflections when rain rolls in
+    if ('backgroundIntensity' in scene) {
+      scene.backgroundIntensity = 1.0 - wetness * 0.52;
+      scene.environmentIntensity = 1.05 - wetness * 0.35;
     }
     if (scene.fog instanceof THREE.FogExp2) {
-      const fogHex = wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#9cc2dd';
+      const fogHex = wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
       scene.fog.color.lerp(new THREE.Color(fogHex), Math.min(1, clampedDt * 1.2));
-      const targetDensity = 0.0011 + wetness * 0.0032;
+      const targetDensity = 0.00095 + wetness * 0.003;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }
 
@@ -1257,40 +1391,74 @@ function BroadcastCameraAndAtmosphere({
 
   return (
     <>
-      <AtmosphericSkyDome simClient={simClient} />
-      <fogExp2 attach="fog" args={['#9cc2dd', 0.0012]} />
+      {/* Real 360° Photographic Poly Haven CC0 Sky HDRI with graceful procedural fallback */}
+      {useHdriSky ? (
+        <SilentPropBoundary fallback={<AtmosphericSkyFallback simClient={simClient} />}>
+          <Suspense fallback={<AtmosphericSkyFallback simClient={simClient} />}>
+            <Environment
+              files="/hdri/gp_daylight_1k.hdr"
+              background
+              backgroundBlurriness={0.012}
+              environmentIntensity={1.05}
+            />
+          </Suspense>
+        </SilentPropBoundary>
+      ) : (
+        <AtmosphericSkyFallback simClient={simClient} />
+      )}
 
-      <Environment resolution={128} frames={1}>
-        <Lightformer form="circle" intensity={3.5} color="#fff7ed" position={[18, 28, 16]} scale={16} />
-        <Lightformer
-          form="ring"
-          intensity={1.9}
-          color="#bae6fd"
-          position={[0, 18, 0]}
-          rotation={[Math.PI / 2, 0, 0]}
-          scale={26}
-        />
-      </Environment>
+      <fogExp2 attach="fog" args={['#a8c6dc', 0.00095]} />
+      <object3D ref={sunTargetRef} />
 
-      <ambientLight intensity={0.58} color="#dbeafe" />
-      <directionalLight ref={dirLightRef} position={[65, 95, 48]} intensity={2.45} color="#fff9ee" />
-      <hemisphereLight args={['#bae6fd', '#27432a', 0.68]} />
+      <ambientLight intensity={0.34} color="#dbeafe" />
+      <directionalLight
+        ref={dirLightRef}
+        position={[58, 86, 44]}
+        intensity={2.65}
+        color="#fff6e5"
+        castShadow={shadowsEnabled}
+        shadow-mapSize={[shadowMapSize, shadowMapSize]}
+        shadow-camera-left={-56}
+        shadow-camera-right={56}
+        shadow-camera-top={56}
+        shadow-camera-bottom={-56}
+        shadow-camera-near={10}
+        shadow-camera-far={260}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.04}
+      />
+      <hemisphereLight args={['#bae6fd', '#2b472f', 0.52]} />
       <pointLight ref={scLightRef} color="#f59e0b" intensity={0} distance={75} />
     </>
   );
 }
 
-class SilentPropBoundary extends Component<
-  { children: ReactNode },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  render() {
-    return this.state.hasError ? null : this.props.children;
-  }
+/**
+ * Hardware-accelerated SMAA HIGH anti-pixelation + subtle broadcast Bloom & Vignette.
+ * Auto-skips on software WebGL (SwiftShader/llvmpipe) so headless/low-end environments stay responsive.
+ */
+function BroadcastPostProcessing({ enabled }: { enabled: boolean }) {
+  const { gl } = useThree();
+  const isSoftwareGpu = useMemo(() => {
+    try {
+      const ctx = gl.getContext();
+      const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+      const renderer = dbg ? String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+      return /SwiftShader|llvmpipe|Software/i.test(renderer);
+    } catch {
+      return false;
+    }
+  }, [gl]);
+
+  if (!enabled || isSoftwareGpu) return null;
+
+  return (
+    <EffectComposer multisampling={0}>
+      <SMAA preset={SMAAPreset.HIGH} />
+      <Bloom mipmapBlur luminanceThreshold={1.18} intensity={0.26} />
+      <Vignette darkness={0.26} offset={0.28} />
+    </EffectComposer>
+  );
 }
 
 export function TrackScene3D({
@@ -1299,23 +1467,27 @@ export function TrackScene3D({
   selectedDriverId,
   cameraMode,
   batterySaver,
+  graphicsQuality,
   paused = false,
   onFallback2D,
 }: TrackScene3DProps) {
   const circuit = useMemo(() => getCircuitById(circuitId), [circuitId]);
+  const quality: GraphicsQuality = graphicsQuality ?? (batterySaver ? 'SAVER' : 'ULTRA');
+  const shadowsEnabled = quality !== 'SAVER';
 
   return (
     <div className="viewport-canvas-wrap">
       <WebGLErrorBoundary onFallback={onFallback2D}>
         <Canvas
+          shadows={shadowsEnabled ? 'percentage' : false}
           frameloop={paused ? 'demand' : 'always'}
-          dpr={batterySaver ? [1, 1.5] : [1, 2]}
-          camera={{ position: [0, 28, 42], fov: 45, near: 0.5, far: 1100 }}
+          dpr={quality === 'SAVER' ? [1, 1.35] : [1, 2]}
+          camera={{ position: [0, 28, 42], fov: 45, near: 0.5, far: 1200 }}
           gl={{
-            antialias: !batterySaver,
-            powerPreference: batterySaver ? 'low-power' : 'high-performance',
+            antialias: quality !== 'SAVER',
+            powerPreference: quality === 'SAVER' ? 'low-power' : 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.08,
+            toneMappingExposure: 1.04,
           }}
         >
           <BroadcastCameraAndAtmosphere
@@ -1323,16 +1495,18 @@ export function TrackScene3D({
             circuit={circuit}
             selectedDriverId={selectedDriverId}
             cameraMode={cameraMode}
+            graphicsQuality={quality}
           />
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} simClient={simClient} />
           </Suspense>
+          <CircuitHorizon3D circuit={circuit} trackScale={TRACK_SCALE} />
           <SilentPropBoundary>
             <Suspense fallback={null}>
               <CircuitModularArchitectureGLB
                 circuit={circuit}
                 trackScale={TRACK_SCALE}
-                batterySaver={batterySaver}
+                batterySaver={quality === 'SAVER'}
               />
             </Suspense>
           </SilentPropBoundary>
@@ -1341,9 +1515,11 @@ export function TrackScene3D({
               simClient={simClient}
               circuit={circuit}
               selectedDriverId={selectedDriverId}
-              batterySaver={batterySaver}
+              batterySaver={quality === 'SAVER'}
+              shadowsEnabled={shadowsEnabled}
             />
           </Suspense>
+          <BroadcastPostProcessing enabled={quality === 'ULTRA'} />
         </Canvas>
       </WebGLErrorBoundary>
     </div>

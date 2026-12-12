@@ -53,9 +53,15 @@ function InstancedGLBProp({
       const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
       const clonedMat = origMat.clone();
       if (clonedMat instanceof THREE.MeshStandardMaterial) {
-        clonedMat.envMapIntensity = 1.2;
+        clonedMat.envMapIntensity = 1.15;
         if (clonedMat.map) clonedMat.map.anisotropy = maxAniso;
         if (clonedMat.normalMap) clonedMat.normalMap.anisotropy = maxAniso;
+        // Eliminate harsh alpha-card foliage shimmer while moving at high speed
+        if (clonedMat.alphaMap || clonedMat.transparent || clonedMat.alphaTest > 0) {
+          clonedMat.alphaTest = 0.48;
+          clonedMat.transparent = false;
+          clonedMat.roughness = Math.max(clonedMat.roughness, 0.88);
+        }
       }
       list.push({
         key: `${obj.name}_${list.length}`,
@@ -106,6 +112,8 @@ function InstancedGLBProp({
       {entries.map((entry, idx) => (
         <instancedMesh
           key={entry.key}
+          castShadow
+          receiveShadow
           frustumCulled={false}
           ref={(el) => {
             instRefs.current[idx] = el;
@@ -207,22 +215,22 @@ function CoveredGrandstand({
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
       {/* Concrete structural base */}
-      <mesh position={[0, 1.1, 0]}>
+      <mesh position={[0, 1.1, 0]} castShadow receiveShadow>
         <boxGeometry args={[9.2, 2.2, length]} />
         <meshStandardMaterial color="#334155" roughness={0.85} metalness={0.08} />
       </mesh>
       {/* Tiered seating deck with crowd texture */}
-      <mesh position={[-0.6, 3.8, 0]} rotation={[0, 0, -0.34]}>
+      <mesh position={[-0.6, 3.8, 0]} rotation={[0, 0, -0.34]} castShadow receiveShadow>
         <boxGeometry args={[9.4, 1.1, length - 0.6]} />
         <meshStandardMaterial map={crowdTex} roughness={0.72} metalness={0.04} />
       </mesh>
       {/* Rear windbreak wall */}
-      <mesh position={[-4.5, 4.9, 0]}>
+      <mesh position={[-4.5, 4.9, 0]} castShadow receiveShadow>
         <boxGeometry args={[0.45, 7.2, length]} />
         <meshStandardMaterial color="#1e293b" roughness={0.6} metalness={0.25} />
       </mesh>
       {/* Cantilever canopy roof */}
-      <mesh position={[0.4, 8.6, 0]} rotation={[0, 0, -0.09]}>
+      <mesh position={[0.4, 8.6, 0]} rotation={[0, 0, -0.09]} castShadow receiveShadow>
         <boxGeometry args={[11.6, 0.32, length + 2]} />
         <meshStandardMaterial color="#e2e8f0" roughness={0.35} metalness={0.48} />
       </mesh>

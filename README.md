@@ -61,7 +61,13 @@ El selector de calidad (Ajustes) aplica perfiles reales definidos en `src/featur
 
 Las GPUs por software (SwiftShader/llvmpipe) siempre usan SAVER con DPR 1. Los rivales fuera de cámara no se dibujan (culling por frustum con instancias compactadas) y los lejanos usan `f1-2026-rb22-far.glb` (~21K tris).
 
+La resolución es adaptativa: si los FPS caen, el juego baja la resolución de render poco a poco (hasta el 75 % de 1x) y la recupera cuando hay margen.
+
 Añade `?perf` a la URL para ver un HUD con FPS, DPR, draw calls y triángulos por frame.
+
+## Skills de Three.js para Claude Code
+
+`.claude/skills/` incluye los skills de [CloudAI-X/threejs-skills](https://github.com/CloudAI-X/threejs-skills) (licencia MIT): documentación actualizada de Three.js, React Three Fiber y gltf-transform que Claude Code carga al trabajar en el 3D de este repo.
 
 ## Comandos
 

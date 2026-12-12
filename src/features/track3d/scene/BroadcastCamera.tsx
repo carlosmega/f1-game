@@ -48,6 +48,8 @@ export function BroadcastCameraAndAtmosphere({
   speedRef.current = simSpeed;
 
   const targetPos = useMemo(() => new THREE.Vector3(), []);
+  // Reused every frame: allocating in the loop causes periodic GC frame spikes
+  const fogTarget = useMemo(() => new THREE.Color(), []);
   const lookAtPos = useMemo(() => new THREE.Vector3(), []);
   const smoothLookAt = useMemo(() => new THREE.Vector3(0, 0, 0), []);
   const wasInPitRef = useRef(false);
@@ -185,7 +187,7 @@ export function BroadcastCameraAndAtmosphere({
     }
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
-      scene.fog.color.lerp(new THREE.Color(fogHex), Math.min(1, clampedDt * 1.2));
+      scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
       const targetDensity = 0.00048 + wetness * 0.0022;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }

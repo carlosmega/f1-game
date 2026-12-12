@@ -6,7 +6,7 @@ import type { CircuitDefinition } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
 import { type HighResTrackSample, sampleHighResPose, clampLateralOffset } from '../geometry/trackSamples';
 import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildOrganicEmbankmentGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
-import { getRacingGrooveTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
+import { getRacingGrooveTexture, getAstroturfTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
 /**
@@ -53,7 +53,7 @@ export function CircuitEnvironment({
 
     if (isStreet) {
       return {
-        asphalt: buildTrackStripGeometry(samples, -4.2, 4.2, 0.08, 0.08, 9.0, 2),
+        asphalt: buildTrackStripGeometry(samples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, false, true, true),
         groove: buildApexRacingGrooveGeometry(samples, 1.75, 1.85, 0.088, 12.0),
         whiteLineL: buildTrackStripGeometry(samples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
         whiteLineR: buildTrackStripGeometry(samples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
@@ -97,7 +97,7 @@ export function CircuitEnvironment({
     }
 
     return {
-      asphalt: buildTrackStripGeometry(samples, -5.0, 5.0, 0.08, 0.08, 9.0, 2),
+      asphalt: buildTrackStripGeometry(samples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, false, true, true),
       groove: buildApexRacingGrooveGeometry(samples, 2.05, 2.45, 0.088, 12.0),
       whiteLineL: buildTrackStripGeometry(samples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
       whiteLineR: buildTrackStripGeometry(samples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
@@ -261,6 +261,7 @@ export function CircuitEnvironment({
     [circuit.id, maxAniso]
   );
   const grooveTex = useMemo(() => getRacingGrooveTexture(maxAniso), [maxAniso]);
+  const astroturfTex = useMemo(() => getAstroturfTexture(maxAniso), [maxAniso]);
   const checkeredTex = useMemo(() => getCheckeredLineTexture(maxAniso), [maxAniso]);
   const barrierWallTex = useMemo(() => getBarrierWallTexture(maxAniso), [maxAniso]);
   const bridgeTex = useMemo(() => getSponsorBridgeTexture(maxAniso), [maxAniso]);
@@ -537,10 +538,10 @@ export function CircuitEnvironment({
       {geometries.astroturfL && geometries.astroturfR && (
         <>
           <mesh geometry={geometries.astroturfL} receiveShadow>
-            <meshStandardMaterial color="#1f6434" roughness={0.9} metalness={0.02} />
+            <meshStandardMaterial map={astroturfTex} roughness={0.9} metalness={0.02} />
           </mesh>
           <mesh geometry={geometries.astroturfR} receiveShadow>
-            <meshStandardMaterial color="#1f6434" roughness={0.9} metalness={0.02} />
+            <meshStandardMaterial map={astroturfTex} roughness={0.9} metalness={0.02} />
           </mesh>
         </>
       )}
@@ -559,7 +560,7 @@ export function CircuitEnvironment({
         <meshStandardMaterial map={kerbTex} roughness={0.72} metalness={0.04} />
       </mesh>
 
-      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface */}
+      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface with Braking-Zone Rubber Darkening */}
       <mesh geometry={geometries.asphalt} receiveShadow>
         <meshStandardMaterial
           ref={asphaltMatRef}
@@ -567,6 +568,7 @@ export function CircuitEnvironment({
           normalMap={asphaltNor}
           normalScale={asphaltNormalScale}
           roughnessMap={asphaltRough}
+          vertexColors
           roughness={0.82}
           metalness={0.05}
           envMapIntensity={0.9}

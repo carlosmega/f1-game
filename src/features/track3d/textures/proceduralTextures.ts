@@ -48,6 +48,41 @@ export function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture 
   return tex;
 }
 
+/** Realistic fine-grain FIA green synthetic astroturf corner-exit texture with tire scuff wear */
+let cachedAstroturfTex: THREE.CanvasTexture | null = null;
+
+export function getAstroturfTexture(anisotropy: number): THREE.CanvasTexture {
+  if (cachedAstroturfTex) return cachedAstroturfTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#1e5e32';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Fine synthetic turf blade grain
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 53) % 256;
+    const y = (i * 97) % 256;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(62, 136, 76, 0.35)' : 'rgba(12, 42, 22, 0.32)';
+    ctx.fillRect(x, y, 2, 3);
+  }
+  // Subtle dark rubber tire scrub marks from cars running wide over exit kerbs
+  ctx.fillStyle = 'rgba(14, 18, 22, 0.16)';
+  for (let i = 0; i < 10; i++) {
+    ctx.fillRect(14 + ((i * 29) % 190), (i * 47) % 210, 18, 56);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedAstroturfTex = tex;
+  return tex;
+}
+
 /** High-resolution 512x128 FIA checkered start/finish strip */
 let cachedCheckeredTex: THREE.CanvasTexture | null = null;
 

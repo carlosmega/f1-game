@@ -1,11 +1,13 @@
 import { useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import type { CircuitDefinition, SimSpeed } from '../../../domain/types';
+import { findTeam } from '../../../domain/roster/roster';
+import type { CircuitDefinition, Roster, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
-import { useRB22LodGLTF } from '../../../shared/models/RB22CarModel';
+import { RB22CarModel, useRB22LodGLTF } from '../../../shared/models/RB22CarModel';
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
+import { SilentPropBoundary } from './boundaries';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
@@ -30,6 +32,7 @@ export function RacingCarsRB22Instanced({
   selectedDriverId,
   simSpeed,
   shadowsEnabled,
+  roster,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
@@ -37,6 +40,7 @@ export function RacingCarsRB22Instanced({
   selectedDriverId: string;
   simSpeed: SimSpeed;
   shadowsEnabled: boolean;
+  roster: Roster;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -47,6 +51,20 @@ export function RacingCarsRB22Instanced({
   const lodGltf = useRB22LodGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
+  const selectedTeam = useMemo(() => {
+    const drv = roster.drivers.find((d) => d.id === selectedDriverId);
+    return drv ? findTeam(roster, drv.teamId) : (roster.teams.find((t) => t.id === 'redbull') ?? roster.teams[0]);
+  }, [selectedDriverId, roster]);
+
+  const totalLoopDist = useMemo(() => {
+    const n = samples.length;
+    if (n < 2) return 1400;
+    return (
+      samples[n - 1].arcDist +
+      Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+    );
+  }, [samples]);
+
   const lodEntries = useMemo<RB22LodMeshEntry[]>(() => {
     lodGltf.scene.updateMatrixWorld(true);
     const entries: RB22LodMeshEntry[] = [];
@@ -54,6 +72,7 @@ export function RacingCarsRB22Instanced({
     lodGltf.scene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
       const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      const srcStd = origMat instanceof THREE.MeshStandardMaterial ? origMat : null;
       const matName = origMat?.name ?? '';
 
       let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
@@ -61,18 +80,27 @@ export function RacingCarsRB22Instanced({
 
       if (matName === 'redbull_paint.007') {
         colorRole = 'paint';
-        material = new THREE.MeshStandardMaterial({
+        if (srcStd?.normalMap) {
+          srcStd.normalMap.anisotropy = maxAniso;
+          srcStd.normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+        }
+        material = new THREE.MeshPhysicalMaterial({
           color: '#ffffff',
           roughness: 0.18,
-          metalness: 0.46,
+          metalness: 0.44,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
+          normalMap: srcStd?.normalMap ?? null,
           envMapIntensity: 1.55,
         });
       } else if (matName === 'redbull_color.005') {
         colorRole = 'accent';
-        material = new THREE.MeshStandardMaterial({
+        material = new THREE.MeshPhysicalMaterial({
           color: '#ffffff',
           roughness: 0.16,
-          metalness: 0.5,
+          metalness: 0.48,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
           envMapIntensity: 1.5,
         });
       } else if (matName === 'rear_light_2.007') {
@@ -83,8 +111,17 @@ export function RacingCarsRB22Instanced({
         if ('envMapIntensity' in clonedMat) {
           clonedMat.envMapIntensity = 1.3;
         }
-        if (clonedMat.map) clonedMat.map.anisotropy = maxAniso;
-        if (clonedMat.normalMap) clonedMat.normalMap.anisotropy = maxAniso;
+        for (const tex of [
+          clonedMat.map,
+          clonedMat.normalMap,
+          clonedMat.roughnessMap,
+          clonedMat.metalnessMap,
+        ]) {
+          if (!tex) continue;
+          tex.anisotropy = maxAniso;
+          tex.minFilter = THREE.LinearMipmapLinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+        }
         material = clonedMat;
       }
 
@@ -106,6 +143,7 @@ export function RacingCarsRB22Instanced({
     };
   }, [lodEntries]);
 
+  const heroGroupRef = useRef<THREE.Group | null>(null);
   const instRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
   const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
   const visorsRef = useRef<THREE.InstancedMesh | null>(null);
@@ -126,6 +164,7 @@ export function RacingCarsRB22Instanced({
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
+  const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
   const helmetLocalMat = useMemo(() => {
     const m = new THREE.Matrix4();
     m.compose(
@@ -179,6 +218,16 @@ export function RacingCarsRB22Instanced({
     const gridLane = isStreet ? 1.5 : 1.75;
     const maxApexLane = isStreet ? 2.15 : 2.95;
     const maxPassLane = isStreet ? 2.55 : 3.4;
+    const apexGain = isStreet ? 62 : 82;
+    const halfWbProg = (1.8 * CAR_SCALE) / Math.max(100, totalLoopDist);
+
+    const computeApexLane = (prog: number) => {
+      const p = sampleHighResPose(samples, prog);
+      const ahead = sampleHighResPose(samples, (prog + 0.006) % 1);
+      const exit = sampleHighResPose(samples, (prog - 0.005 + 1) % 1);
+      const blend = p.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - exit.signedCurvature * 0.25;
+      return Math.max(-maxApexLane, Math.min(maxApexLane, blend * apexGain));
+    };
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
@@ -203,8 +252,6 @@ export function RacingCarsRB22Instanced({
       smoothProgMapRef.current.set(car.driverId, smoothProg);
 
       const pose = sampleHighResPose(samples, smoothProg);
-      const aheadPose = sampleHighResPose(samples, (smoothProg + 0.006) % 1);
-      const exitPose = sampleHighResPose(samples, (smoothProg - 0.005 + 1) % 1);
 
       const targetRoll =
         state.status === 'RACING'
@@ -223,26 +270,21 @@ export function RacingCarsRB22Instanced({
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * Math.min(1, clampedDt * 8);
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
+      const curApex = computeApexLane(smoothProg);
       let targetLane = 0;
       if (car.inPitLane) {
         targetLane = pitLane;
       } else if (car.totalProgress < 0.03) {
         targetLane = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
       } else {
-        const apexBlend = pose.signedCurvature * 0.65 + aheadPose.signedCurvature * 0.35;
-        const exitWide = -exitPose.signedCurvature * 0.25;
-        const racingLine = Math.max(
-          -maxApexLane,
-          Math.min(maxApexLane, (apexBlend + exitWide) * (isStreet ? 62 : 82))
-        );
         if (car.interval > 0 && car.interval < 0.68) {
           const passOffset = car.position % 2 === 0 ? 1.65 : -1.65;
           targetLane = Math.max(
             -maxPassLane,
-            Math.min(maxPassLane, racingLine * 0.45 + passOffset)
+            Math.min(maxPassLane, curApex * 0.45 + passOffset)
           );
         } else {
-          targetLane = racingLine;
+          targetLane = curApex;
         }
       }
 
@@ -250,6 +292,24 @@ export function RacingCarsRB22Instanced({
       const laneRate = Math.min(1, clampedDt * (4.5 * Math.max(1, Math.min(3, activeSpeed * 0.8))));
       const smoothLane = prevLane + (targetLane - prevLane) * laneRate;
       laneMapRef.current.set(car.driverId, smoothLane);
+
+      // True 3.6m wheelbase steering yaw: align chassis along Front Axle -> Rear Axle vector on the racing line!
+      let carHeading = pose.heading;
+      if (!car.inPitLane && car.totalProgress >= 0.03) {
+        const frontProg = (smoothProg + halfWbProg) % 1;
+        const rearProg = (smoothProg - halfWbProg + 1) % 1;
+        const fPose = sampleHighResPose(samples, frontProg);
+        const rPose = sampleHighResPose(samples, rearProg);
+        const laneDelta = smoothLane - curApex;
+        const laneTurnBias = (targetLane - smoothLane) * 0.16;
+        const fLane = computeApexLane(frontProg) + laneDelta + laneTurnBias;
+        const rLane = computeApexLane(rearProg) + laneDelta - laneTurnBias;
+        const fx = fPose.x + fPose.rx * fLane;
+        const fz = fPose.z + fPose.rz * fLane;
+        const rxPos = rPose.x + rPose.rx * rLane;
+        const rzPos = rPose.z + rPose.rz * rLane;
+        carHeading = Math.atan2(fx - rxPos, fz - rzPos);
+      }
 
       const surfaceY = pose.y - smoothLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * smoothLane;
@@ -260,42 +320,61 @@ export function RacingCarsRB22Instanced({
       const carRoll = pose.bankAngle + smoothRoll;
 
       posVec.set(cx, cy, cz);
-      euler.set(carPitch, pose.heading, carRoll, 'YXZ');
+      euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, scaleVec);
 
       // 1. Grounded Dark AO Contact Shadow lying 100% flush with 3D hills & banked corners
-      roadEuler.set(-pose.slopePitch, pose.heading, pose.bankAngle, 'YXZ');
+      roadEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
       roadQuat.setFromEuler(roadEuler);
       subQuat.copy(roadQuat).multiply(flatPlaneQuat);
       subPos.set(cx, surfaceY + 0.098, cz);
       finalMat.compose(subPos, subQuat, shadowScaleVec);
       shadowsRef.current.setMatrixAt(i, finalMat);
 
-      if (car.driverId === selectedRef.current && highlightRef.current) {
+      const isSelected = car.driverId === selectedRef.current;
+      if (isSelected && highlightRef.current) {
         const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.05;
         highlightRef.current.position.set(cx, surfaceY + 0.108, cz);
         highlightRef.current.quaternion.copy(subQuat);
         highlightRef.current.scale.set(pulse, pulse, 1);
       }
 
-      // 2. Instanced Driver Helmet + Mirrored Visor for all 20 cars
-      if (helmetsRef.current && visorsRef.current) {
-        finalMat.multiplyMatrices(carMat, helmetLocalMat);
-        helmetsRef.current.setMatrixAt(i, finalMat);
-        colorTmp.set(car.teamAccent);
-        helmetsRef.current.setColorAt(i, colorTmp);
+      // Render the selected driver using the 69.8K-tri Hero RB22 GLB with 100% crisp sponsor decals!
+      const useHeroMesh = isSelected && heroGroupRef.current !== null;
+      if (useHeroMesh && heroGroupRef.current) {
+        heroGroupRef.current.visible = true;
+        heroGroupRef.current.position.set(cx, surfaceY + 0.082, cz);
+        heroGroupRef.current.quaternion.copy(quat);
+      }
 
-        finalMat.multiplyMatrices(carMat, visorLocalMat);
-        visorsRef.current.setMatrixAt(i, finalMat);
+      // 2. Instanced Driver Helmet + Mirrored Visor for the 19 rival cars (Hero car includes its own driver)
+      if (helmetsRef.current && visorsRef.current) {
+        if (useHeroMesh) {
+          helmetsRef.current.setMatrixAt(i, zeroMat);
+          visorsRef.current.setMatrixAt(i, zeroMat);
+        } else {
+          finalMat.multiplyMatrices(carMat, helmetLocalMat);
+          helmetsRef.current.setMatrixAt(i, finalMat);
+          colorTmp.set(car.teamAccent);
+          helmetsRef.current.setColorAt(i, colorTmp);
+
+          finalMat.multiplyMatrices(carMat, visorLocalMat);
+          visorsRef.current.setMatrixAt(i, finalMat);
+        }
       }
 
       const blink = state.trackWetness > 20 && Math.sin(clock.elapsedTime * 11 + i) > 0;
 
-      // 3. All 20 real artist-sculpted RB22 LOD InstancedMeshes
+      // 3. 19 rival cars via smooth-normal RB22 LOD InstancedMeshes (selected slot hidden when Hero is active)
       for (let m = 0; m < lodEntries.length; m++) {
         const inst = instRefs.current[m];
         if (!inst) continue;
+
+        if (useHeroMesh) {
+          inst.setMatrixAt(i, zeroMat);
+          continue;
+        }
 
         const entry = lodEntries[m];
         finalMat.multiplyMatrices(carMat, entry.worldMatrix);
@@ -357,7 +436,23 @@ export function RacingCarsRB22Instanced({
         <meshBasicMaterial map={shadowTex} transparent depthWrite={false} opacity={0.82} />
       </instancedMesh>
 
-      {/* Glossy Driver Helmets & Mirrored Visors for all 20 cars */}
+      {/* Hero Selected Car: 69.8K-tri RB22 with 100% crisp Oracle/Red Bull/Honda/Pirelli sponsors & 16x anisotropy */}
+      <SilentPropBoundary>
+        <Suspense fallback={null}>
+          <group ref={heroGroupRef} visible={false}>
+            <RB22CarModel
+              team={selectedTeam}
+              compound="MEDIUM"
+              scale={CAR_SCALE}
+              showDriver
+              castShadow={effectiveShadows}
+              modelVariant="hero"
+            />
+          </group>
+        </Suspense>
+      </SilentPropBoundary>
+
+      {/* Glossy Driver Helmets & Mirrored Visors for the 19 rival cars */}
       <instancedMesh
         castShadow={effectiveShadows}
         frustumCulled={false}
@@ -372,7 +467,7 @@ export function RacingCarsRB22Instanced({
         <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} envMapIntensity={1.9} />
       </instancedMesh>
 
-      {/* ALL 20 Real Artist-Sculpted RB22 2026 Cars via GPU InstancedMeshes */}
+      {/* 19 Rival Cars via Smooth-Normal RB22 LOD InstancedMeshes with Clearcoat Physical Paint */}
       {lodEntries.map((entry, idx) => (
         <instancedMesh
           key={entry.key}

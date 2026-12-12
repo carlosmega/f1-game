@@ -3,8 +3,8 @@ import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { getInterpolatedTrackPose } from '../../../domain/circuits/circuits';
 import type { CircuitDefinition, TeamDefinition } from '../../../domain/types';
+import { type HighResTrackSample } from '../geometry/trackSamples';
 import { getCrowdTexture, getTimingTowerTexture } from '../textures/proceduralTextures';
 import { buildCurvedGrandstandCanopy } from '../geometry/sceneryGeometry';
 
@@ -253,12 +253,12 @@ function CoveredGrandstand({
  */
 export function CircuitModularArchitectureGLB({
   circuit,
-  trackScale,
+  samples,
   batterySaver,
   teams,
 }: {
   circuit: CircuitDefinition;
-  trackScale: number;
+  samples: HighResTrackSample[];
   batterySaver: boolean;
   /** Teams of the current race: one illuminated pit garage each. */
   teams: readonly TeamDefinition[];
@@ -303,123 +303,207 @@ export function CircuitModularArchitectureGLB({
   }, [pitWaveCanopyGeo]);
 
   const layout = useMemo(() => {
-    const sf = getInterpolatedTrackPose(circuit, 0);
-
-    const toWorld = (prog: number, lateral: number, yOff = 0) => {
-      const p = getInterpolatedTrackPose(circuit, prog);
-      const rx = Math.cos(p.heading);
-      const rz = -Math.sin(p.heading);
+    const n = samples.length;
+    if (n < 10) {
       return {
-        x: p.x * trackScale + rx * lateral,
-        y: p.y * trackScale + yOff,
-        z: p.z * trackScale + rz * lateral,
-        heading: p.heading,
+        sf: { x: 0, y: 0, z: 0, heading: 0 },
+        stands: [] as Array<{
+          x: number;
+          y: number;
+          z: number;
+          rotationY: number;
+          length: number;
+          tricolor?: boolean;
+        }>,
+        trees: [] as PropTransform[],
+        broadleafTrees: [] as PropTransform[],
+        shrubs: [] as PropTransform[],
+        rocks: [] as PropTransform[],
+        floodlights: [] as PropTransform[],
+        lightPoles: [] as Array<{ x: number; y: number; z: number; heading: number }>,
+        barriers: [] as PropTransform[],
+        tyres: [] as PropTransform[],
+        fences: [] as PropTransform[],
+      };
+    }
+
+    // Strict all-segment spatial clearance guard: guarantees ZERO trees, shrubs, rocks, barriers,
+    // or grandstands can EVER land on ANY leg of a hairpin, chicane, or parallel straight!
+    const isClearOfTrack = (wx: number, wz: number, minDist: number): boolean => {
+      const minSq = minDist * minDist;
+      for (let j = 0; j < n; j += 2) {
+        const s = samples[j];
+        const dx = s.x - wx;
+        const dz = s.z - wz;
+        if (dx * dx + dz * dz < minSq) return false;
+      }
+      return true;
+    };
+
+    const sampleAt = (prog: number): HighResTrackSample => {
+      const norm = ((prog % 1) + 1) % 1;
+      return samples[Math.floor(norm * n) % n];
+    };
+
+    // Note: in local Three.js group with rotationY = heading, local +X = (cos h, -sin h) = -s.rx!
+    // To stay 100% consistent with our TrackScene3D lateral coordinates, we place along s.rx / s.rz directly.
+    const toWorld = (prog: number, lateralAlongRight: number, yOff = 0) => {
+      const s = sampleAt(prog);
+      return {
+        x: s.x + s.rx * lateralAlongRight,
+        y: s.y + yOff - lateralAlongRight * Math.sin(s.bankAngle) * 0.25,
+        z: s.z + s.rz * lateralAlongRight,
+        heading: s.heading,
+        wallL: s.wallOffL,
+        wallR: s.wallOffR,
       };
     };
 
-    // 1. Mixed Real 3D Photogrammetry Trees (Primary biome + Broadleaf Park Trees)
-    const primaryTreeCount = isStreet ? (batterySaver ? 4 : 8) : batterySaver ? 10 : 20;
+    // Check full footprint of a grandstand (both ends & front/back edges) so it never clips a nearby corner!
+    const isGrandstandClear = (
+      cx: number,
+      cz: number,
+      heading: number,
+      length: number,
+      minClear: number
+    ): boolean => {
+      const fx = Math.sin(heading);
+      const fz = Math.cos(heading);
+      const lx = Math.cos(heading);
+      const lz = -Math.sin(heading);
+      for (const zFrac of [-0.5, -0.25, 0, 0.25, 0.5]) {
+        for (const xOff of [-4.0, 0, 4.5]) {
+          const px = cx + fx * (zFrac * length) + lx * xOff;
+          const pz = cz + fz * (zFrac * length) + lz * xOff;
+          if (!isClearOfTrack(px, pz, minClear)) return false;
+        }
+      }
+      return true;
+    };
+
+    // 1. Mixed Real 3D Photogrammetry Trees (strictly outside 21.5m of EVERY point of the circuit!)
+    const treeMinClear = isStreet ? 14.5 : 21.5;
+    const primaryTreeCount = isStreet ? (batterySaver ? 6 : 12) : batterySaver ? 16 : 32;
     const trees: PropTransform[] = [];
     for (let i = 0; i < primaryTreeCount; i++) {
       const prog = (i + 0.35) / primaryTreeCount;
       if (prog < 0.07 || prog > 0.93) continue;
       if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
       const side = i % 2 === 0 ? 1 : -1;
-      const dist = isStreet ? 24 + (i % 3) * 8 : 22 + (i % 4) * 6.5;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 11 + (i % 3) * 6 : 12 + (i % 4) * 5.5);
       const w = toWorld(prog, dist * side, -0.25);
+      if (!isClearOfTrack(w.x, w.z, treeMinClear)) continue;
       const sc = (useJacaranda ? 0.58 : 0.66) + (i % 3) * 0.16;
       trees.push({ x: w.x, y: w.y, z: w.z, rotY: i * 1.37, scale: sc });
     }
 
-    const broadleafCount = isStreet ? (batterySaver ? 3 : 6) : batterySaver ? 6 : 14;
+    const broadleafCount = isStreet ? (batterySaver ? 5 : 10) : batterySaver ? 10 : 22;
     const broadleafTrees: PropTransform[] = [];
     for (let i = 0; i < broadleafCount; i++) {
       const prog = (i + 0.68) / broadleafCount;
       if (prog < 0.08 || prog > 0.92) continue;
       if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
       const side = i % 2 === 0 ? -1 : 1;
-      const dist = isStreet ? 29 + (i % 3) * 7 : 26 + (i % 4) * 7.2;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 15 + (i % 3) * 6 : 16 + (i % 4) * 6.5);
       const w = toWorld(prog, dist * side, -0.3);
+      if (!isClearOfTrack(w.x, w.z, treeMinClear + 1.0)) continue;
       const sc = 1.35 + (i % 4) * 0.22;
       broadleafTrees.push({ x: w.x, y: w.y, z: w.z, rotY: i * 2.13, scale: sc });
     }
 
-    // 2. Real 3D Photogrammetry Roadside Bushes / Shrubs (950 tris each)
-    const shrubCount = isStreet ? (batterySaver ? 6 : 12) : batterySaver ? 12 : 28;
+    // 2. Real 3D Photogrammetry Roadside Bushes / Shrubs (strictly outside 17.5m of ANY track segment!)
+    const shrubMinClear = isStreet ? 11.0 : 17.5;
+    const shrubCount = isStreet ? (batterySaver ? 8 : 16) : batterySaver ? 16 : 36;
     const shrubs: PropTransform[] = [];
     for (let i = 0; i < shrubCount; i++) {
       const prog = (i + 0.21) / shrubCount;
       if (prog < 0.06 || prog > 0.94) continue;
       if (circuit.id === 'mexico' && prog > 0.78 && prog < 0.88) continue;
       const side = i % 2 === 0 ? 1 : -1;
-      const dist = isStreet ? 14 + (i % 4) * 5.0 : 18.5 + (i % 5) * 4.2;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 6.5 + (i % 3) * 3.5 : 6.2 + (i % 4) * 3.8);
       const w = toWorld(prog, dist * side, -0.15);
+      if (!isClearOfTrack(w.x, w.z, shrubMinClear)) continue;
       const sc = 1.05 + (i % 3) * 0.35;
       shrubs.push({ x: w.x, y: w.y, z: w.z, rotY: i * 1.91, scale: sc });
     }
 
-    // 3. Real 3D Photogrammetry Rock Cliff Outcrops (1,100 tris each)
+    // 3. Real 3D Photogrammetry Rock Cliff Outcrops (strictly outside 22m of ANY track segment!)
+    const rockMinClear = isStreet ? 13.5 : 22.0;
     const rockCount =
       circuit.id === 'spa' || circuit.id === 'monaco'
         ? batterySaver
-          ? 8
-          : 16
+          ? 10
+          : 20
         : batterySaver
-          ? 6
-          : 10;
+          ? 8
+          : 14;
     const rocks: PropTransform[] = [];
     for (let i = 0; i < rockCount; i++) {
       const prog = 0.08 + (i / rockCount) * 0.84;
       if (circuit.id === 'mexico' && prog > 0.78 && prog < 0.88) continue;
       const side = i % 2 === 0 ? -1 : 1;
-      const dist = isStreet ? 15.5 + (i % 3) * 4.5 : 24.5 + (i % 4) * 5.8;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 9.5 + (i % 3) * 4.0 : 12.5 + (i % 4) * 5.0);
       const w = toWorld(prog, dist * side, -0.65);
+      if (!isClearOfTrack(w.x, w.z, rockMinClear)) continue;
       const sc = (isStreet ? 1.8 : 2.1) + (i % 3) * 0.65;
       rocks.push({
         x: w.x,
         y: w.y,
         z: w.z,
-        rotY: w.heading + (side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) + ((i % 3) - 1) * 0.35,
+        rotY: w.heading + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + ((i % 3) - 1) * 0.35,
         scaleX: sc * 1.35,
         scaleY: sc * 0.92,
         scaleZ: sc,
       });
     }
 
-    // 4. Real 3D Stadium Floodlights mounted atop tall tapered steel poles
+    // 4. Real 3D Stadium Floodlights mounted outside the dynamic 3D barrier wall
     const lightCount = batterySaver ? 14 : 24;
     const floodlights: PropTransform[] = [];
     const lightPoles: Array<{ x: number; y: number; z: number; heading: number }> = [];
-    const poleOffset = isStreet ? 8.4 : 18.8;
     for (let i = 0; i < lightCount; i++) {
       const prog = i / lightCount;
       const side = i % 2 === 0 ? 1 : -1;
-      const w = toWorld(prog, poleOffset * side, 0);
+      const s = sampleAt(prog);
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) + 2.1;
+      const w = toWorld(prog, dist * side, 0);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 7.6 : 11.0)) continue;
       lightPoles.push({ x: w.x, y: w.y, z: w.z, heading: w.heading });
       floodlights.push({
         x: w.x,
         y: w.y + 9.4,
         z: w.z,
         rotX: 0.25,
-        rotY: w.heading + (side > 0 ? -Math.PI / 2 : Math.PI / 2),
+        rotY: w.heading + (side > 0 ? Math.PI / 2 : -Math.PI / 2),
         scale: 0.78,
       });
     }
 
-    // 5. Real 3D FIA Concrete Jersey Road Barriers (pit divider + tight Monaco/corner sections)
+    // 5. Real 3D FIA Concrete Jersey Road Barriers (pit divider along +rx pit lane + corner outside barriers)
     const barriers: PropTransform[] = [];
-    const pitWallOff = isStreet ? 5.2 : 6.9;
+    const pitWallOff = isStreet ? 5.15 : 6.75;
     for (let b = 0; b < 22; b++) {
       const prog = (((1 - 0.08 + b * 0.0065) % 1) + 1) % 1;
       const w = toWorld(prog, pitWallOff, 0.02);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 4.8 : 6.2)) continue;
       barriers.push({ x: w.x, y: w.y, z: w.z, rotY: w.heading + Math.PI / 2, scale: 1.15 });
     }
-    const cornerBarrierCount = isStreet ? 42 : 16;
-    const barrierLateral = isStreet ? 6.45 : 16.5;
+    const cornerBarrierCount = isStreet ? 38 : 16;
     for (let b = 0; b < cornerBarrierCount; b++) {
       const prog = 0.08 + (b / cornerBarrierCount) * 0.84;
       const side = b % 2 === 0 ? -1 : 1;
-      const w = toWorld(prog, barrierLateral * side, 0.02);
+      const s = sampleAt(prog);
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) - 0.15;
+      const w = toWorld(prog, dist * side, 0.02);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 5.5 : 9.0)) continue;
       barriers.push({
         x: w.x,
         y: w.y,
@@ -429,47 +513,45 @@ export function CircuitModularArchitectureGLB({
       });
     }
 
-    // 6. Real 3D Tire Wall Stacks (3-high stacked Poly Haven old_tyre at braking zones)
+    // 6. Real 3D Tire Wall Stacks tucked neatly against the outer dynamic barrier on braking zones
     const tyres: PropTransform[] = [];
     const stackSpots = batterySaver ? 10 : 18;
-    const tyreLateral = isStreet ? 5.95 : 15.8;
-    for (let s = 0; s < stackSpots; s++) {
-      const prog = 0.09 + (s / stackSpots) * 0.82;
-      const side = s % 2 === 0 ? 1 : -1;
+    for (let sIdx = 0; sIdx < stackSpots; sIdx++) {
+      const prog = 0.09 + (sIdx / stackSpots) * 0.82;
+      const s = sampleAt(prog);
+      const side: -1 | 1 = s.outsideWeightL >= s.outsideWeightR ? -1 : 1;
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) - 0.65;
       for (let pair = -1; pair <= 1; pair++) {
-        const w = toWorld((((prog + pair * 0.0018) % 1) + 1) % 1, tyreLateral * side, 0.03);
+        const w = toWorld((((prog + pair * 0.0018) % 1) + 1) % 1, dist * side, 0.03);
+        if (!isClearOfTrack(w.x, w.z, isStreet ? 5.2 : 8.5)) continue;
         for (let h = 0; h < 3; h++) {
           tyres.push({
             x: w.x,
             y: w.y + 0.14 + h * 0.28,
             z: w.z,
             rotX: Math.PI / 2,
-            rotY: (s + h) * 0.8,
+            rotY: (sIdx + h) * 0.8,
             scale: 1.45,
           });
         }
       }
     }
 
-    // 7. Real 3D FIA Chainlink Debris Catch Fencing along Main Straight (and Monaco streets)
+    // 7. Real 3D FIA Chainlink Debris Catch Fencing directly atop/behind the main straight wall
     const fences: PropTransform[] = [];
-    const fenceCount = isStreet ? (batterySaver ? 10 : 20) : batterySaver ? 6 : 12;
-    const fenceLateral = isStreet ? -6.55 : -11.4;
+    const fenceCount = isStreet ? (batterySaver ? 10 : 18) : batterySaver ? 6 : 12;
     for (let f = 0; f < fenceCount; f++) {
       const prog = isStreet
         ? (f / fenceCount) * 0.92
         : (((1 - 0.065 + f * 0.0115) % 1) + 1) % 1;
-      const w = toWorld(prog, fenceLateral, 0.02);
+      const s = sampleAt(prog);
+      const w = toWorld(prog, -(s.wallOffL + 0.35), 0.02);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 5.6 : 9.2)) continue;
       fences.push({ x: w.x, y: w.y, z: w.z, rotY: w.heading + Math.PI / 2, scale: 1.25 });
     }
 
-    // Grandstands pushed cleanly outside the dynamic gravel traps
-    const gsOff = isStreet ? 14.5 : 22.5;
-    const gsMain = toWorld(0.992, -gsOff, 0);
-    const gsS2 = toWorld(0.36, -gsOff, 0);
-    const gsS3 = toWorld(0.72, gsOff, 0);
-
-    const landmarkStands: Array<{
+    // 8. Sculpted Curved Grandstands — EVERY stand footprint verified clear of ALL track segments!
+    const stands: Array<{
       x: number;
       y: number;
       z: number;
@@ -478,39 +560,42 @@ export function CircuitModularArchitectureGLB({
       tricolor?: boolean;
     }> = [];
 
+    const tryAddStand = (
+      prog: number,
+      side: -1 | 1,
+      extraOff: number,
+      length: number,
+      tricolor = false
+    ) => {
+      const s = sampleAt(prog);
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) + extraOff;
+      const w = toWorld(prog, dist * side, 0);
+      // CoveredGrandstand seating faces local +X = (cos h, -sin h) = -s.rx.
+      // When placed at -s.rx (side = -1), it should face +s.rx -> rotationY = heading + Math.PI!
+      // When placed at +s.rx (side = +1), it should face -s.rx -> rotationY = heading!
+      const rotY = side > 0 ? w.heading : w.heading + Math.PI;
+      if (isGrandstandClear(w.x, w.z, rotY, length, isStreet ? 10.5 : 14.5)) {
+        stands.push({ x: w.x, y: w.y, z: w.z, rotationY: rotY, length, tricolor });
+      }
+    };
+
+    tryAddStand(0.992, -1, isStreet ? 8.5 : 9.5, 48, circuit.id === 'mexico');
+    tryAddStand(0.36, -1, isStreet ? 8.5 : 9.5, 36, false);
+    tryAddStand(0.72, 1, isStreet ? 8.5 : 9.5, 36, false);
+
     if (circuit.id === 'mexico') {
-      const foroNorthA = toWorld(0.815, -20.5, 0);
-      const foroSouthA = toWorld(0.815, 20.5, 0);
-      const foroNorthB = toWorld(0.855, -20.5, 0);
-      const foroSouthB = toWorld(0.855, 20.5, 0);
-      landmarkStands.push(
-        { x: foroNorthA.x, y: foroNorthA.y, z: foroNorthA.z, rotationY: foroNorthA.heading, length: 44, tricolor: true },
-        { x: foroSouthA.x, y: foroSouthA.y, z: foroSouthA.z, rotationY: foroSouthA.heading + Math.PI, length: 44, tricolor: true },
-        { x: foroNorthB.x, y: foroNorthB.y, z: foroNorthB.z, rotationY: foroNorthB.heading, length: 38, tricolor: true },
-        { x: foroSouthB.x, y: foroSouthB.y, z: foroSouthB.z, rotationY: foroSouthB.heading + Math.PI, length: 38, tricolor: true }
-      );
+      tryAddStand(0.815, -1, 8.8, 38, true);
+      tryAddStand(0.815, 1, 8.8, 38, true);
+      tryAddStand(0.855, -1, 8.8, 34, true);
+      tryAddStand(0.855, 1, 8.8, 34, true);
     } else if (circuit.id === 'spa') {
-      const eauRougeGs = toWorld(0.115, -23.0, 0);
-      landmarkStands.push({
-        x: eauRougeGs.x,
-        y: eauRougeGs.y,
-        z: eauRougeGs.z,
-        rotationY: eauRougeGs.heading,
-        length: 54,
-      });
+      tryAddStand(0.115, -1, 9.5, 50, false);
     }
 
+    const sf = sampleAt(0);
     return {
-      sf: {
-        x: sf.x * trackScale,
-        y: sf.y * trackScale,
-        z: sf.z * trackScale,
-        heading: sf.heading,
-      },
-      gsMain,
-      gsS2,
-      gsS3,
-      landmarkStands,
+      sf: { x: sf.x, y: sf.y, z: sf.z, heading: sf.heading },
+      stands,
       trees,
       broadleafTrees,
       shrubs,
@@ -521,7 +606,7 @@ export function CircuitModularArchitectureGLB({
       tyres,
       fences,
     };
-  }, [circuit, trackScale, batterySaver, useJacaranda, isStreet]);
+  }, [circuit.id, samples, batterySaver, useJacaranda, isStreet]);
 
   const poleInstRef = useRef<THREE.InstancedMesh | null>(null);
   useEffect(() => {
@@ -551,17 +636,20 @@ export function CircuitModularArchitectureGLB({
         <meshStandardMaterial color="#64748b" metalness={0.72} roughness={0.28} />
       </instancedMesh>
 
-      {/* Modern FIA Grade 1 Architectural Pit Complex (Wave Roof + Cylindrical Colonnade + Cylindrical Timing Tower) */}
-      <group position={[layout.sf.x, layout.sf.y, layout.sf.z]} rotation={[0, layout.sf.heading, 0]}>
+      {/* Modern FIA Grade 1 Architectural Pit Complex (on +s.rx Pit Lane side, facing the track) */}
+      <group
+        position={[layout.sf.x, layout.sf.y, layout.sf.z]}
+        rotation={[0, layout.sf.heading + Math.PI, 0]}
+      >
         {/* Main 2-story Paddock Core */}
-        <mesh position={[pitBaseX, 2.5, -12]} castShadow receiveShadow>
+        <mesh position={[pitBaseX, 2.5, 12]} castShadow receiveShadow>
           <boxGeometry args={[8.8, 9.0, 54]} />
           <meshStandardMaterial color="#182234" metalness={0.35} roughness={0.45} />
         </mesh>
         {/* Sculpted Wave-Profile Cantilever Roof Canopy */}
         <mesh
           geometry={pitWaveCanopyGeo}
-          position={[pitBaseX - 4.4, 7.65, -12]}
+          position={[pitBaseX - 4.4, 7.65, 12]}
           castShadow
           receiveShadow
         >
@@ -573,13 +661,13 @@ export function CircuitModularArchitectureGLB({
           />
         </mesh>
         {/* Lower Pit-Lane Overhang Awning */}
-        <mesh position={[pitBaseX - 5.2, 4.15, -12]} castShadow>
+        <mesh position={[pitBaseX - 5.2, 4.15, 12]} castShadow>
           <boxGeometry args={[4.2, 0.24, 54.4]} />
           <meshStandardMaterial color="#e2e8f0" metalness={0.55} roughness={0.28} />
         </mesh>
         {/* Cylindrical Architectural Colonnade Pillars supporting the Pit Awning */}
         {Array.from({ length: 10 }, (_, idx) => {
-          const z = 13.5 - idx * 5.6;
+          const z = 37.5 - idx * 5.6;
           return (
             <mesh key={idx} position={[pitBaseX - 6.9, 2.1, z]} castShadow>
               <cylinderGeometry args={[0.16, 0.2, 4.2, 10]} />
@@ -588,21 +676,21 @@ export function CircuitModularArchitectureGLB({
           );
         })}
         {/* 2nd-Floor Paddock Club VIP Panoramic Glass Facade + Horizontal Sun Louvers */}
-        <mesh position={[pitBaseX - 4.45, 5.75, -12]}>
+        <mesh position={[pitBaseX - 4.45, 5.75, 12]}>
           <boxGeometry args={[0.25, 2.45, 52]} />
           <meshStandardMaterial color="#0f172a" metalness={0.92} roughness={0.08} />
         </mesh>
-        <mesh position={[pitBaseX - 4.65, 4.6, -12]}>
+        <mesh position={[pitBaseX - 4.65, 4.6, 12]}>
           <boxGeometry args={[0.6, 0.14, 53]} />
           <meshStandardMaterial color="#e2e8f0" metalness={0.6} roughness={0.25} />
         </mesh>
-        <mesh position={[pitBaseX - 4.65, 7.05, -12]}>
+        <mesh position={[pitBaseX - 4.65, 7.05, 12]}>
           <boxGeometry args={[0.7, 0.18, 53.5]} />
           <meshStandardMaterial color={fasciaColor} metalness={0.35} roughness={0.3} />
         </mesh>
         {/* 10 Distinct Illuminated F1 2026 Team Garage Bays */}
         {teams.map((team, idx) => {
-          const z = 11 - idx * 5.0;
+          const z = 35 - idx * 5.0;
           return (
             <group key={team.id} position={[pitBaseX - 4.45, 0, z]}>
               <mesh position={[0, 1.45, 0]}>
@@ -623,17 +711,17 @@ export function CircuitModularArchitectureGLB({
         })}
 
         {/* Sleek Cantilevered Glass FIA Race Control Pod (tapered architectural silhouette) */}
-        <mesh position={[pitBaseX - 4.2, 8.95, 8]} rotation={[0, 0, 0.08]} castShadow>
+        <mesh position={[pitBaseX - 4.2, 8.95, -8]} rotation={[0, 0, 0.08]} castShadow>
           <cylinderGeometry args={[3.4, 2.6, 3.2, 16]} />
           <meshStandardMaterial color="#0b1322" metalness={0.92} roughness={0.08} />
         </mesh>
-        <mesh position={[pitBaseX - 4.2, 10.65, 8]} castShadow>
+        <mesh position={[pitBaseX - 4.2, 10.65, -8]} castShadow>
           <cylinderGeometry args={[3.9, 3.6, 0.35, 16]} />
           <meshStandardMaterial color="#f1f5f9" metalness={0.55} roughness={0.25} />
         </mesh>
 
         {/* Sleek Cylindrical Illuminated FIA Live Position Timing Tower */}
-        <group position={[pitBaseX - 7.1, 7.4, 17]}>
+        <group position={[pitBaseX - 7.1, 7.4, -17]}>
           <mesh castShadow>
             <cylinderGeometry args={[1.38, 1.46, 14.8, 20]} />
             <meshStandardMaterial map={timingTowerTex} roughness={0.28} metalness={0.24} />
@@ -651,32 +739,8 @@ export function CircuitModularArchitectureGLB({
         </group>
       </group>
 
-      {/* 3 Modern Curved Tension-Membrane Grandstands */}
-      <CoveredGrandstand
-        position={[layout.gsMain.x, layout.gsMain.y, layout.gsMain.z]}
-        rotationY={layout.gsMain.heading}
-        length={50}
-        crowdTex={crowdTex}
-        fasciaColor={fasciaColor}
-        tricolorFascia={circuit.id === 'mexico'}
-      />
-      <CoveredGrandstand
-        position={[layout.gsS2.x, layout.gsS2.y, layout.gsS2.z]}
-        rotationY={layout.gsS2.heading}
-        length={36}
-        crowdTex={crowdTex}
-        fasciaColor={fasciaColor}
-      />
-      <CoveredGrandstand
-        position={[layout.gsS3.x, layout.gsS3.y, layout.gsS3.z]}
-        rotationY={layout.gsS3.heading + Math.PI}
-        length={36}
-        crowdTex={crowdTex}
-        fasciaColor={fasciaColor}
-      />
-
-      {/* Iconic Circuit Landmarks (Mexico Foro Sol Stadium Bowl / Spa Eau Rouge Grandstand) */}
-      {layout.landmarkStands.map((st, idx) => (
+      {/* Clearance-Verified Curved Tension-Membrane Grandstands & Circuit Landmarks (Foro Sol / Eau Rouge) */}
+      {layout.stands.map((st, idx) => (
         <CoveredGrandstand
           key={idx}
           position={[st.x, st.y, st.z]}

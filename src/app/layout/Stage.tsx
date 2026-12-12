@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Flag, ListOrdered, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
+import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
 import { TimingTower } from '../../features/race-hud/TimingTower';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
@@ -17,6 +18,9 @@ import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { ui, useUiStore } from '../stores/uiStore';
+
+/** Only used before the first snapshot arrives (the viewport is not mounted then anyway). */
+const FALLBACK_ROSTER = createDefaultRoster();
 
 /**
  * Background 3D/2D track. Subscribes only to primitives / stable references so it does NOT
@@ -50,7 +54,7 @@ function Viewport() {
         batterySaver={settings.batterySaver}
         graphicsQuality={settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA')}
         paused={simSpeed === 0 && status === 'RACING'}
-        teams={roster?.teams ?? []}
+        roster={roster ?? FALLBACK_ROSTER}
         onFallback2D={() => updateSettings({ renderMode: '2D' })}
       />
     );

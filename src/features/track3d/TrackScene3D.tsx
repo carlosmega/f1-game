@@ -2,9 +2,9 @@ import { Canvas } from '@react-three/fiber';
 import { Suspense, useMemo } from 'react';
 import * as THREE from 'three';
 import { getCircuitById } from '../../domain/circuits/circuits';
-import type { AppSettings, SimSpeed, TeamDefinition } from '../../domain/types';
+import type { AppSettings, Roster, SimSpeed } from '../../domain/types';
 import type { SimWorkerClient } from '../../sim/simClient';
-import { TRACK_SCALE, type GraphicsQuality } from './constants';
+import { type GraphicsQuality } from './constants';
 import { WebGLErrorBoundary, SilentPropBoundary } from './scene/boundaries';
 import { buildHighResTrackSamples } from './geometry/trackSamples';
 import { CircuitEnvironment } from './scene/CircuitEnvironment';
@@ -23,8 +23,8 @@ interface TrackScene3DProps {
   batterySaver: boolean;
   graphicsQuality?: GraphicsQuality;
   paused?: boolean;
-  /** Teams of the current race (pit garages). */
-  teams: readonly TeamDefinition[];
+  /** Teams & drivers of the current race (hero car livery, pit garages). */
+  roster: Roster;
   onFallback2D: () => void;
 }
 
@@ -37,7 +37,7 @@ export function TrackScene3D({
   batterySaver,
   graphicsQuality,
   paused = false,
-  teams,
+  roster,
   onFallback2D,
 }: TrackScene3DProps) {
   const circuit = useMemo(() => getCircuitById(circuitId), [circuitId]);
@@ -73,14 +73,14 @@ export function TrackScene3D({
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
           </Suspense>
-          <CircuitHorizon3D circuit={circuit} trackScale={TRACK_SCALE} />
+          <CircuitHorizon3D circuit={circuit} samples={samples} />
           <SilentPropBoundary>
             <Suspense fallback={null}>
               <CircuitModularArchitectureGLB
                 circuit={circuit}
-                trackScale={TRACK_SCALE}
+                samples={samples}
                 batterySaver={quality === 'SAVER' || isSoftware}
-                teams={teams}
+                teams={roster.teams}
               />
             </Suspense>
           </SilentPropBoundary>
@@ -92,6 +92,7 @@ export function TrackScene3D({
               selectedDriverId={selectedDriverId}
               simSpeed={simSpeed}
               shadowsEnabled={shadowsEnabled}
+              roster={roster}
             />
           </Suspense>
         </Canvas>

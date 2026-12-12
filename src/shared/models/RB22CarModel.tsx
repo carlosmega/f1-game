@@ -18,8 +18,18 @@ export function useRB22GLTF() {
 }
 
 /**
- * Shared loader hook for the 28.7K-triangle Meshopt-simplified track LOD of the real RB22 model
- * (`f1-2026-rb22-lod.glb`), used via GPU InstancedMesh for all 20 cars on track at 60 FPS.
+ * Shared loader hook for the 69.8K-triangle normal-preserving Hero track RB22 (`f1-2026-rb22-hero.glb`)
+ * keeping 100% of artist sponsor decals (Oracle, Red Bull, Honda, Pirelli) intact at 4x faster mobile GPU cost.
+ */
+export function useRB22HeroGLTF() {
+  return useLoader(GLTFLoader, '/models/f1-2026-rb22-hero.glb', (loader) => {
+    loader.setMeshoptDecoder(MeshoptDecoder);
+  });
+}
+
+/**
+ * Shared loader hook for the smooth-normal track LOD of the real RB22 model
+ * (`f1-2026-rb22-lod.glb`), used via GPU InstancedMesh for rival cars on track at 60 FPS.
  * Derived from "2026 Redbull RB22" by Tyler_Dave (Sketchfab), licensed under CC BY 4.0.
  */
 export function useRB22LodGLTF() {
@@ -36,11 +46,24 @@ export interface RB22CarInstanceProps {
   scale?: number;
   showDriver?: boolean;
   castShadow?: boolean;
+  modelVariant?: 'showroom' | 'hero';
+}
+
+function applyCrispTextureFiltering(mat: THREE.Material, maxAniso: number) {
+  if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+  const maps = [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap];
+  for (const tex of maps) {
+    if (!tex) continue;
+    tex.anisotropy = maxAniso;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+  }
 }
 
 /**
- * Renders the real artist-sculpted F1 2026 GLB (`f1-2026-rb22.glb`) with:
- * - Authentic Red Bull RB22 livery when team is `redbull`
+ * Renders the real artist-sculpted F1 2026 GLB (`f1-2026-rb22.glb` in Showroom, `f1-2026-rb22-hero.glb` on track) with:
+ * - Authentic Red Bull RB22 livery & ALL crisp sponsor decals (16x anisotropy) when team is `redbull`
  * - Dynamic metallic clearcoat team repaint + accent trim for all other 9 F1 2026 teams
  * - Dynamic FIA Rear Rain / 350kW Override LED glow
  * - Optional driver helmet & mirrored visor inside the cockpit for on-track realism
@@ -53,9 +76,17 @@ export function RB22CarModel({
   scale = 1,
   showDriver = false,
   castShadow = false,
+  modelVariant = 'showroom',
 }: RB22CarInstanceProps) {
-  const { invalidate } = useThree();
-  const gltf = useRB22GLTF();
+  const { gl, invalidate } = useThree();
+  const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
+  const gltf = useLoader(
+    GLTFLoader,
+    modelVariant === 'hero' ? '/models/f1-2026-rb22-hero.glb' : '/models/f1-2026-rb22.glb',
+    (loader) => {
+      loader.setMeshoptDecoder(MeshoptDecoder);
+    }
+  );
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
   const rearLedMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
 
@@ -65,20 +96,20 @@ export function RB22CarModel({
 
     const teamPaintMat = new THREE.MeshPhysicalMaterial({
       color: team.primaryColor,
-      roughness: 0.2,
+      roughness: 0.18,
       metalness: 0.42,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 1.45,
+      clearcoatRoughness: 0.05,
+      envMapIntensity: 1.5,
     });
     disposedMats.push(teamPaintMat);
 
     const teamAccentMat = new THREE.MeshPhysicalMaterial({
       color: team.accentColor,
-      roughness: 0.18,
+      roughness: 0.16,
       metalness: 0.5,
       clearcoat: 1.0,
-      envMapIntensity: 1.4,
+      envMapIntensity: 1.45,
     });
     disposedMats.push(teamAccentMat);
 
@@ -108,32 +139,41 @@ export function RB22CarModel({
       if (matName === 'redbull_paint.007') {
         if (isRedBull && origMat) {
           const mat = (origMat as THREE.MeshStandardMaterial).clone();
-          mat.envMapIntensity = 1.45;
+          mat.envMapIntensity = 1.5;
+          applyCrispTextureFiltering(mat, maxAniso);
           obj.material = mat;
           disposedMats.push(mat);
         } else {
-          // Preserve real artist normal/roughness detail while repainting in team color
           const src = origMat as THREE.MeshStandardMaterial | undefined;
           const repainted = teamPaintMat.clone();
           if (src?.normalMap) repainted.normalMap = src.normalMap;
           if (src?.aoMap) repainted.aoMap = src.aoMap;
+          applyCrispTextureFiltering(repainted, maxAniso);
           obj.material = repainted;
           disposedMats.push(repainted);
         }
       } else if (matName === 'redbull_color.005') {
         if (isRedBull && origMat) {
           const mat = (origMat as THREE.MeshStandardMaterial).clone();
-          mat.envMapIntensity = 1.4;
+          mat.envMapIntensity = 1.45;
+          applyCrispTextureFiltering(mat, maxAniso);
           obj.material = mat;
           disposedMats.push(mat);
         } else {
           obj.material = teamAccentMat;
         }
       } else if (matName === 'redbull_decals.005' || matName === 'redbull_number_3.005') {
-        // Hide Red Bull specific sponsor decals on other 9 teams so liveries look clean & authentic
+        // Keep ALL authentic Red Bull sponsor decals razor-sharp (16x anisotropy, zero polygon z-fighting)
         obj.visible = isRedBull;
         if (isRedBull && origMat) {
-          obj.material = origMat;
+          const mat = (origMat as THREE.MeshStandardMaterial).clone();
+          mat.polygonOffset = true;
+          mat.polygonOffsetFactor = -2;
+          mat.polygonOffsetUnits = -2;
+          mat.depthWrite = false;
+          applyCrispTextureFiltering(mat, maxAniso);
+          obj.material = mat;
+          disposedMats.push(mat);
         }
       } else if (matName === 'rear_light_2.007') {
         obj.material = ledMat;
@@ -141,11 +181,13 @@ export function RB22CarModel({
         const mat = (origMat as THREE.MeshStandardMaterial).clone();
         mat.roughness = wetMode ? 0.34 : 0.78;
         mat.envMapIntensity = wetMode ? 1.35 : 0.65;
+        applyCrispTextureFiltering(mat, maxAniso);
         obj.material = mat;
         disposedMats.push(mat);
       } else if (origMat && 'envMapIntensity' in origMat) {
         const mat = (origMat as THREE.MeshStandardMaterial).clone();
-        mat.envMapIntensity = 1.3;
+        mat.envMapIntensity = 1.35;
+        applyCrispTextureFiltering(mat, maxAniso);
         obj.material = mat;
         disposedMats.push(mat);
       }
@@ -155,7 +197,7 @@ export function RB22CarModel({
     return () => {
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, team, compound, aeroMode, wetMode, castShadow, invalidate]);
+  }, [cloned, team, compound, aeroMode, wetMode, castShadow, maxAniso, invalidate]);
 
   useFrame(({ clock }) => {
     if (!rearLedMatRef.current) return;

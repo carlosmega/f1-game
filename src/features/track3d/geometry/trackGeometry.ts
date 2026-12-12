@@ -13,12 +13,14 @@ export function buildTrackStripGeometry(
   metersPerTileV: number,
   uTilesAcross = 1,
   onlyOnCorners = false,
-  applyBanking = true
+  applyBanking = true,
+  applyBrakingTint = false
 ): THREE.BufferGeometry {
   const n = samples.length;
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
 
   const totalLoopDist =
@@ -51,6 +53,10 @@ export function buildTrackStripGeometry(
     );
     normals.push(0, 1, 0, 0, 1, 0);
     uvs.push(0, v, uTilesAcross, v);
+    if (applyBrakingTint) {
+      const shade = 1.0 - s.brakingWeight * 0.2;
+      colors.push(shade, shade, shade, shade, shade, shade);
+    }
 
     if (i < n) {
       const next = samples[(i + 1) % n];
@@ -69,6 +75,9 @@ export function buildTrackStripGeometry(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (applyBrakingTint) {
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  }
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -168,7 +177,7 @@ export function build3DBeveledKerbGeometry(
       : 1;
 
   const width = outerMag - innerMag;
-  // Local profile along magnitude from centerline: [mag, y, u]
+  // Local profile along magnitude from centerline: [mag, yFull, u]
   const profile: Array<[number, number, number]> = [
     [innerMag, 0.08, 0.0],
     [innerMag + width * 0.16, 0.148, 0.16],
@@ -181,12 +190,15 @@ export function build3DBeveledKerbGeometry(
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
     const bankSin = Math.sin(s.bankAngle);
+    const kw = sideSign > 0 ? s.kerbWeightR : s.kerbWeightL;
 
     // Order vertices strictly from smaller offset (-rx) to larger offset (+rx) for upward (+Y) winding
     const ordered = sideSign > 0 ? profile : [...profile].reverse();
     for (let c = 0; c < cols; c++) {
-      const [mag, py, pu] = ordered[c];
+      const [mag, pyFull, pu] = ordered[c];
       const eff = clampLateralOffset(s, sideSign * mag);
+      // Smoothly ramp kerb crown height up from flush asphalt (0.074m) -> full 3D bevel -> flush taper
+      const py = 0.074 + (pyFull - 0.074) * kw;
       positions.push(
         s.x + s.rx * eff,
         s.y + py - eff * bankSin,
@@ -197,9 +209,8 @@ export function build3DBeveledKerbGeometry(
 
     if (i < n) {
       const next = samples[(i + 1) % n];
-      const onCorner =
-        Math.abs(s.signedCurvature) > 0.0046 || Math.abs(next.signedCurvature) > 0.0046;
-      if (onCorner) {
+      const nextKw = sideSign > 0 ? next.kerbWeightR : next.kerbWeightL;
+      if (kw > 0.025 || nextKw > 0.025) {
         for (let c = 0; c < cols - 1; c++) {
           const a = i * cols + c;
           const b = a + 1;
@@ -282,7 +293,8 @@ export function buildApexRacingGrooveGeometry(
 
 /**
  * Builds a continuous 4-ring sculpted organic hillside terrain mesh textured with real Poly Haven grass
- * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally!
+ * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally,
+ * with a non-adjacent track-clearance guard so embankments NEVER clip onto nearby hairpin/chicane asphalt!
  */
 export function buildOrganicEmbankmentGeometry(
   samples: HighResTrackSample[],
@@ -303,6 +315,8 @@ export function buildOrganicEmbankmentGeometry(
         Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
       : 1;
 
+  const minClearSq = 13.5 * 13.5;
+
   // Natural ambient occlusion & sunlit hillside tinting (multiplies with Poly Haven grass texture)
   const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#85967a');
   const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#c8d4ba');
@@ -310,7 +324,8 @@ export function buildOrganicEmbankmentGeometry(
   const tmpCol = new THREE.Color();
 
   for (let i = 0; i <= n; i++) {
-    const s = samples[i % n];
+    const idx = i % n;
+    const s = samples[idx];
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / 18.0;
     const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
@@ -331,17 +346,35 @@ export function buildOrganicEmbankmentGeometry(
     const y1 = Math.max(groundY + 0.05, topY * 0.68 + groundY * 0.32 + hillUndulation * 0.45);
     const y2 = Math.max(groundY + 0.02, topY * 0.22 + groundY * 0.78 + hillUndulation * 0.25);
 
-    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color }> = [
-      { off: effEdge, y: topY, u: 0, col: colWallAO },
-      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill },
-      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill },
-      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow },
+    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color; isInnerEdge: boolean }> = [
+      { off: effEdge, y: topY, u: 0, col: colWallAO, isInnerEdge: true },
+      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill, isInnerEdge: false },
+      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill, isInnerEdge: false },
+      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow, isInnerEdge: false },
     ];
 
     const ordered = sideSign > 0 ? ringSpecs : [...ringSpecs].reverse();
     for (let c = 0; c < cols; c++) {
       const r = ordered[c];
-      positions.push(s.x + s.rx * r.off, r.y, s.z + s.rz * r.off);
+      const vx = s.x + s.rx * r.off;
+      const vz = s.z + s.rz * r.off;
+      let vy = r.y;
+
+      // Guard outer embankment rings so they NEVER rise above any non-adjacent hairpin/chicane asphalt
+      if (!r.isInnerEdge) {
+        for (let j = 0; j < n; j += 4) {
+          const wrapDiff = Math.min(Math.abs(j - idx), n - Math.abs(j - idx));
+          if (wrapDiff < 22) continue;
+          const other = samples[j];
+          const dx = vx - other.x;
+          const dz = vz - other.z;
+          if (dx * dx + dz * dz < minClearSq) {
+            vy = Math.min(vy, other.y - 0.38);
+          }
+        }
+      }
+
+      positions.push(vx, vy, vz);
       uvs.push(r.u, v);
       // Subtle organic patchiness across the hillside
       const patch = 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);

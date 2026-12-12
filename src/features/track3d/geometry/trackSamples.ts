@@ -23,6 +23,11 @@ export interface HighResTrackSample {
   /** Smooth 0..1 organic envelope for outside-corner runoff & gravel trap widening on -rx (left) and +rx (right) */
   outsideWeightL: number;
   outsideWeightR: number;
+  /** Smooth 0..1 tapered height envelope for 3D beveled kerbs on left (-rx) and right (+rx) */
+  kerbWeightL: number;
+  kerbWeightR: number;
+  /** Smooth 0..1 heavy braking-zone rubber darkening weight approaching corners */
+  brakingWeight: number;
   /** Per-sample organic boundary offsets (positive magnitudes from centerline) */
   runoffEndL: number;
   runoffEndR: number;
@@ -89,6 +94,9 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
       maxRightOffset: 19.5,
       outsideWeightL: 0,
       outsideWeightR: 0,
+      kerbWeightL: 0,
+      kerbWeightR: 0,
+      brakingWeight: 0,
       runoffEndL: isStreet ? 6.02 : 7.1,
       runoffEndR: isStreet ? 6.02 : 7.1,
       gravelEndL: isStreet ? 6.02 : 7.1,
@@ -139,11 +147,24 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   // Compute organic cosine-smoothed outside-corner weights so gravel traps & barriers blossom naturally ONLY on corners!
   const rawOutL = new Float32Array(count);
   const rawOutR = new Float32Array(count);
+  const rawKerbL = new Float32Array(count);
+  const rawKerbR = new Float32Array(count);
+  const rawBrake = new Float32Array(count);
   for (let i = 0; i < count; i++) {
     const c = out[i].signedCurvature;
+    const absC = Math.abs(c);
     // Turning toward +rx (c > 0) puts LEFT (-rx) on the outside; turning toward -rx (c < 0) puts RIGHT (+rx) on the outside
     if (c > 0.0045) rawOutL[i] = Math.min(1, (c - 0.0045) / 0.018);
     if (c < -0.0045) rawOutR[i] = Math.min(1, (-c - 0.0045) / 0.018);
+    // Kerbs sit on inside apex AND outside exit of corners; asymmetric weights look authentic
+    if (absC > 0.0042) {
+      const kStr = Math.min(1, (absC - 0.0042) / 0.006);
+      rawKerbL[i] = c < 0 ? kStr : kStr * 0.92;
+      rawKerbR[i] = c > 0 ? kStr : kStr * 0.92;
+    }
+    if (absC > 0.009) {
+      rawBrake[i] = Math.min(1, (absC - 0.009) / 0.018);
+    }
   }
 
   // Asymmetric braking-zone bell filter: swells early on corner entry (-18 samples) & tapers gracefully on exit (+12 samples)
@@ -166,6 +187,36 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     const smoothR = sR * sR * (3 - 2 * sR);
     out[i].outsideWeightL = smoothL;
     out[i].outsideWeightR = smoothR;
+
+    // Smooth 7-sample kerb ramp (eliminates abrupt vertical cutoffs at corner entry & exit!)
+    let kAccL = 0;
+    let kAccR = 0;
+    let kWSum = 0;
+    for (let k = -6; k <= 6; k++) {
+      const u = (k + 6) / 12;
+      const w = 0.5 - 0.5 * Math.cos(u * Math.PI * 2);
+      const idx = (i + k + count) % count;
+      kAccL += rawKerbL[idx] * w;
+      kAccR += rawKerbR[idx] * w;
+      kWSum += w;
+    }
+    const kl = Math.min(1, (kAccL / (kWSum || 1)) * 1.35);
+    const kr = Math.min(1, (kAccR / (kWSum || 1)) * 1.35);
+    out[i].kerbWeightL = kl * kl * (3 - 2 * kl);
+    out[i].kerbWeightR = kr * kr * (3 - 2 * kr);
+
+    // Braking-zone rubber darkening ahead of corner apexes (+2 to +18 samples ahead)
+    let bAcc = 0;
+    let bWSum = 0;
+    for (let k = 2; k <= 18; k++) {
+      const u = (k - 2) / 16;
+      const w = Math.sin(u * Math.PI);
+      const idx = (i + k) % count;
+      bAcc += rawBrake[idx] * w;
+      bWSum += w;
+    }
+    const bw = Math.min(1, (bAcc / (bWSum || 1)) * 1.65);
+    out[i].brakingWeight = bw * bw * (3 - 2 * bw);
 
     if (isStreet) {
       // Monaco street walls hug tightly, widening slightly only at escape pockets

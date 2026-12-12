@@ -1,1 +1,62 @@
-# f1-game
+# APEX 26 — Simulador de Estrategia de Fórmula 1 (PWA Multiplataforma)
+
+Simulador táctico de estrategia de Fórmula 1 basado en el **Reglamento F1 2026**, diseñado como **PWA offline-first** para iOS (Safari), Android (Chrome) y escritorio, listo para desplegarse en **Cloudflare Pages** (\$0/mes) y preparado para empaquetado nativo futuro en **App Store (Capacitor 8)** y **Google Play (TWA / Bubblewrap)**.
+
+## Características Implementadas
+
+- **Motor Físico F1 2026 en Web Worker** ([`src/engine/physics.ts`](src/engine/physics.ts), [`src/engine/raceSimulator.ts`](src/engine/raceSimulator.ts), [`src/worker/sim.worker.ts`](src/worker/sim.worker.ts)):
+  - **Aerodinámica Activa (Modo Z / Modo X)**: Conmutación automática por rectas/curvas con restricción FIA en lluvia intensa y control manual desde el muro de boxes.
+  - **Energía Híbrida 350kW + Botón Override**: Gestión de recarga/despliegue de batería MGU-K y activación táctica de Override cuando el piloto está a < 1.0s del rival.
+  - **Degradación Térmica y Mecánica Diferenciada**: Ventanas óptimas de temperatura por compuesto (Blando C5, Medio C3, Duro C1, Intermedio, Lluvia Extrema), curva *cliff*, aire sucio (< 1.6s), combustible y penalizaciones de humedad.
+  - **Eventos de Carrera**: Safety Car (SC), Virtual Safety Car (VSC), paradas en boxes con *double-stack*, proyecciones en vivo de salida de boxes y radar meteorológico por tramos.
+- **Motor Predictivo Monte Carlo** ([`src/engine/monteCarlo.ts`](src/engine/monteCarlo.ts)):
+  - Simula cientos de escenarios estocásticos dentro del Web Worker sin bloquear los 60 fps para estimar ventanas óptimas de parada, compuesto recomendado y probabilidad de *undercut* / *overcut*.
+- **Presentación Híbrida 3D + 2D con Disciplina iOS**:
+  - **Vista 3D** ([`src/components/TrackScene3D.tsx`](src/components/TrackScene3D.tsx)): Three.js + React Three Fiber v9, `dpr={[1, 2]}`, `InstancedMesh` para los 20 monoplazas, lluvia y entorno, mutación directa de `refs` en `useFrame` (sin `setState`).
+  - **Coreografía Theatre.js** ([`src/choreography/theatre.ts`](src/choreography/theatre.ts)): `@theatre/core` (Apache-2.0) en producción para barridos de parrilla, pit stops y garaje; `@theatre/studio` (AGPL-3.0) importado dinámicamente solo en desarrollo (`import.meta.env.DEV`) y excluido del build final.
+  - **Garaje 3D** ([`src/components/Garage3D.tsx`](src/components/Garage3D.tsx)): Inspección interactiva del monoplaza 2026 con `frameloop="demand"` y prueba en vivo de alerones Modo Z / Modo X.
+  - **Vista Táctica 2D** ([`src/components/TacticalMap2D.tsx`](src/components/TacticalMap2D.tsx)): HTML5 Canvas 2D ultrarrápido con proyección de salida de boxes y modo ahorro de batería.
+- **Telemetría uPlot, Editor de Ligas y Persistencia Offline-First**:
+  - Gráficas en vivo en Canvas 2D con **uPlot** ([`src/components/TelemetryPanel.tsx`](src/components/TelemetryPanel.tsx)).
+  - **Editor de Temporadas y Ligas Personalizadas** ([`src/components/LeagueEditor.tsx`](src/components/LeagueEditor.tsx)): Personaliza el calendario de rondas, escuderías, colores, ritmo de chasis y estadísticas de los 20 pilotos, con exportación/importación en JSON.
+  - **Dexie.js (IndexedDB)** + respaldo completo **Exportar / Importar JSON** ([`src/storage/db.ts`](src/storage/db.ts)) y caché offline Workbox con **vite-plugin-pwa**.
+  - **Respuesta Háptica Multiplataforma** ([`src/utils/haptics.ts`](src/utils/haptics.ts)): Usa `Capacitor.Plugins.Haptics` automáticamente en iOS nativo y Web Vibration API en Android PWA.
+
+## Comandos
+
+```bash
+npm install        # Instalar dependencias
+npm run dev        # Servidor de desarrollo (incluye acceso opcional a @theatre/studio)
+npm test           # Ejecutar suite de pruebas unitarias en Vitest
+npm run build      # Compilación TypeScript + bundle de producción PWA en dist/
+npm run preview    # Previsualizar el build de producción localmente
+```
+
+## Despliegue en Cloudflare Pages (\$0/mes)
+
+1. Conecta este repositorio en **Cloudflare Pages**.
+2. Configura:
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+3. Incluye [`public/_headers`](public/_headers) con cabeceras optimizadas para el Service Worker (`/sw.js` sin caché) y activos inmutables (`/assets/*`). Todos los activos generados en `dist/` pesan en conjunto ~1.55 MiB (muy por debajo del límite de 25 MiB por archivo).
+
+## Empaquetado Nativo Futuro (Tiendas Oficiales)
+
+### iOS App Store (Capacitor 8)
+El archivo [`capacitor.config.ts`](capacitor.config.ts) está configurado para servir el 100% de la aplicación desde `dist/` de forma local (cumpliendo la Regla 4.2 de Apple) y conectar vibración háptica nativa:
+
+```bash
+npm install @capacitor/core @capacitor/haptics
+npm install -D @capacitor/cli @capacitor/ios
+npm run build
+npx cap add ios && npx cap sync ios && npx cap open ios
+```
+
+### Google Play (Android TWA / Bubblewrap)
+Los archivos [`twa-manifest.json`](twa-manifest.json) y [`public/.well-known/assetlinks.json`](public/.well-known/assetlinks.json) dejan lista la plantilla de Trusted Web Activity:
+
+1. Actualiza el dominio de Cloudflare Pages en `twa-manifest.json` y tu huella `SHA-256` en `public/.well-known/assetlinks.json`.
+2. Genera el bundle `.aab` para Google Play con Bubblewrap:
+```bash
+npx @bubblewrap/cli build
+```

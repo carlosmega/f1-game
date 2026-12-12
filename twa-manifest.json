@@ -1,0 +1,32 @@
+{
+  "packageId": "com.apex26.f1strategy.twa",
+  "host": "apex26-f1.pages.dev",
+  "name": "APEX 26 — Estrategia F1",
+  "launcherName": "APEX 26 F1",
+  "display": "standalone",
+  "themeColor": "#0B0E14",
+  "themeColorDark": "#090C12",
+  "navigationColor": "#090C12",
+  "navigationColorDark": "#090C12",
+  "navigationDividerColor": "#171E2C",
+  "navigationDividerColorDark": "#171E2C",
+  "backgroundColor": "#090C12",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "https://apex26-f1.pages.dev/pwa-icon.svg",
+  "maskableIconUrl": "https://apex26-f1.pages.dev/pwa-icon.svg",
+  "splashScreenFadeOutDuration": 250,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "apex26"
+  },
+  "appVersionName": "2.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://apex26-f1.pages.dev/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "orientation": "default",
+  "fingerprints": []
+}

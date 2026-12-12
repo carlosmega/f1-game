@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0b0e14" />
+  <path d="M88 338 L192 152 L286 152 L182 338 Z" fill="#e10600" />
+  <path d="M238 338 L302 224 L424 224 L394 276 L328 276 L294 338 Z" fill="#f8fafc" />
+  <rect x="88" y="366" width="336" height="14" rx="7" fill="#00d2be" />
+  <text x="256" y="428" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="44" letter-spacing="8" fill="#cbd5e1">APEX 26</text>
+</svg>

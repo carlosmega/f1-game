@@ -38,6 +38,17 @@ export function useRB22LodGLTF() {
   });
 }
 
+/**
+ * Far LOD of the RB22 (`f1-2026-rb22-far.glb`, ~21K tris, 512px textures) for rival cars far
+ * from the camera. Generated from the track LOD with gltf-transform weld + simplify + resize.
+ * Derived from "2026 Redbull RB22" by Tyler_Dave (Sketchfab), licensed under CC BY 4.0.
+ */
+export function useRB22FarGLTF() {
+  return useLoader(GLTFLoader, '/models/f1-2026-rb22-far.glb', (loader) => {
+    loader.setMeshoptDecoder(MeshoptDecoder);
+  });
+}
+
 export interface RB22CarInstanceProps {
   team: TeamDefinition;
   compound: TyreCompound;

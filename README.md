@@ -49,6 +49,20 @@ Decisiones clave:
 
 CI (GitHub Actions) ejecuta lint, pruebas y build en cada push a `main` y en cada PR.
 
+## Calidad gráfica y rendimiento
+
+El selector de calidad (Ajustes) aplica perfiles reales definidos en `src/features/track3d/constants.ts`:
+
+| Perfil | DPR | Sombras | Post-procesado | LOD lejano a partir de |
+|---|---|---|---|---|
+| ULTRA | 1–2 | Suaves, mapa 2048, ±64 m | AO (N8AO) + bloom + tone mapping Neutral + SMAA + viñeta | 70 m |
+| STANDARD | 1–1.5 | Suaves, mapa 1024, ±44 m | Bloom + tone mapping + SMAA + viñeta | 45 m |
+| SAVER | 1–1.25 | No | No (MSAA nativo desactivado) | 25 m |
+
+Las GPUs por software (SwiftShader/llvmpipe) siempre usan SAVER con DPR 1. Los rivales fuera de cámara no se dibujan (culling por frustum con instancias compactadas) y los lejanos usan `f1-2026-rb22-far.glb` (~21K tris).
+
+Añade `?perf` a la URL para ver un HUD con FPS, DPR, draw calls y triángulos por frame.
+
 ## Comandos
 
 ```bash

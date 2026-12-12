@@ -4,13 +4,15 @@ import * as THREE from 'three';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import type { AppSettings, Roster, SimSpeed } from '../../domain/types';
 import type { SimWorkerClient } from '../../sim/simClient';
-import { type GraphicsQuality } from './constants';
+import { getQualityProfile, type GraphicsQuality } from './constants';
 import { WebGLErrorBoundary, SilentPropBoundary } from './scene/boundaries';
 import { buildHighResTrackSamples } from './geometry/trackSamples';
 import { CircuitEnvironment } from './scene/CircuitEnvironment';
 import { RacingCarsRB22Instanced } from './scene/RacingCars';
 import { BroadcastCameraAndAtmosphere } from './scene/BroadcastCamera';
 import { detectSoftwareWebGLSync } from './webgl';
+import { PostEffects } from './scene/PostEffects';
+import { PerfHud, usePerfHudEnabled } from './scene/PerfHud';
 import { CircuitHorizon3D } from './scene/CircuitHorizon3D';
 import { CircuitModularArchitectureGLB } from './scene/CircuitArchitecture';
 
@@ -44,20 +46,28 @@ export function TrackScene3D({
   const samples = useMemo(() => buildHighResTrackSamples(circuit), [circuit]);
   const isSoftware = useMemo(() => detectSoftwareWebGLSync(), []);
   const quality: GraphicsQuality = graphicsQuality ?? (batterySaver ? 'SAVER' : 'ULTRA');
-  const shadowsEnabled = quality !== 'SAVER' && !isSoftware;
+  const profile = useMemo(() => getQualityProfile(quality, isSoftware), [quality, isSoftware]);
+  const withComposer = profile.postFx !== 'off';
+  const perfHud = usePerfHudEnabled();
 
   return (
     <div className="viewport-canvas-wrap">
       <WebGLErrorBoundary onFallback={onFallback2D}>
         <Canvas
-          shadows={shadowsEnabled}
+          // Remount when the composer is toggled: the GL context attributes differ.
+          key={withComposer ? 'fx' : 'plain'}
+          shadows={profile.shadows ? 'soft' : false}
+          flat={withComposer}
           frameloop={paused ? 'demand' : 'always'}
-          dpr={isSoftware ? 1 : quality === 'SAVER' ? [1, 1.35] : [1, 2]}
+          dpr={profile.dpr}
           camera={{ position: [0, 32, 48], fov: 45, near: 0.5, far: 2400 }}
           gl={{
-            antialias: quality !== 'SAVER',
+            // With post-processing, SMAA replaces native MSAA and tone mapping moves to the
+            // end of the effect chain (AgX), so the renderer itself outputs linear HDR.
+            antialias: !withComposer && quality !== 'SAVER',
+            stencil: false,
             powerPreference: quality === 'SAVER' ? 'low-power' : 'high-performance',
-            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMapping: withComposer ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.04,
           }}
         >
@@ -68,7 +78,7 @@ export function TrackScene3D({
             selectedDriverId={selectedDriverId}
             cameraMode={cameraMode}
             simSpeed={simSpeed}
-            graphicsQuality={quality}
+            profile={profile}
           />
           <Suspense fallback={null}>
             <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
@@ -91,10 +101,13 @@ export function TrackScene3D({
               samples={samples}
               selectedDriverId={selectedDriverId}
               simSpeed={simSpeed}
-              shadowsEnabled={shadowsEnabled}
+              shadowsEnabled={profile.shadows}
+              farLodDistance={profile.farLodDistance}
               roster={roster}
             />
           </Suspense>
+          {withComposer && <PostEffects mode={profile.postFx === 'full' ? 'full' : 'lite'} />}
+          {perfHud && <PerfHud quality={quality} />}
         </Canvas>
       </WebGLErrorBoundary>
     </div>

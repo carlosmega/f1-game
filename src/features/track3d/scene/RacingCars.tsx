@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { findTeam } from '../../../domain/roster/roster';
 import type { CircuitDefinition, Roster, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
-import { RB22CarModel, useRB22LodGLTF } from '../../../shared/models/RB22CarModel';
+import { RB22CarModel, useRB22FarGLTF, useRB22LodGLTF } from '../../../shared/models/RB22CarModel';
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
@@ -21,6 +21,82 @@ interface RB22LodMeshEntry {
 }
 
 /**
+ * Flattens an RB22 GLB into per-mesh instancing entries, replacing the paint/accent/LED
+ * materials with team-tintable versions (colour comes from the per-instance colour attribute).
+ */
+function buildRB22Entries(scene: THREE.Object3D, maxAniso: number, keyPrefix: string): RB22LodMeshEntry[] {
+  scene.updateMatrixWorld(true);
+  const entries: RB22LodMeshEntry[] = [];
+
+  scene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    const srcStd = origMat instanceof THREE.MeshStandardMaterial ? origMat : null;
+    const matName = origMat?.name ?? '';
+
+    let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
+    let material: THREE.Material;
+
+    if (matName === 'redbull_paint.007') {
+      colorRole = 'paint';
+      if (srcStd?.normalMap) {
+        srcStd.normalMap.anisotropy = maxAniso;
+        srcStd.normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+      }
+      material = new THREE.MeshPhysicalMaterial({
+        color: '#ffffff',
+        roughness: 0.18,
+        metalness: 0.44,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.08,
+        normalMap: srcStd?.normalMap ?? null,
+        envMapIntensity: 1.55,
+      });
+    } else if (matName === 'redbull_color.005') {
+      colorRole = 'accent';
+      material = new THREE.MeshPhysicalMaterial({
+        color: '#ffffff',
+        roughness: 0.16,
+        metalness: 0.48,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.08,
+        envMapIntensity: 1.5,
+      });
+    } else if (matName === 'rear_light_2.007') {
+      colorRole = 'led';
+      material = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
+    } else {
+      const clonedMat = (origMat as THREE.MeshStandardMaterial).clone();
+      if ('envMapIntensity' in clonedMat) {
+        clonedMat.envMapIntensity = 1.3;
+      }
+      for (const tex of [
+        clonedMat.map,
+        clonedMat.normalMap,
+        clonedMat.roughnessMap,
+        clonedMat.metalnessMap,
+      ]) {
+        if (!tex) continue;
+        tex.anisotropy = maxAniso;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+      }
+      material = clonedMat;
+    }
+
+    entries.push({
+      key: `${keyPrefix}${obj.name}_${entries.length}`,
+      geometry: obj.geometry,
+      material,
+      worldMatrix: obj.matrixWorld.clone(),
+      colorRole,
+    });
+  });
+
+  return entries;
+}
+
+/**
  * ALL 20 CARS ON TRACK using the real artist-sculpted RB22 2026 GLB (`f1-2026-rb22-lod.glb`)
  * via unified GPU InstancedMesh, complete with glossy Driver Helmets + Dark Mirrored Visors,
  * real sun shadows on hardware GPUs, 60 FPS velocity-extrapolated motion, and 3D hill/bank dynamics!
@@ -33,6 +109,7 @@ export function RacingCarsRB22Instanced({
   simSpeed,
   shadowsEnabled,
   roster,
+  farLodDistance = 45,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
@@ -41,6 +118,8 @@ export function RacingCarsRB22Instanced({
   simSpeed: SimSpeed;
   shadowsEnabled: boolean;
   roster: Roster;
+  /** Camera distance (world units) beyond which rivals switch to the ~21K-tri far LOD. */
+  farLodDistance?: number;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -49,6 +128,7 @@ export function RacingCarsRB22Instanced({
     [shadowsEnabled, gl]
   );
   const lodGltf = useRB22LodGLTF();
+  const farGltf = useRB22FarGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
   const selectedTeam = useMemo(() => {
@@ -65,86 +145,29 @@ export function RacingCarsRB22Instanced({
     );
   }, [samples]);
 
-  const lodEntries = useMemo<RB22LodMeshEntry[]>(() => {
-    lodGltf.scene.updateMatrixWorld(true);
-    const entries: RB22LodMeshEntry[] = [];
-
-    lodGltf.scene.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-      const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-      const srcStd = origMat instanceof THREE.MeshStandardMaterial ? origMat : null;
-      const matName = origMat?.name ?? '';
-
-      let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
-      let material: THREE.Material;
-
-      if (matName === 'redbull_paint.007') {
-        colorRole = 'paint';
-        if (srcStd?.normalMap) {
-          srcStd.normalMap.anisotropy = maxAniso;
-          srcStd.normalMap.minFilter = THREE.LinearMipmapLinearFilter;
-        }
-        material = new THREE.MeshPhysicalMaterial({
-          color: '#ffffff',
-          roughness: 0.18,
-          metalness: 0.44,
-          clearcoat: 0.85,
-          clearcoatRoughness: 0.08,
-          normalMap: srcStd?.normalMap ?? null,
-          envMapIntensity: 1.55,
-        });
-      } else if (matName === 'redbull_color.005') {
-        colorRole = 'accent';
-        material = new THREE.MeshPhysicalMaterial({
-          color: '#ffffff',
-          roughness: 0.16,
-          metalness: 0.48,
-          clearcoat: 0.85,
-          clearcoatRoughness: 0.08,
-          envMapIntensity: 1.5,
-        });
-      } else if (matName === 'rear_light_2.007') {
-        colorRole = 'led';
-        material = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
-      } else {
-        const clonedMat = (origMat as THREE.MeshStandardMaterial).clone();
-        if ('envMapIntensity' in clonedMat) {
-          clonedMat.envMapIntensity = 1.3;
-        }
-        for (const tex of [
-          clonedMat.map,
-          clonedMat.normalMap,
-          clonedMat.roughnessMap,
-          clonedMat.metalnessMap,
-        ]) {
-          if (!tex) continue;
-          tex.anisotropy = maxAniso;
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.magFilter = THREE.LinearFilter;
-        }
-        material = clonedMat;
-      }
-
-      entries.push({
-        key: `${obj.name}_${entries.length}`,
-        geometry: obj.geometry,
-        material,
-        worldMatrix: obj.matrixWorld.clone(),
-        colorRole,
-      });
-    });
-
-    return entries;
-  }, [lodGltf.scene, maxAniso]);
+  const lodEntries = useMemo(
+    () => buildRB22Entries(lodGltf.scene, maxAniso, 'near_'),
+    [lodGltf.scene, maxAniso]
+  );
+  const farEntries = useMemo(
+    () => buildRB22Entries(farGltf.scene, maxAniso, 'far_'),
+    [farGltf.scene, maxAniso]
+  );
 
   useEffect(() => {
     return () => {
       lodEntries.forEach((e) => e.material.dispose());
     };
   }, [lodEntries]);
+  useEffect(() => {
+    return () => {
+      farEntries.forEach((e) => e.material.dispose());
+    };
+  }, [farEntries]);
 
   const heroGroupRef = useRef<THREE.Group | null>(null);
   const instRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
+  const farInstRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
   const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
   const visorsRef = useRef<THREE.InstancedMesh | null>(null);
   const shadowsRef = useRef<THREE.InstancedMesh | null>(null);
@@ -164,7 +187,11 @@ export function RacingCarsRB22Instanced({
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
-  const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
+  const frustum = useMemo(() => new THREE.Frustum(), []);
+  const projScreen = useMemo(() => new THREE.Matrix4(), []);
+  const cullSphere = useMemo(() => new THREE.Sphere(new THREE.Vector3(), 4.5 * CAR_SCALE), []);
+  const farLodSqRef = useRef(farLodDistance * farLodDistance);
+  farLodSqRef.current = farLodDistance * farLodDistance;
   const helmetLocalMat = useMemo(() => {
     const m = new THREE.Matrix4();
     m.compose(
@@ -206,9 +233,20 @@ export function RacingCarsRB22Instanced({
   );
   const colorTmp = useMemo(() => new THREE.Color(), []);
 
-  useFrame(({ clock }, delta) => {
+  useFrame(({ clock, camera }, delta) => {
     const state = simClient.latestFrame;
     if (!state || !shadowsRef.current || samples.length === 0) return;
+
+    // Real culling: only visible rivals are written (compacted into slots 0..k-1) and
+    // `count` is trimmed, so off-screen cars cost zero vertices instead of scale-0 draws.
+    camera.updateMatrixWorld();
+    projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(projScreen);
+    const camPos = camera.position;
+    const farSq = farLodSqRef.current;
+    let nearCount = 0;
+    let farCount = 0;
+    let riderCount = 0;
 
     const cars = state.cars;
     const clampedDt = Math.min(0.05, delta);
@@ -348,65 +386,80 @@ export function RacingCarsRB22Instanced({
         heroGroupRef.current.quaternion.copy(quat);
       }
 
-      // 2. Instanced Driver Helmet + Mirrored Visor for the 19 rival cars (Hero car includes its own driver)
-      if (helmetsRef.current && visorsRef.current) {
-        if (useHeroMesh) {
-          helmetsRef.current.setMatrixAt(i, zeroMat);
-          visorsRef.current.setMatrixAt(i, zeroMat);
-        } else {
-          finalMat.multiplyMatrices(carMat, helmetLocalMat);
-          helmetsRef.current.setMatrixAt(i, finalMat);
-          colorTmp.set(car.teamAccent);
-          helmetsRef.current.setColorAt(i, colorTmp);
+      if (useHeroMesh) continue;
 
-          finalMat.multiplyMatrices(carMat, visorLocalMat);
-          visorsRef.current.setMatrixAt(i, finalMat);
-        }
+      cullSphere.center.set(cx, cy, cz);
+      if (!frustum.intersectsSphere(cullSphere)) continue;
+
+      // 2. Instanced Driver Helmet + Mirrored Visor for visible rival cars (Hero car includes its own driver)
+      if (helmetsRef.current && visorsRef.current) {
+        finalMat.multiplyMatrices(carMat, helmetLocalMat);
+        helmetsRef.current.setMatrixAt(riderCount, finalMat);
+        colorTmp.set(car.teamAccent);
+        helmetsRef.current.setColorAt(riderCount, colorTmp);
+
+        finalMat.multiplyMatrices(carMat, visorLocalMat);
+        visorsRef.current.setMatrixAt(riderCount, finalMat);
+        riderCount++;
       }
 
       const blink = state.trackWetness > 20 && Math.sin(clock.elapsedTime * 11 + i) > 0;
 
-      // 3. 19 rival cars via smooth-normal RB22 LOD InstancedMeshes (selected slot hidden when Hero is active)
-      for (let m = 0; m < lodEntries.length; m++) {
-        const inst = instRefs.current[m];
+      // 3. Rival chassis: near LOD (55K tris) close to camera, far LOD (21K tris) beyond farLodDistance
+      const dx = cx - camPos.x;
+      const dy = cy - camPos.y;
+      const dz = cz - camPos.z;
+      const useFar = dx * dx + dy * dy + dz * dz > farSq;
+      const entries = useFar ? farEntries : lodEntries;
+      const refs = useFar ? farInstRefs.current : instRefs.current;
+      const slot = useFar ? farCount++ : nearCount++;
+
+      for (let m = 0; m < entries.length; m++) {
+        const inst = refs[m];
         if (!inst) continue;
-
-        if (useHeroMesh) {
-          inst.setMatrixAt(i, zeroMat);
-          continue;
-        }
-
-        const entry = lodEntries[m];
+        const entry = entries[m];
         finalMat.multiplyMatrices(carMat, entry.worldMatrix);
-        inst.setMatrixAt(i, finalMat);
+        inst.setMatrixAt(slot, finalMat);
 
         if (entry.colorRole === 'paint') {
           colorTmp.set(car.teamColor);
-          inst.setColorAt(i, colorTmp);
+          inst.setColorAt(slot, colorTmp);
         } else if (entry.colorRole === 'accent') {
           colorTmp.set(car.teamAccent);
-          inst.setColorAt(i, colorTmp);
+          inst.setColorAt(slot, colorTmp);
         } else if (entry.colorRole === 'led') {
           colorTmp.set(car.overrideActive ? '#38bdf8' : blink ? '#ff1e1e' : '#b91c1c');
-          inst.setColorAt(i, colorTmp);
+          inst.setColorAt(slot, colorTmp);
         }
       }
     }
 
     shadowsRef.current.instanceMatrix.needsUpdate = true;
     if (helmetsRef.current) {
+      helmetsRef.current.count = riderCount;
+      helmetsRef.current.visible = riderCount > 0;
       helmetsRef.current.instanceMatrix.needsUpdate = true;
       if (helmetsRef.current.instanceColor) helmetsRef.current.instanceColor.needsUpdate = true;
     }
     if (visorsRef.current) {
+      visorsRef.current.count = riderCount;
+      visorsRef.current.visible = riderCount > 0;
       visorsRef.current.instanceMatrix.needsUpdate = true;
     }
-    for (let m = 0; m < lodEntries.length; m++) {
-      const inst = instRefs.current[m];
-      if (!inst) continue;
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    }
+    const flush = (refs: Array<THREE.InstancedMesh | null>, n: number, count: number) => {
+      for (let m = 0; m < n; m++) {
+        const inst = refs[m];
+        if (!inst) continue;
+        inst.count = count;
+        // Hidden meshes skip program/uniform setup entirely, not just the zero-instance draw.
+        inst.visible = count > 0;
+        if (count === 0) continue;
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      }
+    };
+    flush(instRefs.current, lodEntries.length, nearCount);
+    flush(farInstRefs.current, farEntries.length, farCount);
 
     // 3D Pit Exit Projection beacon
     const proj = state.pitProjections[selectedRef.current];
@@ -476,6 +529,19 @@ export function RacingCarsRB22Instanced({
           frustumCulled={false}
           ref={(el) => {
             instRefs.current[idx] = el;
+          }}
+          args={[entry.geometry, entry.material, 20]}
+        />
+      ))}
+
+      {/* Distant rivals: ~21K-tri simplified RB22 (shadow casters only; receiving is invisible at range) */}
+      {farEntries.map((entry, idx) => (
+        <instancedMesh
+          key={entry.key}
+          castShadow={effectiveShadows}
+          frustumCulled={false}
+          ref={(el) => {
+            farInstRefs.current[idx] = el;
           }}
           args={[entry.geometry, entry.material, 20]}
         />

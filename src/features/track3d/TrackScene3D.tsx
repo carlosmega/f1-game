@@ -1,5 +1,6 @@
+import { PerformanceMonitor } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
-import { Suspense, useMemo } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import type { AppSettings, Roster, SimSpeed } from '../../domain/types';
@@ -50,20 +51,34 @@ export function TrackScene3D({
   const withComposer = profile.postFx !== 'off';
   const perfHud = usePerfHudEnabled();
 
+  // Adaptive resolution: PerformanceMonitor samples the real frame rate and we scale the pixel
+  // ratio between 75% of native-1x and the profile's cap. Driven through the `dpr` prop (React
+  // state) because the Canvas re-applies that prop on every render.
+  const maxDpr = useMemo(() => {
+    const [lo, hi] = Array.isArray(profile.dpr) ? profile.dpr : [profile.dpr, profile.dpr];
+    const device = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+    return Math.min(hi, Math.max(lo, device));
+  }, [profile.dpr]);
+  const [perf, setPerf] = useState({ quality, factor: 1 });
+  const perfFactor = perf.quality === quality ? perf.factor : 1; // a new tier starts at full res
+  const minDpr = Math.min(maxDpr, 0.75);
+  const dpr = Math.round((minDpr + (maxDpr - minDpr) * perfFactor) * 20) / 20;
+
   return (
     <div className="viewport-canvas-wrap">
       <WebGLErrorBoundary onFallback={onFallback2D}>
         <Canvas
           // Remount when the composer is toggled: the GL context attributes differ.
           key={withComposer ? 'fx' : 'plain'}
-          shadows={profile.shadows ? 'soft' : false}
+          // 'percentage' = PCFShadowMap (already soft). 'soft' maps to PCFSoftShadowMap, deprecated in r182.
+          shadows={profile.shadows ? 'percentage' : false}
           flat={withComposer}
           frameloop={paused ? 'demand' : 'always'}
-          dpr={profile.dpr}
+          dpr={dpr}
           camera={{ position: [0, 32, 48], fov: 45, near: 0.5, far: 2400 }}
           gl={{
-            // With post-processing, SMAA replaces native MSAA and tone mapping moves to the
-            // end of the effect chain (AgX), so the renderer itself outputs linear HDR.
+            // With post-processing, MSAA happens on the composer's buffers and tone mapping moves
+            // to the end of the effect chain, so the renderer itself outputs linear HDR.
             antialias: !withComposer && quality !== 'SAVER',
             stencil: false,
             powerPreference: quality === 'SAVER' ? 'low-power' : 'high-performance',
@@ -107,6 +122,15 @@ export function TrackScene3D({
             />
           </Suspense>
           {withComposer && <PostEffects mode={profile.postFx === 'full' ? 'full' : 'lite'} />}
+          {!isSoftware && !paused && (
+            <PerformanceMonitor
+              factor={1}
+              step={0.2}
+              bounds={(refreshRate) => (refreshRate > 90 ? [50, 85] : [45, 57])}
+              key={quality}
+              onChange={({ factor }) => setPerf({ quality, factor })}
+            />
+          )}
           {perfHud && <PerfHud quality={quality} />}
         </Canvas>
       </WebGLErrorBoundary>

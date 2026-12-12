@@ -1,8 +1,8 @@
 import { useLoader, useThree } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { CircuitDefinition, TeamDefinition } from '../../../domain/types';
 import { type HighResTrackSample } from '../geometry/trackSamples';
 import { getCrowdTexture, getTimingTowerTexture } from '../textures/proceduralTextures';

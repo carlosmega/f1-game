@@ -48,9 +48,10 @@ export function BroadcastCameraAndAtmosphere({
   speedRef.current = simSpeed;
 
   const targetPos = useMemo(() => new THREE.Vector3(), []);
+  // Reused every frame: allocating in the loop causes periodic GC frame spikes
+  const fogTarget = useMemo(() => new THREE.Color(), []);
   const lookAtPos = useMemo(() => new THREE.Vector3(), []);
   const smoothLookAt = useMemo(() => new THREE.Vector3(0, 0, 0), []);
-  const smoothCamProgRef = useRef<number | null>(null);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
 
@@ -78,11 +79,9 @@ export function BroadcastCameraAndAtmosphere({
 
   useEffect(() => {
     theatre.playGridSweep();
-    smoothCamProgRef.current = null;
   }, [circuit.id, theatre]);
 
   useEffect(() => {
-    smoothCamProgRef.current = null;
     invalidate();
   }, [cameraMode, selectedDriverId, invalidate]);
 
@@ -95,24 +94,8 @@ export function BroadcastCameraAndAtmosphere({
 
     const clampedDt = Math.min(0.05, delta);
     const activeSpeed = speedRef.current;
-    let camProg = smoothCamProgRef.current;
-    if (camProg === null || state.status !== 'RACING' || activeSpeed === 0) {
-      camProg = selected.lapProgress;
-    } else {
-      const estSpeedMps = Math.max(25, selected.speedKmh) / 3.6;
-      const estDelta = (estSpeedMps / (circuit.lengthKm * 1000)) * clampedDt * activeSpeed;
-      const predicted = (((camProg + estDelta) % 1) + 1) % 1;
-      let diff = selected.lapProgress - predicted;
-      if (diff < -0.5) diff += 1;
-      if (diff > 0.5) diff -= 1;
-      if (Math.abs(diff) > 0.14) {
-        camProg = selected.lapProgress;
-      } else {
-        const pullRate = Math.min(1, clampedDt * (10 + activeSpeed * 2.4));
-        camProg = (((predicted + diff * pullRate) % 1) + 1) % 1;
-      }
-    }
-    smoothCamProgRef.current = camProg;
+    // Same interpolated progress the car itself is drawn with, so camera and car never drift apart
+    const camProg = simClient.renderLapProgress(selected.driverId) ?? selected.lapProgress;
 
     const pose = sampleHighResPose(samples, camProg);
     const sx = pose.x;
@@ -204,7 +187,7 @@ export function BroadcastCameraAndAtmosphere({
     }
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
-      scene.fog.color.lerp(new THREE.Color(fogHex), Math.min(1, clampedDt * 1.2));
+      scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
       const targetDensity = 0.00048 + wetness * 0.0022;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }

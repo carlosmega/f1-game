@@ -179,7 +179,6 @@ export function RacingCarsRB22Instanced({
   const speedRef = useRef<SimSpeed>(simSpeed);
   speedRef.current = simSpeed;
 
-  const smoothProgMapRef = useRef(new Map<string, number>());
   const laneMapRef = useRef(new Map<string, number>());
   const prevSpeedMapRef = useRef(new Map<string, number>());
   const rollMapRef = useRef(new Map<string, number>());
@@ -273,24 +272,8 @@ export function RacingCarsRB22Instanced({
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
 
-      let smoothProg = smoothProgMapRef.current.get(car.driverId);
-      if (smoothProg === undefined || state.status !== 'RACING' || activeSpeed === 0) {
-        smoothProg = car.lapProgress;
-      } else {
-        const estSpeedMps = Math.max(25, car.speedKmh) / 3.6;
-        const estDelta = (estSpeedMps / (circuit.lengthKm * 1000)) * clampedDt * activeSpeed;
-        const predicted = (((smoothProg + estDelta) % 1) + 1) % 1;
-        let diff = car.lapProgress - predicted;
-        if (diff < -0.5) diff += 1;
-        if (diff > 0.5) diff -= 1;
-        if (Math.abs(diff) > 0.14) {
-          smoothProg = car.lapProgress;
-        } else {
-          const pullRate = Math.min(1, clampedDt * (10 + activeSpeed * 2.4));
-          smoothProg = (((predicted + diff * pullRate) % 1) + 1) % 1;
-        }
-      }
-      smoothProgMapRef.current.set(car.driverId, smoothProg);
+      // Interpolated between real 20 Hz sim frames (no extrapolation → no sawtooth judder)
+      const smoothProg = simClient.renderLapProgress(car.driverId) ?? car.lapProgress;
 
       const pose = sampleHighResPose(samples, smoothProg);
 

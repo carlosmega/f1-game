@@ -1,0 +1,111 @@
+import { TICK_MS, type RaceFrame } from './protocol';
+
+interface BufferedFrame {
+  /** Simulation time of the frame (seconds). */
+  t: number;
+  /** Wall-clock arrival (ms). */
+  arrival: number;
+  progress: Map<string, number>;
+}
+
+const TICK_S = TICK_MS / 1000;
+/** Render this many ticks behind the newest frame so there are always two frames to blend. */
+const DELAY_TICKS = 2;
+const MAX_FRAMES = 10;
+/** A per-tick jump larger than this (in laps) is a teleport, not motion: don't blend it. */
+const TELEPORT_LAPS = 0.2;
+
+/**
+ * Turns the 20 Hz simulation frames into smooth per-render-frame car positions.
+ *
+ * Renderers must not extrapolate from the newest frame (guessing ahead and then being pulled
+ * back to stale data makes cars advance in a 20 Hz sawtooth, most visible in corners). Instead
+ * this keeps a short history and plays it back slightly in the past: a render clock in
+ * simulation time runs `DELAY_TICKS` behind the newest frame and positions are linearly
+ * interpolated between the two frames that bracket it. Both end-points are real simulation
+ * results, so motion is continuous at any display refresh rate and any sim speed.
+ */
+export class FrameInterpolator {
+  private frames: BufferedFrame[] = [];
+  private renderT: number | null = null;
+  private lastNow = 0;
+  /** Simulation seconds per wall second, measured from consecutive frames. */
+  private rate = 1;
+
+  push(frame: RaceFrame, nowMs: number): void {
+    const progress = new Map<string, number>();
+    for (const car of frame.cars) progress.set(car.driverId, car.totalProgress);
+
+    const last = this.frames[this.frames.length - 1];
+    if (last) {
+      const dt = frame.elapsedTime - last.t;
+      if (dt < 0 || dt > 120) {
+        // New race, loaded save or huge skip: start over.
+        this.frames = [];
+        this.renderT = null;
+      } else if (dt < 1e-9) {
+        // Same sim instant (paused, or a snapshot triggered by a command): refresh in place.
+        last.progress = progress;
+        return;
+      } else {
+        this.rate = Math.min(64, Math.max(0.05, dt / TICK_S));
+      }
+    }
+
+    this.frames.push({ t: frame.elapsedTime, arrival: nowMs, progress });
+    if (this.frames.length > MAX_FRAMES) this.frames.shift();
+  }
+
+  /** Advances the render clock to `nowMs`. Idempotent within a display frame. */
+  advance(nowMs: number): void {
+    const latest = this.frames[this.frames.length - 1];
+    if (!latest) return;
+
+    // Where the simulation "is" right now, assuming it keeps ticking; capped at one tick so a
+    // paused or stalled worker doesn't make us run off the end of the buffer.
+    const sinceArrival = Math.min(Math.max(0, nowMs - latest.arrival) / 1000, TICK_S);
+    const target = latest.t + sinceArrival * this.rate - DELAY_TICKS * TICK_S * this.rate;
+
+    if (this.renderT === null) {
+      this.renderT = target;
+    } else {
+      const dt = Math.min(Math.max(0, nowMs - this.lastNow), 100) / 1000;
+      const err = target - this.renderT;
+      if (Math.abs(err) > Math.max(3, 10 * TICK_S * this.rate)) {
+        this.renderT = target;
+      } else {
+        // Free-run at the sim rate, with a gentle correction so clock drift and message jitter
+        // never accumulate. Never step backwards.
+        this.renderT += Math.max(0, dt * this.rate + err * Math.min(1, dt * 2));
+      }
+    }
+    this.lastNow = nowMs;
+    this.renderT = Math.min(latest.t, Math.max(this.frames[0].t, this.renderT));
+  }
+
+  /** Interpolated total race progress (laps, can be negative on the grid). */
+  totalProgressOf(driverId: string): number | undefined {
+    const frames = this.frames;
+    const n = frames.length;
+    if (n === 0) return undefined;
+    const t = this.renderT ?? frames[n - 1].t;
+
+    let hi = n - 1;
+    while (hi > 0 && frames[hi - 1].t >= t) hi--;
+    const b = frames[hi];
+    const pb = b.progress.get(driverId);
+    if (pb === undefined || hi === 0 || t >= b.t) return pb;
+
+    const a = frames[hi - 1];
+    const pa = a.progress.get(driverId);
+    if (pa === undefined || Math.abs(pb - pa) > TELEPORT_LAPS) return pb;
+    const u = (t - a.t) / (b.t - a.t);
+    return pa + (pb - pa) * Math.min(1, Math.max(0, u));
+  }
+
+  /** Interpolated lap progress in [0, 1). */
+  lapProgressOf(driverId: string): number | undefined {
+    const total = this.totalProgressOf(driverId);
+    return total === undefined ? undefined : ((total % 1) + 1) % 1;
+  }
+}

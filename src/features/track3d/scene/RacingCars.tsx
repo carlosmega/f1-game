@@ -184,6 +184,7 @@ export function RacingCarsRB22Instanced({
   const prevSpeedMapRef = useRef(new Map<string, number>());
   const rollMapRef = useRef(new Map<string, number>());
   const pitchMapRef = useRef(new Map<string, number>());
+  const yawMapRef = useRef(new Map<string, number>());
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
@@ -257,7 +258,9 @@ export function RacingCarsRB22Instanced({
     const maxApexLane = isStreet ? 2.15 : 2.95;
     const maxPassLane = isStreet ? 2.55 : 3.4;
     const apexGain = isStreet ? 62 : 82;
-    const halfWbProg = (1.8 * CAR_SCALE) / Math.max(100, totalLoopDist);
+    // Heading baseline ≈ the scaled car length: short enough to follow the line, long enough to
+    // average out sharp spline apexes (a 1.8 m half-baseline made hairpins whip the chassis).
+    const halfWbProg = (3.0 * CAR_SCALE) / Math.max(100, totalLoopDist);
 
     const computeApexLane = (prog: number) => {
       const p = sampleHighResPose(samples, prog);
@@ -331,7 +334,7 @@ export function RacingCarsRB22Instanced({
       const smoothLane = prevLane + (targetLane - prevLane) * laneRate;
       laneMapRef.current.set(car.driverId, smoothLane);
 
-      // True 3.6m wheelbase steering yaw: align chassis along Front Axle -> Rear Axle vector on the racing line!
+      // Steering yaw: align chassis along the front -> rear vector on the racing line
       let carHeading = pose.heading;
       if (!car.inPitLane && car.totalProgress >= 0.03) {
         const frontProg = (smoothProg + halfWbProg) % 1;
@@ -348,6 +351,18 @@ export function RacingCarsRB22Instanced({
         const rzPos = rPose.z + rPose.rz * rLane;
         carHeading = Math.atan2(fx - rxPos, fz - rzPos);
       }
+
+      // Yaw inertia: tight hairpins (Monaco, Spa) can swing the geometric heading by 15°+ in a
+      // single frame. Ease toward it like a real chassis rotating; snap only on teleports.
+      const prevYaw = yawMapRef.current.get(car.driverId);
+      if (prevYaw !== undefined && activeSpeed !== 0) {
+        let dYaw = carHeading - prevYaw;
+        dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
+        if (Math.abs(dYaw) < 1.2) {
+          carHeading = prevYaw + dYaw * Math.min(1, clampedDt * (9 + activeSpeed * 1.5));
+        }
+      }
+      yawMapRef.current.set(car.driverId, carHeading);
 
       const surfaceY = pose.y - smoothLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * smoothLane;

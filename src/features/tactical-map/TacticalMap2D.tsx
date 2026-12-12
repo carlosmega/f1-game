@@ -213,7 +213,10 @@ export function TacticalMap2D({
         const nextHitBoxes: Array<{ driverId: string; x: number; y: number }> = [];
 
         for (const car of sortedForDraw) {
-          const pose = getInterpolatedTrackPose(circuit, car.lapProgress);
+          const pose = getInterpolatedTrackPose(
+            circuit,
+            simClient.renderLapProgress(car.driverId) ?? car.lapProgress
+          );
           const p = project(pose.x, pose.z);
           const isSelected = car.driverId === selectedRef.current;
           const radius = isSelected ? 7.5 : car.isPlayer ? 6.5 : 4.8;

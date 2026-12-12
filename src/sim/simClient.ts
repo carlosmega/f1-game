@@ -5,6 +5,7 @@ import type {
   RaceState,
   SimSpeed,
 } from '../domain/types';
+import { FrameInterpolator } from './frameInterpolator';
 import {
   SIM_PROTOCOL_VERSION,
   type McInbound,
@@ -21,7 +22,8 @@ type SnapshotListener = (state: RaceState) => void;
  *
  * Two channels:
  * - `latestFrame` is updated at 20 Hz and is meant to be read by ref inside animation loops
- *   (Three.js useFrame, Canvas rAF) without causing React renders.
+ *   (Three.js useFrame, Canvas rAF) without causing React renders. Car positions should come
+ *   from `renderLapProgress()`, which interpolates between frames for smooth motion.
  * - `subscribe()` listeners get full snapshots at ~5 Hz and on discrete race changes; that is
  *   what drives the React UI.
  *
@@ -39,6 +41,7 @@ export class SimWorkerClient {
   public latestState: RaceState | null = null;
   /** Last frame (tick rate). Always at least as fresh as `latestState`. */
   public latestFrame: RaceFrame | null = null;
+  private interpolator = new FrameInterpolator();
 
   constructor() {
     this.simWorker = new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' });
@@ -47,9 +50,11 @@ export class SimWorkerClient {
       switch (msg.type) {
         case 'FRAME':
           this.latestFrame = msg.payload;
+          this.interpolator.push(msg.payload, performance.now());
           break;
         case 'SNAPSHOT':
           this.latestFrame = msg.payload;
+          this.interpolator.push(msg.payload, performance.now());
           this.latestState = msg.payload;
           this.listeners.forEach((fn) => fn(msg.payload));
           break;
@@ -62,6 +67,15 @@ export class SimWorkerClient {
           break;
       }
     };
+  }
+
+  /**
+   * Smooth lap progress (0–1) of a car for the current display frame. Renderers must use this
+   * for positions instead of `latestFrame.cars[i].lapProgress`, which only changes at 20 Hz.
+   */
+  renderLapProgress(driverId: string): number | undefined {
+    this.interpolator.advance(performance.now());
+    return this.interpolator.lapProgressOf(driverId);
   }
 
   private post(msg: SimInbound): void {

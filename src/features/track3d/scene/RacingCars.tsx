@@ -136,13 +136,10 @@ export function RacingCarsRB22Instanced({
     return drv ? findTeam(roster, drv.teamId) : (roster.teams.find((t) => t.id === 'redbull') ?? roster.teams[0]);
   }, [selectedDriverId, roster]);
 
-  const totalLoopDist = useMemo(() => {
+  const trackLength = useMemo(() => {
     const n = samples.length;
     if (n < 2) return 1400;
-    return (
-      samples[n - 1].arcDist +
-      Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
-    );
+    return samples[n - 1].arcDist + Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z);
   }, [samples]);
 
   const lodEntries = useMemo(
@@ -184,6 +181,8 @@ export function RacingCarsRB22Instanced({
   const rollMapRef = useRef(new Map<string, number>());
   const pitchMapRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
+  /** Per car: (lane, lap progress) of the previous frame, for the travel direction. */
+  const prevLaneProgRef = useRef(new Map<string, THREE.Vector2>());
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
@@ -257,9 +256,6 @@ export function RacingCarsRB22Instanced({
     const maxApexLane = isStreet ? 2.15 : 2.95;
     const maxPassLane = isStreet ? 2.55 : 3.4;
     const apexGain = isStreet ? 62 : 82;
-    // Heading baseline ≈ the scaled car length: short enough to follow the line, long enough to
-    // average out sharp spline apexes (a 1.8 m half-baseline made hairpins whip the chassis).
-    const halfWbProg = (3.0 * CAR_SCALE) / Math.max(100, totalLoopDist);
 
     const computeApexLane = (prog: number) => {
       const p = sampleHighResPose(samples, prog);
@@ -313,44 +309,42 @@ export function RacingCarsRB22Instanced({
       }
 
       const prevLane = laneMapRef.current.get(car.driverId) ?? targetLane;
-      const laneRate = Math.min(1, clampedDt * (4.5 * Math.max(1, Math.min(3, activeSpeed * 0.8))));
+      const laneRate = 1 - Math.exp(-clampedDt * 4.5 * Math.max(1, Math.min(3, activeSpeed * 0.8)));
       const smoothLane = prevLane + (targetLane - prevLane) * laneRate;
       laneMapRef.current.set(car.driverId, smoothLane);
-
-      // Steering yaw: align chassis along the front -> rear vector on the racing line
-      let carHeading = pose.heading;
-      if (!car.inPitLane && car.totalProgress >= 0.03) {
-        const frontProg = (smoothProg + halfWbProg) % 1;
-        const rearProg = (smoothProg - halfWbProg + 1) % 1;
-        const fPose = sampleHighResPose(samples, frontProg);
-        const rPose = sampleHighResPose(samples, rearProg);
-        const laneDelta = smoothLane - curApex;
-        const laneTurnBias = (targetLane - smoothLane) * 0.16;
-        const fLane = computeApexLane(frontProg) + laneDelta + laneTurnBias;
-        const rLane = computeApexLane(rearProg) + laneDelta - laneTurnBias;
-        const fx = fPose.x + fPose.rx * fLane;
-        const fz = fPose.z + fPose.rz * fLane;
-        const rxPos = rPose.x + rPose.rx * rLane;
-        const rzPos = rPose.z + rPose.rz * rLane;
-        carHeading = Math.atan2(fx - rxPos, fz - rzPos);
-      }
-
-      // Yaw inertia: tight hairpins (Monaco, Spa) can swing the geometric heading by 15°+ in a
-      // single frame. Ease toward it like a real chassis rotating; snap only on teleports.
-      const prevYaw = yawMapRef.current.get(car.driverId);
-      if (prevYaw !== undefined && activeSpeed !== 0) {
-        let dYaw = carHeading - prevYaw;
-        dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
-        if (Math.abs(dYaw) < 1.2) {
-          carHeading = prevYaw + dYaw * Math.min(1, clampedDt * (9 + activeSpeed * 1.5));
-        }
-      }
-      yawMapRef.current.set(car.driverId, carHeading);
 
       const surfaceY = pose.y - smoothLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * smoothLane;
       const cy = surfaceY + 0.082 + 0.032 * CAR_SCALE;
       const cz = pose.z + pose.rz * smoothLane;
+
+      // Heading = the car's actual direction of travel (as browser F1 replays such as
+      // lights-out do). Deriving it from a separate racing-line formula made cars point up to
+      // ~30° away from where they were going in corners, so they looked like they slid sideways.
+      // Computed exactly, with no easing lag: the track tangent (interpolated, so no polyline
+      // facets) plus this frame's sideways drift from lane changes. Parallel offsets on a
+      // curve don't change the tangent, so this is the true path direction.
+      let carHeading = pose.heading;
+      const prevLaneProg = prevLaneProgRef.current.get(car.driverId);
+      if (prevLaneProg) {
+        let dProg = smoothProg - prevLaneProg.y;
+        if (dProg < -0.5) dProg += 1;
+        if (dProg > 0.5) dProg -= 1;
+        const forward = dProg * trackLength;
+        const sideways = smoothLane - prevLaneProg.x;
+        if (forward > 1e-4 && forward < 25) {
+          carHeading = Math.atan2(
+            Math.sin(pose.heading) * forward + pose.rx * sideways,
+            Math.cos(pose.heading) * forward + pose.rz * sideways
+          );
+        } else if (Math.abs(forward) <= 1e-4) {
+          carHeading = yawMapRef.current.get(car.driverId) ?? pose.heading; // stopped: hold
+        }
+        prevLaneProg.set(smoothLane, smoothProg);
+      } else {
+        prevLaneProgRef.current.set(car.driverId, new THREE.Vector2(smoothLane, smoothProg));
+      }
+      yawMapRef.current.set(car.driverId, carHeading);
 
       const carPitch = -pose.slopePitch + smoothPitch;
       const carRoll = pose.bankAngle + smoothRoll;

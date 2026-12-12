@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { CircuitDefinition } from '../../../domain/types';
 import { TRACK_SCALE, HIGH_RES_TRACK_SAMPLES } from '../constants';
+import { cleanCenterline } from './cleanCenterline';
+
+/** Tightest corner the rebuilt course may have (world metres; cars are ~4.3 m long). */
+const MIN_CORNER_RADIUS = 10;
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
 export interface HighResTrackSample {
@@ -67,7 +71,23 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   // Three's default arc-length table (200 divisions) is far coarser than our sample count, which
   // left samples unevenly spaced (±25%): cars mapped by progress visibly surged and slowed in corners.
   curve.arcLengthDivisions = HIGH_RES_TRACK_SAMPLES * 8;
-  const spaced = curve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES);
+  const raw = curve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES).slice(0, -1);
+
+  // Rebuild the course as clean straights + constant-radius arcs (no cusps, no wobble), then
+  // resample it evenly so lap progress maps to uniform distance.
+  const clean = cleanCenterline(
+    raw.map((p) => p.x),
+    raw.map((p) => p.z),
+    { minRadius: MIN_CORNER_RADIUS }
+  );
+  const cleanCurve = new THREE.CatmullRomCurve3(
+    raw.map((p, i) => new THREE.Vector3(clean.x[i], p.y, clean.z[i])),
+    true,
+    'centripetal',
+    0.5
+  );
+  cleanCurve.arcLengthDivisions = HIGH_RES_TRACK_SAMPLES * 8;
+  const spaced = cleanCurve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES);
   const count = spaced.length - 1;
   const out: HighResTrackSample[] = [];
   let arcDist = 0;
@@ -275,13 +295,28 @@ export function sampleHighResPose(samples: HighResTrackSample[], progress: numbe
   const idx = Math.floor(exact) % n;
   const nextIdx = (idx + 1) % n;
   const t = exact - Math.floor(exact);
+  const p0 = samples[(idx - 1 + n) % n];
   const a = samples[idx];
   const b = samples[nextIdx];
-  const heading = lerpAngle(a.heading, b.heading, t);
+  const p3 = samples[(idx + 2) % n];
+
+  // Position and tangent from a uniform Catmull-Rom through the (evenly spaced) samples.
+  // Linear interpolation made the path a polyline whose 2 m facets turn ~11° each on a
+  // 10 m corner: cars advanced in little straight hops while their heading turned smoothly,
+  // so in tight corners they visibly pointed off their own path.
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const cr = (v0: number, v1: number, v2: number, v3: number) =>
+    0.5 * (2 * v1 + (-v0 + v2) * t + (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 + (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
+  const dcr = (v0: number, v1: number, v2: number, v3: number) =>
+    0.5 * (-v0 + v2 + 2 * (2 * v0 - 5 * v1 + 4 * v2 - v3) * t + 3 * (-v0 + 3 * v1 - 3 * v2 + v3) * t2);
+  const tx = dcr(p0.x, a.x, b.x, p3.x);
+  const tz = dcr(p0.z, a.z, b.z, p3.z);
+  const heading = tx * tx + tz * tz > 1e-12 ? Math.atan2(tx, tz) : lerpAngle(a.heading, b.heading, t);
   return {
-    x: a.x + (b.x - a.x) * t,
-    y: a.y + (b.y - a.y) * t,
-    z: a.z + (b.z - a.z) * t,
+    x: cr(p0.x, a.x, b.x, p3.x),
+    y: cr(p0.y, a.y, b.y, p3.y),
+    z: cr(p0.z, a.z, b.z, p3.z),
     rx: -Math.cos(heading),
     rz: Math.sin(heading),
     heading,

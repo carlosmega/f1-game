@@ -1,0 +1,10 @@
+import type { AppSettings } from './types';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  renderMode: '3D',
+  cameraMode: 'TV_HELI',
+  soundEnabled: true,
+  batterySaver: false,
+  graphicsQuality: 'ULTRA',
+  monteCarloIterations: 240,
+};

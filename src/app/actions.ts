@@ -1,0 +1,217 @@
+import { getCircuitById } from '../domain/circuits/circuits';
+import { leagueRoster } from '../domain/league/league';
+import { migrateRaceState } from '../domain/race/migrations';
+import { createDefaultSeason } from '../domain/season/season';
+import type {
+  AppSettings,
+  CustomLeagueConfig,
+  DriverStrategyCommand,
+  RaceState,
+  SeasonSaveData,
+  SimSpeed,
+  TyreCompound,
+} from '../domain/types';
+import { triggerHaptic } from '../shared/haptics';
+import {
+  deleteSavedRace,
+  listSavedRaces,
+  loadActiveLeague,
+  loadActiveSeason,
+  loadSettings,
+  saveLeague,
+  saveRaceSnapshot,
+  saveSeason,
+  saveSettings,
+} from '../storage/db';
+import { getSimClient } from './simClient';
+import { useCampaignStore } from './stores/campaignStore';
+import { useRaceStore } from './stores/raceStore';
+import { ui } from './stores/uiStore';
+
+/**
+ * Use cases of the app. Plain functions (stable references, no useCallback needed) that
+ * coordinate stores, the sim worker, persistence and haptics.
+ */
+
+export type ForceWeather = 'AUTO' | 'DRY' | 'MIXED' | 'WET';
+
+export interface NewRaceConfig {
+  circuitId: string;
+  playerTeamId: string;
+  forceWeather: ForceWeather;
+  startingCompounds?: Record<string, TyreCompound>;
+}
+
+const sim = () => getSimClient();
+const race = () => useRaceStore.getState();
+const campaign = () => useCampaignStore.getState();
+
+function updateSeason(updater: (prev: SeasonSaveData) => SeasonSaveData): void {
+  const prev = campaign().season;
+  const next = updater(prev);
+  if (next === prev) return;
+  useCampaignStore.setState({ season: next });
+  void saveSeason(next);
+}
+
+/** Creates a race with the current league roster. */
+function initRace(config: NewRaceConfig): void {
+  sim().initRace({ ...config, roster: leagueRoster(campaign().league) });
+}
+
+// ---- Settings ----------------------------------------------------------------------------
+
+export function updateSettings(patch: Partial<AppSettings>): void {
+  const next = { ...campaign().settings, ...patch };
+  useCampaignStore.setState({ settings: next });
+  void saveSettings(next);
+}
+
+export function toggleRenderMode(): void {
+  updateSettings({ renderMode: campaign().settings.renderMode === '3D' ? '2D' : '3D' });
+}
+
+export function cycleGraphicsQuality(): void {
+  const s = campaign().settings;
+  const cur = s.graphicsQuality ?? (s.batterySaver ? 'SAVER' : 'ULTRA');
+  const next = cur === 'ULTRA' ? 'STANDARD' : cur === 'STANDARD' ? 'SAVER' : 'ULTRA';
+  updateSettings({ graphicsQuality: next, batterySaver: next === 'SAVER' });
+}
+
+// ---- Race control ------------------------------------------------------------------------
+
+export function setSimSpeed(speed: SimSpeed): void {
+  useRaceStore.setState({ simSpeed: speed });
+  sim().setSpeed(speed);
+}
+
+export function startRace(): void {
+  triggerHaptic('heavy');
+  useRaceStore.setState({ simSpeed: 1 });
+  sim().startRace();
+}
+
+export function startNewRace(config: NewRaceConfig): void {
+  ui.set({ showSetup: false });
+  useRaceStore.setState({ simSpeed: 1, mcResult: null });
+  initRace(config);
+  updateSeason((prev) =>
+    prev.playerTeamId === config.playerTeamId ? prev : { ...prev, playerTeamId: config.playerTeamId }
+  );
+}
+
+export function selectDriver(driverId: string): void {
+  sim().selectDriver(driverId);
+}
+
+export function updateCommand(driverId: string, patch: Partial<DriverStrategyCommand>): void {
+  if (patch.pitRequested !== undefined) {
+    triggerHaptic(patch.pitRequested ? 'warning' : 'light');
+  } else if (patch.overrideArmed !== undefined) {
+    triggerHaptic('medium');
+  } else {
+    triggerHaptic('light');
+  }
+  sim().updateCommand(driverId, patch);
+}
+
+export function triggerSafetyCar(type: 'SC' | 'VSC'): void {
+  sim().triggerSafetyCar(type);
+}
+
+// ---- Strategy (Monte Carlo) --------------------------------------------------------------
+
+let mcGeneration = 0;
+
+export async function runMonteCarlo(driverIdOverride?: string): Promise<void> {
+  const targetId = driverIdOverride ?? race().raceState?.selectedDriverId;
+  if (!targetId) return;
+  const generation = ++mcGeneration;
+  useRaceStore.setState({ mcLoading: true });
+  try {
+    const result = await sim().runMonteCarlo(targetId, campaign().settings.monteCarloIterations);
+    if (result) useRaceStore.setState({ mcResult: result });
+  } finally {
+    // Only the latest request clears the spinner; superseded ones resolve silently.
+    if (generation === mcGeneration) useRaceStore.setState({ mcLoading: false });
+  }
+}
+
+export function applyMonteCarloRecommendation(compound: TyreCompound, pitNow: boolean): void {
+  const state = race().raceState;
+  if (!state) return;
+  const target =
+    state.cars.find((c) => c.driverId === state.selectedDriverId && c.isPlayer) ??
+    state.cars.find((c) => c.isPlayer);
+  if (!target) return;
+  sim().updateCommand(target.driverId, { nextCompound: compound, pitRequested: pitNow });
+}
+
+// ---- Saved races -------------------------------------------------------------------------
+
+let saveFlashTimer: ReturnType<typeof setTimeout> | undefined;
+
+export async function quickSave(): Promise<void> {
+  const state = race().raceState;
+  if (!state) return;
+  const circuit = getCircuitById(state.circuitId);
+  await saveRaceSnapshot(state, `${circuit.city} — V${state.currentLap}`);
+  useCampaignStore.setState({ savedRaces: await listSavedRaces() });
+  triggerHaptic('success');
+  ui.set({ saveFlash: true });
+  clearTimeout(saveFlashTimer);
+  saveFlashTimer = setTimeout(() => ui.set({ saveFlash: false }), 1600);
+}
+
+export function loadRace(saved: RaceState): void {
+  setSimSpeed(0);
+  sim().loadRace(migrateRaceState(saved, leagueRoster(campaign().league)));
+}
+
+export async function deleteRace(id: string): Promise<void> {
+  await deleteSavedRace(id);
+  useCampaignStore.setState({ savedRaces: await listSavedRaces() });
+}
+
+// ---- League & season ---------------------------------------------------------------------
+
+export function saveLeagueConfig(nextLeague: CustomLeagueConfig, resetStandings: boolean): void {
+  useCampaignStore.setState({ league: nextLeague });
+  void saveLeague(nextLeague);
+
+  if (resetStandings) {
+    const fresh = createDefaultSeason(campaign().season.playerTeamId, nextLeague);
+    useCampaignStore.setState({ season: fresh });
+    void saveSeason(fresh);
+    initRace({
+      circuitId: nextLeague.calendarCircuitIds[0] ?? 'mexico',
+      playerTeamId: fresh.playerTeamId,
+      forceWeather: 'AUTO',
+    });
+  } else {
+    updateSeason((prev) => ({
+      ...prev,
+      name: nextLeague.name,
+      calendarCircuitIds: nextLeague.calendarCircuitIds,
+    }));
+  }
+  triggerHaptic('success');
+}
+
+export async function resetSeason(): Promise<void> {
+  const { season, league } = campaign();
+  const fresh = createDefaultSeason(season.playerTeamId, league);
+  await saveSeason(fresh);
+  useCampaignStore.setState({ season: fresh });
+}
+
+/** Reloads everything from IndexedDB (after a JSON backup import). */
+export async function refreshFromStorage(): Promise<void> {
+  const [settings, league, savedRaces] = await Promise.all([
+    loadSettings(),
+    loadActiveLeague(),
+    listSavedRaces(),
+  ]);
+  const season = await loadActiveSeason(campaign().season.playerTeamId, league);
+  useCampaignStore.setState({ settings, league, season, savedRaces });
+}

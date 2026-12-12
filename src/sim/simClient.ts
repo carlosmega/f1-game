@@ -1,0 +1,160 @@
+import type { CreateRaceOptions } from '../domain/race/raceSimulator';
+import type {
+  DriverStrategyCommand,
+  MonteCarloResult,
+  RaceState,
+  SimSpeed,
+} from '../domain/types';
+import {
+  SIM_PROTOCOL_VERSION,
+  type McInbound,
+  type McOutbound,
+  type RaceFrame,
+  type SimInbound,
+  type SimOutbound,
+} from './protocol';
+
+type SnapshotListener = (state: RaceState) => void;
+
+/**
+ * Typed client for the simulation workers.
+ *
+ * Two channels:
+ * - `latestFrame` is updated at 20 Hz and is meant to be read by ref inside animation loops
+ *   (Three.js useFrame, Canvas rAF) without causing React renders.
+ * - `subscribe()` listeners get full snapshots at ~5 Hz and on discrete race changes; that is
+ *   what drives the React UI.
+ *
+ * Monte Carlo runs in its own worker so analysis never pauses the race. Starting a new
+ * analysis cancels the previous one (its promise resolves to `null`).
+ */
+export class SimWorkerClient {
+  private simWorker: Worker;
+  private mcWorker: Worker | null = null;
+  private listeners = new Set<SnapshotListener>();
+  private mcPending: { requestId: number; resolve: (r: MonteCarloResult | null) => void } | null = null;
+  private mcCounter = 0;
+
+  /** Last full snapshot (UI rate). */
+  public latestState: RaceState | null = null;
+  /** Last frame (tick rate). Always at least as fresh as `latestState`. */
+  public latestFrame: RaceFrame | null = null;
+
+  constructor() {
+    this.simWorker = new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' });
+    this.simWorker.onmessage = (event: MessageEvent<SimOutbound>) => {
+      const msg = event.data;
+      switch (msg.type) {
+        case 'FRAME':
+          this.latestFrame = msg.payload;
+          break;
+        case 'SNAPSHOT':
+          this.latestFrame = msg.payload;
+          this.latestState = msg.payload;
+          this.listeners.forEach((fn) => fn(msg.payload));
+          break;
+        case 'HELLO':
+          if (msg.version !== SIM_PROTOCOL_VERSION) {
+            console.warn(
+              `[sim] protocol mismatch: worker v${msg.version}, client v${SIM_PROTOCOL_VERSION}. Reload to update.`
+            );
+          }
+          break;
+      }
+    };
+  }
+
+  private post(msg: SimInbound): void {
+    this.simWorker.postMessage(msg);
+  }
+
+  subscribe(listener: SnapshotListener): () => void {
+    this.listeners.add(listener);
+    if (this.latestState) listener(this.latestState);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  initRace(options: CreateRaceOptions): void {
+    this.post({ type: 'INIT_RACE', payload: options });
+  }
+
+  loadRace(state: RaceState): void {
+    this.post({ type: 'LOAD_RACE', payload: state });
+  }
+
+  startRace(): void {
+    this.post({ type: 'START_RACE' });
+  }
+
+  setSpeed(speed: SimSpeed): void {
+    this.post({ type: 'SET_SPEED', payload: speed });
+  }
+
+  updateCommand(driverId: string, patch: Partial<DriverStrategyCommand>): void {
+    this.post({ type: 'UPDATE_COMMAND', payload: { driverId, patch } });
+  }
+
+  selectDriver(driverId: string): void {
+    this.post({ type: 'SELECT_DRIVER', payload: driverId });
+  }
+
+  triggerSafetyCar(type: 'SC' | 'VSC'): void {
+    this.post({ type: 'TRIGGER_SC', payload: type });
+  }
+
+  /**
+   * Runs a Monte Carlo analysis on the latest snapshot. Resolves to `null` if superseded by a
+   * newer request or if no race is loaded yet.
+   */
+  runMonteCarlo(driverId: string, iterations = 240): Promise<MonteCarloResult | null> {
+    const state = this.latestState;
+    if (!state) return Promise.resolve(null);
+
+    this.cancelMonteCarlo();
+    const worker = this.ensureMcWorker();
+    const requestId = ++this.mcCounter;
+
+    return new Promise((resolve) => {
+      this.mcPending = { requestId, resolve };
+      const msg: McInbound = { type: 'RUN', payload: { requestId, state, driverId, iterations } };
+      worker.postMessage(msg);
+    });
+  }
+
+  /** Cancels an in-flight Monte Carlo analysis (terminates its worker). */
+  cancelMonteCarlo(): void {
+    if (!this.mcPending) return;
+    this.mcPending.resolve(null);
+    this.mcPending = null;
+    this.mcWorker?.terminate();
+    this.mcWorker = null;
+  }
+
+  private ensureMcWorker(): Worker {
+    if (this.mcWorker) return this.mcWorker;
+    const worker = new Worker(new URL('./mc.worker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (event: MessageEvent<McOutbound>) => {
+      const msg = event.data;
+      const pending = this.mcPending;
+      if (!pending || pending.requestId !== msg.payload.requestId) return;
+      this.mcPending = null;
+      if (msg.type === 'RESULT') {
+        pending.resolve(msg.payload.result);
+      } else {
+        console.error('[sim] Monte Carlo failed:', msg.payload.message);
+        pending.resolve(null);
+      }
+    };
+    this.mcWorker = worker;
+    return worker;
+  }
+
+  dispose(): void {
+    this.cancelMonteCarlo();
+    this.listeners.clear();
+    this.simWorker.terminate();
+    this.mcWorker?.terminate();
+  }
+}

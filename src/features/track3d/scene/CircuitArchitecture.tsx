@@ -3,8 +3,10 @@ import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { getInterpolatedTrackPose } from '../../domain/circuits/circuits';
-import type { CircuitDefinition, TeamDefinition } from '../../domain/types';
+import { getInterpolatedTrackPose } from '../../../domain/circuits/circuits';
+import type { CircuitDefinition, TeamDefinition } from '../../../domain/types';
+import { getCrowdTexture, getTimingTowerTexture } from '../textures/proceduralTextures';
+import { buildCurvedGrandstandCanopy } from '../geometry/sceneryGeometry';
 
 export interface PropTransform {
   x: number;
@@ -124,123 +126,6 @@ function InstancedGLBProp({
       ))}
     </group>
   );
-}
-
-/** Procedural terraced grandstand seating & crowd texture */
-let cachedCrowdTex: THREE.CanvasTexture | null = null;
-function getCrowdTexture(anisotropy: number): THREE.CanvasTexture {
-  if (cachedCrowdTex) return cachedCrowdTex;
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, 512, 512);
-  const crowdColors = ['#e10600', '#f5c518', '#38bdf8', '#f8fafc', '#ff8000', '#10b981', '#1e41ff'];
-  for (let row = 0; row < 16; row++) {
-    const y = row * 32;
-    ctx.fillStyle = row % 2 === 0 ? '#273449' : '#1e293b';
-    ctx.fillRect(0, y, 512, 26);
-    for (let seat = 0; seat < 32; seat++) {
-      ctx.fillStyle = crowdColors[(row * 13 + seat * 7) % crowdColors.length];
-      ctx.fillRect(seat * 16 + 3, y + 6, 10, 14);
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 1);
-  tex.anisotropy = anisotropy;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  cachedCrowdTex = tex;
-  return tex;
-}
-
-/** High-res FIA illuminated Timing Tower facade texture */
-let cachedTimingTowerTex: THREE.CanvasTexture | null = null;
-function getTimingTowerTexture(anisotropy: number): THREE.CanvasTexture {
-  if (cachedTimingTowerTex) return cachedTimingTowerTex;
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#090d16';
-  ctx.fillRect(0, 0, 256, 512);
-  ctx.fillStyle = '#e10600';
-  ctx.fillRect(0, 0, 256, 48);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 26px "Barlow Condensed", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('APEX 26 LIVE', 128, 33);
-
-  const rows = [
-    ['1', 'VER', '#1E41FF'],
-    ['2', 'NOR', '#FF8000'],
-    ['3', 'LEC', '#E8002D'],
-    ['4', 'HAM', '#E8002D'],
-    ['5', 'PIA', '#FF8000'],
-    ['6', 'RUS', '#00D2BE'],
-    ['7', 'ALO', '#006F62'],
-    ['8', 'LAW', '#1E41FF'],
-  ];
-  rows.forEach(([pos, code, col], idx) => {
-    const y = 72 + idx * 52;
-    ctx.fillStyle = col;
-    ctx.fillRect(18, y, 10, 36);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 28px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText(`${pos}  ${code}`, 44, y + 28);
-  });
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.anisotropy = anisotropy;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  cachedTimingTowerTex = tex;
-  return tex;
-}
-
-/**
- * Builds a sleek curved cantilevered F1 tension-membrane roof canopy (zero boxy flat slabs!)
- */
-function buildCurvedGrandstandCanopy(length: number): THREE.BufferGeometry {
-  const segsX = 8;
-  const segsZ = Math.max(6, Math.round(length / 5));
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let iz = 0; iz <= segsZ; iz++) {
-    const tz = iz / segsZ;
-    const z = (tz - 0.5) * (length + 2.4);
-    const wave = Math.sin(tz * Math.PI * Math.max(2, Math.round(length / 10))) * 0.28;
-    for (let ix = 0; ix <= segsX; ix++) {
-      const tx = ix / segsX;
-      const x = -5.2 + tx * 12.0;
-      const archY =
-        7.4 + Math.sin(tx * Math.PI * 0.85) * 2.15 + tx * 0.55 + wave * Math.sin(tx * Math.PI);
-      positions.push(x, archY, z);
-      uvs.push(tx, tz * 4);
-    }
-  }
-
-  const row = segsX + 1;
-  for (let iz = 0; iz < segsZ; iz++) {
-    for (let ix = 0; ix < segsX; ix++) {
-      const a = iz * row + ix;
-      const b = a + 1;
-      const c = (iz + 1) * row + ix;
-      const d = c + 1;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
 }
 
 /**

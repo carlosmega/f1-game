@@ -1,0 +1,478 @@
+import * as THREE from 'three';
+import { type HighResTrackSample, clampLateralOffset } from './trackSamples';
+
+/**
+ * Builds a non-overlapping, zero-fold banked track surface strip with upward (+Y) winding & true arc-length UVs.
+ */
+export function buildTrackStripGeometry(
+  samples: HighResTrackSample[],
+  offsetA: number,
+  offsetB: number,
+  yA: number,
+  yB: number,
+  metersPerTileV: number,
+  uTilesAcross = 1,
+  onlyOnCorners = false,
+  applyBanking = true
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / metersPerTileV;
+
+    const cA = clampLateralOffset(s, offsetA);
+    const cB = clampLateralOffset(s, offsetB);
+    const effA = offsetA < offsetB ? Math.min(cA, cB - 0.04) : cA;
+    const effB = offsetA < offsetB ? cB : Math.max(cB, cA + 0.04);
+
+    const bankSin = applyBanking ? Math.sin(s.bankAngle) : 0;
+    const bankYA = -effA * bankSin;
+    const bankYB = -effB * bankSin;
+
+    positions.push(
+      s.x + s.rx * effA,
+      s.y + yA + bankYA,
+      s.z + s.rz * effA,
+      s.x + s.rx * effB,
+      s.y + yB + bankYB,
+      s.z + s.rz * effB
+    );
+    normals.push(0, 1, 0, 0, 1, 0);
+    uvs.push(0, v, uTilesAcross, v);
+
+    if (i < n) {
+      const next = samples[(i + 1) % n];
+      const include =
+        !onlyOnCorners ||
+        Math.abs(s.signedCurvature) > 0.0048 ||
+        Math.abs(next.signedCurvature) > 0.0048;
+      if (include) {
+        const base = i * 2;
+        indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds an organic variable-width strip (used for corner-widening runoff, outside-corner gravel traps,
+ * and lush infield/outfield grass aprons between narrow straights and the 3D barriers).
+ */
+export function buildDynamicBandGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  getInnerMag: (s: HighResTrackSample) => number,
+  getOuterMag: (s: HighResTrackSample) => number,
+  yInner: number,
+  yOuter: number,
+  metersPerTileV: number,
+  metersPerTileU: number,
+  minSpanToRender = 0.08
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / metersPerTileV;
+
+    const rawA = sideSign > 0 ? getInnerMag(s) : -getOuterMag(s);
+    const rawB = sideSign > 0 ? getOuterMag(s) : -getInnerMag(s);
+    const effA = clampLateralOffset(s, rawA);
+    const effB = clampLateralOffset(s, rawB);
+    const span = Math.max(0.02, effB - effA);
+
+    const bankSin = Math.sin(s.bankAngle);
+    const yA = sideSign > 0 ? yInner : yOuter;
+    const yB = sideSign > 0 ? yOuter : yInner;
+
+    positions.push(
+      s.x + s.rx * effA,
+      s.y + yA - effA * bankSin,
+      s.z + s.rz * effA,
+      s.x + s.rx * effB,
+      s.y + yB - effB * bankSin,
+      s.z + s.rz * effB
+    );
+    uvs.push(0, v, span / metersPerTileU, v);
+
+    if (i < n) {
+      const next = samples[(i + 1) % n];
+      const spanA = getOuterMag(s) - getInnerMag(s);
+      const spanB = getOuterMag(next) - getInnerMag(next);
+      if (spanA > minSpanToRender || spanB > minSpanToRender) {
+        const base = i * 2;
+        indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds true 3D Beveled Stepped FIA Kerbs (4-point trapezoidal cross-section with raised inner crown & outer drop)
+ * so sunlight catches real 3D bevel highlights on every corner!
+ */
+export function build3DBeveledKerbGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  innerMag: number,
+  outerMag: number,
+  metersPerTileV: number
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const cols = 4;
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  const width = outerMag - innerMag;
+  // Local profile along magnitude from centerline: [mag, y, u]
+  const profile: Array<[number, number, number]> = [
+    [innerMag, 0.08, 0.0],
+    [innerMag + width * 0.16, 0.148, 0.16],
+    [innerMag + width * 0.84, 0.136, 0.84],
+    [outerMag, 0.05, 1.0],
+  ];
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / metersPerTileV;
+    const bankSin = Math.sin(s.bankAngle);
+
+    // Order vertices strictly from smaller offset (-rx) to larger offset (+rx) for upward (+Y) winding
+    const ordered = sideSign > 0 ? profile : [...profile].reverse();
+    for (let c = 0; c < cols; c++) {
+      const [mag, py, pu] = ordered[c];
+      const eff = clampLateralOffset(s, sideSign * mag);
+      positions.push(
+        s.x + s.rx * eff,
+        s.y + py - eff * bankSin,
+        s.z + s.rz * eff
+      );
+      uvs.push(pu, v);
+    }
+
+    if (i < n) {
+      const next = samples[(i + 1) % n];
+      const onCorner =
+        Math.abs(s.signedCurvature) > 0.0046 || Math.abs(next.signedCurvature) > 0.0046;
+      if (onCorner) {
+        for (let c = 0; c < cols - 1; c++) {
+          const a = i * cols + c;
+          const b = a + 1;
+          const d = (i + 1) * cols + c;
+          const e = d + 1;
+          indices.push(a, b, d, b, e, d);
+        }
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds an authentic apex-hugging rubberized F1 racing groove that sweeps wide on entry,
+ * kisses the inside apex kerb where the 20 cars drive, and drifts wide on corner exit.
+ */
+export function buildApexRacingGrooveGeometry(
+  samples: HighResTrackSample[],
+  halfWidth: number,
+  maxShift: number,
+  yOff: number,
+  metersPerTileV: number
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  for (let i = 0; i <= n; i++) {
+    const idx = i % n;
+    const s = samples[idx];
+    const ahead = samples[(idx + 7) % n];
+    const behind = samples[(idx - 6 + n) % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / metersPerTileV;
+
+    const apexBlend =
+      s.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - behind.signedCurvature * 0.22;
+    const center = Math.max(-maxShift, Math.min(maxShift, apexBlend * 76));
+    const effA = clampLateralOffset(s, center - halfWidth);
+    const effB = clampLateralOffset(s, center + halfWidth);
+    const bankSin = Math.sin(s.bankAngle);
+
+    positions.push(
+      s.x + s.rx * effA,
+      s.y + yOff - effA * bankSin,
+      s.z + s.rz * effA,
+      s.x + s.rx * effB,
+      s.y + yOff - effB * bankSin,
+      s.z + s.rz * effB
+    );
+    uvs.push(0, v, 1, v);
+
+    if (i < n) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a continuous 4-ring sculpted organic hillside terrain mesh textured with real Poly Haven grass
+ * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally!
+ */
+export function buildOrganicEmbankmentGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  isStreet: boolean,
+  groundY = -0.34
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const cols = 4;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  // Natural ambient occlusion & sunlit hillside tinting (multiplies with Poly Haven grass texture)
+  const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#85967a');
+  const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#c8d4ba');
+  const colMeadow = new THREE.Color(isStreet ? '#9e9c96' : '#aebf9e');
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const v = dist / 18.0;
+    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
+    const effEdge = clampLateralOffset(s, wallMag * sideSign);
+    const isTightInner =
+      Math.abs(s.signedCurvature) > 0.013 && Math.sign(s.signedCurvature) === sideSign;
+
+    const spanScale = isTightInner ? 0.34 : isStreet ? 0.55 : 1.0;
+    const d1 = 6.5 * spanScale;
+    const d2 = 16.5 * spanScale;
+    const d3 = 32.0 * spanScale;
+
+    const topY = s.y - 0.04 - effEdge * Math.sin(s.bankAngle);
+    const hillUndulation =
+      (isStreet ? 0.4 : 1.25) *
+      (0.5 * Math.sin(dist * 0.045 + sideSign) + 0.35 * Math.cos(dist * 0.095));
+
+    const y1 = Math.max(groundY + 0.05, topY * 0.68 + groundY * 0.32 + hillUndulation * 0.45);
+    const y2 = Math.max(groundY + 0.02, topY * 0.22 + groundY * 0.78 + hillUndulation * 0.25);
+
+    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color }> = [
+      { off: effEdge, y: topY, u: 0, col: colWallAO },
+      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill },
+      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill },
+      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow },
+    ];
+
+    const ordered = sideSign > 0 ? ringSpecs : [...ringSpecs].reverse();
+    for (let c = 0; c < cols; c++) {
+      const r = ordered[c];
+      positions.push(s.x + s.rx * r.off, r.y, s.z + s.rz * r.off);
+      uvs.push(r.u, v);
+      // Subtle organic patchiness across the hillside
+      const patch = 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);
+      tmpCol.copy(r.col).multiplyScalar(patch);
+      colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+    }
+
+    if (i < n) {
+      for (let c = 0; c < cols - 1; c++) {
+        const a = i * cols + c;
+        const b = a + 1;
+        const d = (i + 1) * cols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds solid 3D Profiled Tecpro / Armco Safety Barriers (front face, beveled top rail, rear backing)
+ * following the dynamic organic track envelope — ZERO paper-thin planes!
+ */
+export function build3DProfiledWallGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  yBottom: number,
+  yTop: number,
+  thickness: number,
+  metersPerTileU: number
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const cols = 4;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLoopDist =
+    n > 1
+      ? samples[n - 1].arcDist +
+        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+      : 1;
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? totalLoopDist : s.arcDist;
+    const u = dist / metersPerTileU;
+    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
+    const effInner = clampLateralOffset(s, wallMag * sideSign);
+    const effOuter = effInner + sideSign * thickness;
+    const bankY = -effInner * Math.sin(s.bankAngle);
+
+    // Order strictly left (-rx) to right (+rx) so all 3 faces (front, top cap, rear) have outward normals!
+    const lowOff = Math.min(effInner, effOuter);
+    const highOff = Math.max(effInner, effOuter);
+
+    const pts: Array<[number, number, number]> = [
+      [lowOff, s.y + yBottom + bankY, 0.0],
+      [lowOff, s.y + yTop + bankY, 0.96],
+      [highOff, s.y + yTop + bankY, 0.98],
+      [highOff, s.y + yBottom + bankY, 0.0],
+    ];
+
+    for (let c = 0; c < cols; c++) {
+      const [off, py, tv] = pts[c];
+      positions.push(s.x + s.rx * off, py, s.z + s.rz * off);
+      uvs.push(u, tv);
+    }
+
+    if (i < n) {
+      for (let c = 0; c < cols - 1; c++) {
+        const a = i * cols + c;
+        const b = a + 1;
+        const d = (i + 1) * cols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a sleek curved F1 overhead sponsor fascia arc (replaces boxy flat bridge boards).
+ */
+export function buildCurvedArchBannerGeometry(
+  halfSpan: number,
+  baseY: number,
+  archRise: number,
+  height: number
+): THREE.BufferGeometry {
+  const segs = 20;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs; // 0..1
+    const u = t * 2 - 1; // -1..1
+    const x = u * halfSpan;
+    const yBot = baseY + (1 - u * u) * archRise;
+    const yTop = yBot + height;
+    const zBow = (1 - u * u) * 0.45;
+    // Front & back thickness baked smoothly as curved arc
+    positions.push(x, yBot, zBow, x, yTop, zBow);
+    uvs.push(t, 0, t, 1);
+
+    if (i < segs) {
+      const a = i * 2;
+      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}

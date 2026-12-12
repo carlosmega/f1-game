@@ -1,4 +1,4 @@
-import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { Bloom, EffectComposer, N8AO, ToneMapping, Vignette } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 
 /**
@@ -10,12 +10,13 @@ import { ToneMappingMode } from 'postprocessing';
  * - Bloom on HDR highlights only (sun glints on clearcoat, LEDs, wet track).
  * - Khronos PBR Neutral tone mapping: keeps team liveries saturated and true to their hex
  *   colours while rolling off highlights (AgX looked washed-out on this art direction).
- * - SMAA anti-aliasing (replaces native MSAA, which the composer can't use cheaply).
+ * - 4x MSAA on the composer's render target: thin geometry (barriers, kerbs, building
+ *   edges on curves) needs real geometric AA — SMAA alone left visible stair-stepping.
  * - A light vignette to frame the shot like a TV camera.
  */
 export function PostEffects({ mode }: { mode: 'full' | 'lite' }) {
   return (
-    <EffectComposer multisampling={0} enableNormalPass={false}>
+    <EffectComposer multisampling={4} enableNormalPass={false}>
       {mode === 'full' ? (
         <N8AO
           aoRadius={2.4}
@@ -30,7 +31,6 @@ export function PostEffects({ mode }: { mode: 'full' | 'lite' }) {
       )}
       <Bloom mipmapBlur luminanceThreshold={1.0} luminanceSmoothing={0.2} intensity={mode === 'full' ? 0.45 : 0.3} />
       <ToneMapping mode={ToneMappingMode.NEUTRAL} />
-      <SMAA />
       <Vignette eskil={false} offset={0.32} darkness={0.38} />
     </EffectComposer>
   );

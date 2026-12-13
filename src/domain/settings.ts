@@ -8,5 +8,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   graphicsQuality: 'ULTRA',
   visualStyle: 'REALISTIC',
   showRacingLine: true,
+  showEngineerCoach: true,
   monteCarloIterations: 240,
 };

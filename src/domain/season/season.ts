@@ -1,4 +1,9 @@
 import { CIRCUITS } from '../circuits/circuits';
+import {
+  awardPostRaceEngineeringResources,
+  createDefaultEngineeringState,
+  normalizeEngineeringState,
+} from '../engineering/engineering';
 import { createDefaultRoster, findTeam, normalizeRoster } from '../roster/roster';
 import type { CustomLeagueConfig, RaceState, SeasonSaveData } from '../types';
 
@@ -34,10 +39,11 @@ export function createDefaultSeason(
       };
     }),
     completedRaces: [],
+    engineering: createDefaultEngineeringState(),
   };
 }
 
-/** Adds a finished race's points to the season and advances the round. Pure. */
+/** Adds a finished race's points & R&D prize resources to the season and advances the round. Pure. */
 export function applyRaceResultToSeason(
   season: SeasonSaveData,
   race: RaceState
@@ -64,6 +70,11 @@ export function applyRaceResultToSeason(
     (a, b) => b.points - a.points || b.wins - a.wins || b.podiums - a.podiums
   );
 
+  const { nextState: nextEngineering } = awardPostRaceEngineeringResources(
+    normalizeEngineeringState(season.engineering),
+    playerResults
+  );
+
   return {
     ...season,
     updatedAt: Date.now(),
@@ -78,6 +89,7 @@ export function applyRaceResultToSeason(
         playerResults,
       },
     ],
+    engineering: nextEngineering,
   };
 }
 

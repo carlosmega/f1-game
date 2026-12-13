@@ -1,3 +1,4 @@
+import type { EngineeringState } from './engineering';
 import type { DriverDefinition, TeamDefinition } from './roster';
 
 export interface SeasonStandingEntry {
@@ -26,6 +27,8 @@ export interface SeasonSaveData {
     winnerCode: string;
     playerResults: Array<{ code: string; position: number; points: number }>;
   }>;
+  /** Car engineering R&D progress, budget, wind tunnel hours & circuit setup. */
+  engineering?: EngineeringState;
 }
 
 export interface CustomLeagueConfig {

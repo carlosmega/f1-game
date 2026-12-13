@@ -1,7 +1,8 @@
-import { ChevronLeft, ChevronRight, Flag, ListOrdered, Sparkles, Trophy } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
+import { EngineerCoachBanner } from '../../features/race-hud/EngineerCoachBanner';
 import { TimingTower } from '../../features/race-hud/TimingTower';
 import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
@@ -11,6 +12,7 @@ import {
   runMonteCarlo,
   selectDriver,
   startRace,
+  toggleEngineerCoach,
   triggerSafetyCar,
   updateCommand,
   updateSettings,
@@ -34,12 +36,14 @@ function Viewport() {
   const roster = useRaceStore((s) => s.roster);
   const simSpeed = useRaceStore((s) => s.simSpeed);
   const settings = useCampaignStore((s) => s.settings);
-  const covered = useUiStore((s) => s.showPrototype || s.showSetup);
+  const covered = useUiStore(
+    (s) => s.showPrototype || s.showSetup || s.showEngineering || s.showRookieGuide
+  );
 
   if (covered) {
     return (
       <div className="webgl-fallback">
-        <span>Vista de pista pausada mientras inspeccionas el monoplaza 3D</span>
+        <span>Vista de pista pausada mientras revisas el panel de ingeniería o estrategia</span>
       </div>
     );
   }
@@ -115,9 +119,16 @@ function PreRaceBanner() {
         <span className="ov-kicker">
           {circuit.flag} {circuit.name} · {circuit.laps} VUELTAS
         </span>
-        <strong>Parrilla formada — Ajusta estrategia o arranca el Gran Premio</strong>
+        <strong>Parrilla formada — Mejora tu auto en Ingeniería o arranca el Gran Premio</strong>
       </div>
       <div className="ov-actions">
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => ui.set({ showEngineering: true })}
+        >
+          <FlaskConical size={14} /> Ingeniería I+D
+        </button>
         <button type="button" className="btn-secondary" onClick={() => ui.set({ showSetup: true })}>
           <Sparkles size={14} /> Garaje 3D
         </button>
@@ -135,7 +146,9 @@ function FinishBanner() {
   return (
     <div className="stage-banner finish-banner">
       <div>
-        <span className="ov-kicker">BANDERA A CUADROS · PUNTOS GUARDADOS EN TEMPORADA</span>
+        <span className="ov-kicker">
+          BANDERA A CUADROS · PUNTOS, PRESUPUESTO Y HORAS DE TÚNEL GUARDADOS
+        </span>
         <div className="podium-strip">
           {podium.map((c, i) => (
             <span key={c.driverId} className="podium-chip">
@@ -145,6 +158,13 @@ function FinishBanner() {
         </div>
       </div>
       <div className="ov-actions">
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => ui.set({ showEngineering: true })}
+        >
+          <FlaskConical size={14} /> Ingeniería I+D
+        </button>
         <button type="button" className="btn-secondary" onClick={() => ui.set({ showSeason: true })}>
           <Trophy size={14} /> Clasificación
         </button>
@@ -153,6 +173,22 @@ function FinishBanner() {
         </button>
       </div>
     </div>
+  );
+}
+
+function CoachOverlay() {
+  const showCoach = useCampaignStore((s) => s.settings.showEngineerCoach ?? true);
+  const raceState = useRaceStore((s) => s.raceState!);
+  if (!showCoach) return null;
+  return (
+    <EngineerCoachBanner
+      raceState={raceState}
+      selectedDriverId={raceState.selectedDriverId}
+      onUpdateCommand={updateCommand}
+      onSelectDriver={selectDriver}
+      onOpenGuide={() => ui.set({ showRookieGuide: true })}
+      onHideCoach={toggleEngineerCoach}
+    />
   );
 }
 
@@ -184,6 +220,7 @@ export function Stage() {
         <Viewport />
       </section>
       <TowerOverlay />
+      <CoachOverlay />
       {status === 'PRE_RACE' && <PreRaceBanner />}
       {status === 'RACING' && <StartLightsOverlay simClient={getSimClient()} />}
       {status === 'FINISHED' && <FinishBanner />}

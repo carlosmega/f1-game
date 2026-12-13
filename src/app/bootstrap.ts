@@ -1,3 +1,4 @@
+import { applyEngineeringToRoster } from '../domain/engineering/engineering';
 import { leagueRoster } from '../domain/league/league';
 import { applyRaceResultToSeason, currentRoundCircuitId } from '../domain/season/season';
 import type { RaceState } from '../domain/types';
@@ -55,11 +56,17 @@ export function startApp(): () => void {
     if (cancelled) return;
     useCampaignStore.setState({ settings, league, season, savedRaces });
 
+    const circuitId = currentRoundCircuitId(season, league);
     sim.initRace({
-      circuitId: currentRoundCircuitId(season, league),
+      circuitId,
       playerTeamId: season.playerTeamId,
       forceWeather: 'AUTO',
-      roster: leagueRoster(league),
+      roster: applyEngineeringToRoster(
+        leagueRoster(league),
+        season.engineering,
+        season.playerTeamId,
+        circuitId
+      ),
     });
   })();
 

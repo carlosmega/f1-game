@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
+import { normalizeEngineeringState } from '../domain/engineering/engineering';
 import { createDefaultLeague, LEAGUE_ID } from '../domain/league/league';
 import { createDefaultSeason, SEASON_ID } from '../domain/season/season';
 import { DEFAULT_SETTINGS } from '../domain/settings';
@@ -87,20 +88,24 @@ export async function loadActiveSeason(
   try {
     const existing = await db.seasons.get(SEASON_ID);
     if (existing) {
+      const normalized: SeasonSaveData = {
+        ...existing,
+        engineering: normalizeEngineeringState(existing.engineering),
+      };
       // One-time migration for returning users who never started a season after switching default to Red Bull
       const migrationKey = 'apex26_default_rbr_v1';
       if (
         typeof window !== 'undefined' &&
         !window.localStorage.getItem(migrationKey) &&
-        existing.playerTeamId === 'mclaren' &&
-        existing.completedRaces.length === 0
+        normalized.playerTeamId === 'mclaren' &&
+        normalized.completedRaces.length === 0
       ) {
         window.localStorage.setItem(migrationKey, '1');
-        const migrated = { ...existing, playerTeamId: 'redbull', updatedAt: Date.now() };
+        const migrated = { ...normalized, playerTeamId: 'redbull', updatedAt: Date.now() };
         await db.seasons.put(migrated);
         return migrated;
       }
-      return existing;
+      return normalized;
     }
     const fresh = createDefaultSeason(playerTeamId, league);
     await db.seasons.put(fresh);

@@ -169,6 +169,10 @@ export function CompactPitWallDock({
                   </button>
                 ))}
               </div>
+              <div className="pop-rookie-tip">
+                💡 <b>Tip novato:</b> Ventana ideal de {spec.label}: {spec.optTempMin}–{spec.optTempMax}°C.
+                Si pasa de {spec.optTempMax}°C o baja del {100 - spec.cliffWear}% de vida, usa <b>Conservar</b> o para en boxes.
+              </div>
             </div>
           )}
 
@@ -228,6 +232,10 @@ export function CompactPitWallDock({
                       : 'ARMAR BOTÓN OVERRIDE 350kW'}
                 </span>
               </button>
+              <div className="pop-rookie-tip">
+                💡 <b>Tip novato:</b> Deja en <b>Balance</b>, recarga si baja de 25% y arma{' '}
+                <b>Override</b> solo cuando estés a menos de 1.0s para adelantar en la recta.
+              </div>
             </div>
           )}
 
@@ -255,6 +263,10 @@ export function CompactPitWallDock({
                     <small>{opt.desc}</small>
                   </button>
                 ))}
+              </div>
+              <div className="pop-rookie-tip">
+                💡 <b>Tip novato:</b> Recomendado dejar en <b>AUTO Z/X</b>. Forzar Modo X en curvas
+                o lluvia quema las gomas y te hace perder casi 1 segundo por vuelta.
               </div>
             </div>
           )}
@@ -329,6 +341,10 @@ export function CompactPitWallDock({
                         ? `BOX + REPARAR ALERÓN (+5.5s) — ${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel}`
                         : `LLAMAR A BOXES — ${COMPOUND_SPECS[activeCar.strategy.nextCompound].label.toUpperCase()}`}
               </button>
+              <div className="pop-rookie-tip">
+                💡 <b>Tip novato:</b> Al parar perderás ~21s (es normal bajar puestos temporalmente).
+                Si hay <b>Safety Car / VSC</b> ahorras casi 10s. Con humedad ≥20% usa <b>Inter</b> y ≥54% <b>Lluvia</b>.
+              </div>
             </div>
           )}
 

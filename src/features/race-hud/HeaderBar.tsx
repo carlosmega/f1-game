@@ -4,6 +4,8 @@ import {
   CloudRain,
   Database,
   FastForward,
+  FlaskConical,
+  HelpCircle,
   Layers,
   Pause,
   Play,
@@ -20,6 +22,7 @@ interface HeaderBarProps {
   raceState: RaceState;
   simSpeed: SimSpeed;
   settings: AppSettings;
+  engineeringBudgetM: number;
   onSetSpeed: (speed: SimSpeed) => void;
   onStartRace: () => void;
   onToggleRenderMode: () => void;
@@ -31,6 +34,8 @@ interface HeaderBarProps {
   onOpenSetup: () => void;
   onOpenSeason: () => void;
   onOpenPrototype: () => void;
+  onOpenEngineering: () => void;
+  onOpenGuide: () => void;
   saveFlash: boolean;
 }
 
@@ -46,6 +51,7 @@ export function HeaderBar({
   raceState,
   simSpeed,
   settings,
+  engineeringBudgetM,
   onSetSpeed,
   onStartRace,
   onToggleRenderMode,
@@ -57,6 +63,8 @@ export function HeaderBar({
   onOpenSetup,
   onOpenSeason,
   onOpenPrototype,
+  onOpenEngineering,
+  onOpenGuide,
   saveFlash,
 }: HeaderBarProps) {
   const circuit = getCircuitById(raceState.circuitId);
@@ -197,12 +205,33 @@ export function HeaderBar({
 
         <button
           type="button"
+          className="btn-toolbar btn-eng-highlight"
+          onClick={onOpenEngineering}
+          title="Ingeniería I+D, Presupuesto y Simulador de Túnel de Viento"
+        >
+          <FlaskConical size={14} />
+          <span>Ingeniería</span>
+          <em className="btn-eng-budget-tag">${engineeringBudgetM.toFixed(0)}M</em>
+        </button>
+
+        <button
+          type="button"
+          className="btn-toolbar"
+          onClick={onOpenGuide}
+          title="Guía rápida para novatos: qué hace cada herramienta y cómo ganar"
+        >
+          <HelpCircle size={14} />
+          <span className="hide-sm">Guía</span>
+        </button>
+
+        <button
+          type="button"
           className="btn-toolbar btn-proto-highlight"
           onClick={onOpenPrototype}
           title="Abrir Prototipo 3D Realista (GLB + Patrocinadores + Bloom)"
         >
           <Sparkles size={14} />
-          <span>Prototipo 3D</span>
+          <span className="hide-sm">Prototipo 3D</span>
         </button>
 
         <button

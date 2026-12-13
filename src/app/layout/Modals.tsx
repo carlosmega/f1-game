@@ -1,14 +1,20 @@
 import { lazy, Suspense } from 'react';
 import { leagueRoster } from '../../domain/league/league';
+import { EngineeringModal } from '../../features/engineering/EngineeringModal';
 import { PreRaceSetup } from '../../features/pre-race/PreRaceSetup';
+import { RookieGuideModal } from '../../features/race-hud/RookieGuideModal';
 import { SeasonManager } from '../../features/season/SeasonManager';
 import {
+  applyEngineeringToPreRace,
   deleteRace,
+  developCarUpgrade,
   loadRace,
   refreshFromStorage,
   resetSeason,
   saveLeagueConfig,
   startNewRace,
+  toggleEngineerCoach,
+  updateCircuitCarSetup,
   updateSettings,
 } from '../actions';
 import { useCampaignStore } from '../stores/campaignStore';
@@ -67,13 +73,48 @@ function PrototypeModal() {
   );
 }
 
+function EngineeringOverlay() {
+  const raceState = useRaceStore((s) => s.raceState!);
+  const { season, league } = useCampaignStore();
+  return (
+    <EngineeringModal
+      roster={leagueRoster(league)}
+      playerTeamId={raceState.playerTeamId}
+      initialCircuitId={raceState.circuitId}
+      raceStatus={raceState.status}
+      engineering={season.engineering}
+      onDevelopUpgrade={developCarUpgrade}
+      onUpdateSetup={updateCircuitCarSetup}
+      onApplyAndClose={(circuitId) => {
+        applyEngineeringToPreRace(circuitId);
+        ui.set({ showEngineering: false });
+      }}
+      onClose={() => ui.set({ showEngineering: false })}
+    />
+  );
+}
+
+function RookieGuideOverlay() {
+  const showCoach = useCampaignStore((s) => s.settings.showEngineerCoach ?? true);
+  return (
+    <RookieGuideModal
+      showCoach={showCoach}
+      onToggleCoach={toggleEngineerCoach}
+      onOpenEngineering={() => ui.set({ showEngineering: true })}
+      onClose={() => ui.set({ showRookieGuide: false })}
+    />
+  );
+}
+
 export function Modals() {
-  const { showSetup, showSeason, showPrototype } = useUiStore();
+  const { showSetup, showSeason, showPrototype, showEngineering, showRookieGuide } = useUiStore();
   return (
     <>
       {showSetup && <SetupModal />}
       {showSeason && <SeasonModal />}
       {showPrototype && <PrototypeModal />}
+      {showEngineering && <EngineeringOverlay />}
+      {showRookieGuide && <RookieGuideOverlay />}
     </>
   );
 }

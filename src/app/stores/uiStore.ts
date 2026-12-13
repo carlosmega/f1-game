@@ -6,6 +6,8 @@ interface UiStoreState {
   showSetup: boolean;
   showSeason: boolean;
   showPrototype: boolean;
+  showEngineering: boolean;
+  showRookieGuide: boolean;
   saveFlash: boolean;
 }
 
@@ -16,6 +18,8 @@ export const useUiStore = create<UiStoreState>()(() => ({
   showPrototype:
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('prototype') === '1',
+  showEngineering: false,
+  showRookieGuide: false,
   saveFlash: false,
 }));
 

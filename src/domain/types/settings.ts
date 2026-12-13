@@ -8,5 +8,7 @@ export interface AppSettings {
   visualStyle?: 'REALISTIC' | 'CLEAN';
   /** Show the color-coded F1 optimal racing line (Green: throttle, Yellow: apex, Red: braking). */
   showRacingLine?: boolean;
+  /** Show live Race Engineer advice & rookie visual explanations during the race. */
+  showEngineerCoach?: boolean;
   monteCarloIterations: number;
 }

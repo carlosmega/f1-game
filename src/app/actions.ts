@@ -1,15 +1,23 @@
 import { getCircuitById } from '../domain/circuits/circuits';
+import {
+  applyEngineeringToRoster,
+  developUpgrade,
+  normalizeEngineeringState,
+  updateCarSetup,
+} from '../domain/engineering/engineering';
 import { leagueRoster } from '../domain/league/league';
 import { migrateRaceState } from '../domain/race/migrations';
 import { createDefaultSeason } from '../domain/season/season';
 import type {
   AppSettings,
+  CircuitCarSetup,
   CustomLeagueConfig,
   DriverStrategyCommand,
   RaceState,
   SeasonSaveData,
   SimSpeed,
   TyreCompound,
+  UpgradeDepartmentId,
 } from '../domain/types';
 import { triggerHaptic } from '../shared/haptics';
 import {
@@ -54,9 +62,57 @@ function updateSeason(updater: (prev: SeasonSaveData) => SeasonSaveData): void {
   void saveSeason(next);
 }
 
-/** Creates a race with the current league roster. */
+/** Creates a race with the current league roster plus the player's installed R&D upgrades & setup. */
 function initRace(config: NewRaceConfig): void {
-  sim().initRace({ ...config, roster: leagueRoster(campaign().league) });
+  const baseRoster = leagueRoster(campaign().league);
+  const upgradedRoster = applyEngineeringToRoster(
+    baseRoster,
+    campaign().season.engineering,
+    config.playerTeamId,
+    config.circuitId
+  );
+  sim().initRace({ ...config, roster: upgradedRoster });
+}
+
+// ---- Engineering & Car R&D ---------------------------------------------------------------
+
+export function developCarUpgrade(
+  departmentId: UpgradeDepartmentId,
+  useWindTunnelBoost: boolean
+): void {
+  const prevEng = normalizeEngineeringState(campaign().season.engineering);
+  const nextEng = developUpgrade(prevEng, departmentId, useWindTunnelBoost);
+  if (nextEng === prevEng) return;
+  triggerHaptic('success');
+  updateSeason((prev) => ({
+    ...prev,
+    updatedAt: Date.now(),
+    engineering: nextEng,
+  }));
+}
+
+export function updateCircuitCarSetup(patch: Partial<CircuitCarSetup>): void {
+  const prevEng = normalizeEngineeringState(campaign().season.engineering);
+  const nextEng = updateCarSetup(prevEng, patch);
+  triggerHaptic('light');
+  updateSeason((prev) => ({
+    ...prev,
+    updatedAt: Date.now(),
+    engineering: nextEng,
+  }));
+}
+
+/** Re-applies installed engineering upgrades & setup to the current pre-race grid (no-op mid-race). */
+export function applyEngineeringToPreRace(circuitIdOverride?: string): void {
+  const curRace = race().raceState;
+  const season = campaign().season;
+  if (!curRace || curRace.status === 'PRE_RACE' || curRace.status === 'FINISHED') {
+    initRace({
+      circuitId: circuitIdOverride ?? curRace?.circuitId ?? 'mexico',
+      playerTeamId: curRace?.playerTeamId ?? season.playerTeamId,
+      forceWeather: 'AUTO',
+    });
+  }
 }
 
 // ---- Settings ----------------------------------------------------------------------------
@@ -85,6 +141,11 @@ export function toggleVisualStyle(): void {
 export function toggleRacingLine(): void {
   const current = campaign().settings.showRacingLine ?? true;
   updateSettings({ showRacingLine: !current });
+}
+
+export function toggleEngineerCoach(): void {
+  const current = campaign().settings.showEngineerCoach ?? true;
+  updateSettings({ showEngineerCoach: !current });
 }
 
 // ---- Race control ------------------------------------------------------------------------

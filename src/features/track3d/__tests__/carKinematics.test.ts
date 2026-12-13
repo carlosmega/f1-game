@@ -13,7 +13,7 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
     let maxSteerDeg = 0;
     let maxSingleFrameStep = 0;
 
-    for (let f = 0; f < 180; f++) {
+    for (let f = 0; f < 300; f++) {
       const prevLane = lane;
       const out = stepLateralKinematics({
         currentLane: lane,
@@ -22,6 +22,7 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
         forwardSpeedMps: 45,
         dtSec: 1 / 60,
         simSpeed: 1,
+        signedCurvature: 0.012,
       });
       lane = out.lane;
       vel = out.vel;
@@ -30,8 +31,8 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
     }
 
     expect(lane).toBeCloseTo(2.6, 2);
-    expect(maxSteerDeg).toBeLessThanOrEqual(10.1);
-    expect(maxSingleFrameStep).toBeLessThan(0.12);
+    expect(maxSteerDeg).toBeLessThanOrEqual(8.5);
+    expect(maxSingleFrameStep).toBeLessThan(0.08);
   });
 
   it('prevents slow or stationary cars from snapping sideways on grid launch', () => {
@@ -43,17 +44,31 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
       dtSec: 1 / 60,
       simSpeed: 1,
     });
-    expect(Math.abs(out.vel)).toBeLessThanOrEqual(0.25);
+    expect(Math.abs(out.vel)).toBeLessThanOrEqual(0.2);
     expect(out.steerYawOffset).toBe(0);
   });
 
+  it('keeps normal 13m slipstream trains cleanly in draft without artificial sideways dodging', () => {
+    const P = { trackLength: 2400, overlapM: 6.3, rampM: 5.2, sepM: 2.35, maxLane: 4.1 };
+    const { lanes, sides } = solveTrafficLanes(
+      [
+        { s: 600, lane: 0.5 },
+        { s: 587, lane: 0.5 }, // 13 m behind (MIN_FOLLOW_M)
+        { s: 574, lane: 0.5 }, // 26 m behind
+      ],
+      P
+    );
+    expect(lanes).toEqual([0.5, 0.5, 0.5]);
+    expect(sides).toEqual([0, 0, 0]);
+  });
+
   it('ramps lateral separation smoothly across overlapM without a step discontinuity', () => {
-    const P = { trackLength: 1700, overlapM: 8, rampM: 12, sepM: 2.4, maxLane: 4.1 };
+    const P = { trackLength: 1700, overlapM: 6.3, rampM: 5.2, sepM: 2.35, maxLane: 4.1 };
     let prevB = 0;
     let maxJump = 0;
 
-    // Car B approaches Car A from 22 m behind down to 0 m alongside
-    for (let ds = 22; ds >= 0; ds -= 0.5) {
+    // Car B approaches Car A from 14 m behind down to 0 m alongside
+    for (let ds = 14; ds >= 0; ds -= 0.5) {
       const { lanes } = solveTrafficLanes(
         [
           { s: 500, lane: 0 },
@@ -61,14 +76,14 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
         ],
         P
       );
-      if (ds < 22) {
+      if (ds < 14) {
         maxJump = Math.max(maxJump, Math.abs(lanes[1] - prevB));
       }
       prevB = lanes[1];
     }
 
     expect(prevB).toBeGreaterThanOrEqual(P.sepM - 1e-6);
-    expect(maxJump).toBeLessThan(0.2); // smooth ramp, NOT a 2.4 m jump!
+    expect(maxJump).toBeLessThan(0.4); // smooth ramp, NOT a 2.35 m jump!
   });
 
   it('animates CRASH smoothly to the runoff parkLane and SPIN out and back onto track', () => {

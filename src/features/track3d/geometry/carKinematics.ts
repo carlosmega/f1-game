@@ -21,6 +21,8 @@ export interface LateralStepInput {
   dtSec: number;
   /** Current sim speed multiplier (1, 2, 4, 16). */
   simSpeed: number;
+  /** Optional track centerline signed curvature (1/R, >0 right turn) for true curved-arc heading & apex bite. */
+  signedCurvature?: number;
 }
 
 export interface LateralStepOutput {
@@ -43,24 +45,32 @@ export function lerpAngle(a: number, b: number, t: number): number {
 
 /**
  * Critically damped second-order lateral lane step with speed-coupled physical limits.
- * Guarantees C1-continuous S-curve lane changes and bounded steering angle at all speeds/FPS.
+ * Guarantees C1-continuous S-curve lane changes (~1.3-1.7s at 1x) and authentic curved-road steering heading.
  */
 export function stepLateralKinematics(input: LateralStepInput): LateralStepOutput {
-  const { currentLane, currentVel, targetLane, forwardSpeedMps, dtSec, simSpeed } = input;
+  const {
+    currentLane,
+    currentVel,
+    targetLane,
+    forwardSpeedMps,
+    dtSec,
+    simSpeed,
+    signedCurvature = 0,
+  } = input;
   const dt = Math.max(0.001, Math.min(0.05, dtSec));
   const speedScale = Math.max(1, Math.min(2.8, simSpeed * 0.72));
 
-  // Critically damped spring (zeta = 1.0): zero overshoot, smooth S-curve onset & settle
-  const omega = 3.1 * speedScale;
+  // Critically damped spring (zeta = 1.0): zero overshoot, calm human S-curve onset & settle
+  const omega = 1.95 * speedScale;
   const rawAccel = omega * omega * (targetLane - currentLane) - 2 * omega * currentVel;
-  const maxAccel = 14.0 * speedScale * speedScale;
+  const maxAccel = 6.2 * speedScale * speedScale;
   const accel = Math.max(-maxAccel, Math.min(maxAccel, rawAccel));
 
   let vel = currentVel + accel * dt;
 
-  // Physical Ackermann coupling: lateral speed cannot exceed ~20% of forward speed
+  // Physical Ackermann coupling: lateral speed cannot exceed ~14% of forward speed
   // (plus a tiny crawl tolerance so grid alignment settles cleanly).
-  const maxLatVel = Math.min(5.2 * speedScale, Math.max(0.18, forwardSpeedMps * 0.2));
+  const maxLatVel = Math.min(3.2 * speedScale, Math.max(0.15, forwardSpeedMps * 0.14));
   vel = Math.max(-maxLatVel, Math.min(maxLatVel, vel));
 
   let lane = currentLane + vel * dt;
@@ -71,12 +81,18 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
   }
 
   // Right vector R = (-cos h, sin h) is -90° from forward F = (sin h, cos h),
-  // so moving toward +lane (+R) subtracts atan2(vel, forward) from heading.
-  const MAX_STEER_RAD = 0.175; // ~10.0° max natural steering/drift angle
+  // so moving toward +lane (+R) subtracts atan2(vel, arcForwardSpeed) from heading.
+  // On a curve of curvature k, a lane at offset l travels at arc speed v * (1 - l * k).
+  const MAX_STEER_RAD = 0.145; // ~8.3° max natural steering/drift angle
   let steerYawOffset = 0;
   if (forwardSpeedMps > 0.5) {
-    const rawSteer = -Math.atan2(vel, Math.max(forwardSpeedMps, 4.5));
-    steerYawOffset = Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, rawSteer));
+    const arcScale = Math.max(0.45, Math.min(1.55, 1 - lane * signedCurvature));
+    const arcFwd = Math.max(forwardSpeedMps * arcScale, 4.5);
+    const rawSteer = -Math.atan2(vel, arcFwd);
+    // Subtle F1 front-end turn-in bite into sweeping corners (max ±1.35°)
+    const speedFactor = Math.min(1, forwardSpeedMps / 22);
+    const cornerBite = Math.max(-0.0235, Math.min(0.0235, -signedCurvature * 0.72 * speedFactor));
+    steerYawOffset = Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, rawSteer + cornerBite));
   }
 
   return { lane, vel, steerYawOffset };

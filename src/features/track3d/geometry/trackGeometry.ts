@@ -22,6 +22,9 @@ export function buildTrackStripGeometry(
   const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
+  // When vertex coloring is active on the main asphalt strip, use 3 columns (edge -> crown -> edge)
+  // to bake subtle PhobosLab-style edge ambient occlusion along both kerbs + braking-zone rubber darkening.
+  const cols = applyBrakingTint ? 3 : 2;
 
   const totalLoopDist =
     n > 1
@@ -43,19 +46,38 @@ export function buildTrackStripGeometry(
     const bankYA = -effA * bankSin;
     const bankYB = -effB * bankSin;
 
-    positions.push(
-      s.x + s.rx * effA,
-      s.y + yA + bankYA,
-      s.z + s.rz * effA,
-      s.x + s.rx * effB,
-      s.y + yB + bankYB,
-      s.z + s.rz * effB
-    );
-    normals.push(0, 1, 0, 0, 1, 0);
-    uvs.push(0, v, uTilesAcross, v);
     if (applyBrakingTint) {
-      const shade = 1.0 - s.brakingWeight * 0.1;
-      colors.push(shade, shade, shade, shade, shade, shade);
+      const effM = (effA + effB) * 0.5;
+      const yM = (yA + yB) * 0.5;
+      const bankYM = -effM * bankSin;
+      positions.push(
+        s.x + s.rx * effA,
+        s.y + yA + bankYA,
+        s.z + s.rz * effA,
+        s.x + s.rx * effM,
+        s.y + yM + bankYM,
+        s.z + s.rz * effM,
+        s.x + s.rx * effB,
+        s.y + yB + bankYB,
+        s.z + s.rz * effB
+      );
+      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      uvs.push(0, v, uTilesAcross * 0.5, v, uTilesAcross, v);
+      const brakeShade = 1.0 - s.brakingWeight * 0.1;
+      const edgeAO = 0.91 * brakeShade;
+      const crownAO = 1.0 * brakeShade;
+      colors.push(edgeAO, edgeAO, edgeAO, crownAO, crownAO, crownAO, edgeAO, edgeAO, edgeAO);
+    } else {
+      positions.push(
+        s.x + s.rx * effA,
+        s.y + yA + bankYA,
+        s.z + s.rz * effA,
+        s.x + s.rx * effB,
+        s.y + yB + bankYB,
+        s.z + s.rz * effB
+      );
+      normals.push(0, 1, 0, 0, 1, 0);
+      uvs.push(0, v, uTilesAcross, v);
     }
 
     if (i < n) {
@@ -65,8 +87,13 @@ export function buildTrackStripGeometry(
         Math.abs(s.signedCurvature) > 0.0034 ||
         Math.abs(next.signedCurvature) > 0.0034;
       if (include) {
-        const base = i * 2;
-        indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        for (let c = 0; c < cols - 1; c++) {
+          const a = i * cols + c;
+          const b = a + 1;
+          const d = (i + 1) * cols + c;
+          const e = d + 1;
+          indices.push(a, b, d, b, e, d);
+        }
       }
     }
   }
@@ -85,7 +112,7 @@ export function buildTrackStripGeometry(
 
 /**
  * Builds an organic variable-width strip (used for corner-widening runoff, outside-corner gravel traps,
- * and lush infield/outfield grass aprons between narrow straights and the 3D barriers).
+ * and lush infield/outfield grass aprons) with baked barrier-side contact shadow vertex AO.
  */
 export function buildDynamicBandGeometry(
   samples: HighResTrackSample[],
@@ -100,6 +127,7 @@ export function buildDynamicBandGeometry(
 ): THREE.BufferGeometry {
   const n = samples.length;
   const positions: number[] = [];
+  const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
@@ -123,6 +151,9 @@ export function buildDynamicBandGeometry(
     const bankSin = Math.sin(s.bankAngle);
     const yA = sideSign > 0 ? yInner : yOuter;
     const yB = sideSign > 0 ? yOuter : yInner;
+    // Baked contact shadow AO: bright on track-facing inner edge, grounded shadow toward outer barrier
+    const aoA = sideSign > 0 ? 1.0 : 0.78;
+    const aoB = sideSign > 0 ? 0.78 : 1.0;
 
     positions.push(
       s.x + s.rx * effA,
@@ -132,6 +163,7 @@ export function buildDynamicBandGeometry(
       s.y + yB - effB * bankSin,
       s.z + s.rz * effB
     );
+    colors.push(aoA, aoA, aoA, aoB, aoB, aoB);
     uvs.push(0, v, span / metersPerTileU, v);
 
     if (i < n) {
@@ -147,6 +179,7 @@ export function buildDynamicBandGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
@@ -155,7 +188,7 @@ export function buildDynamicBandGeometry(
 
 /**
  * Builds true 3D Beveled Stepped FIA Kerbs (4-point trapezoidal cross-section with raised inner crown & outer drop)
- * so sunlight catches real 3D bevel highlights on every corner!
+ * plus baked seam & crown vertex AO so kerbs look crisply grounded on every corner!
  */
 export function build3DBeveledKerbGeometry(
   samples: HighResTrackSample[],
@@ -166,6 +199,7 @@ export function build3DBeveledKerbGeometry(
 ): THREE.BufferGeometry {
   const n = samples.length;
   const positions: number[] = [];
+  const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   const cols = 4;
@@ -177,12 +211,12 @@ export function build3DBeveledKerbGeometry(
       : 1;
 
   const width = outerMag - innerMag;
-  // Local profile along magnitude from centerline: [mag, yFull, u]
-  const profile: Array<[number, number, number]> = [
-    [innerMag, 0.08, 0.0],
-    [innerMag + width * 0.16, 0.148, 0.16],
-    [innerMag + width * 0.84, 0.136, 0.84],
-    [outerMag, 0.05, 1.0],
+  // Local profile along magnitude from centerline: [mag, yFull, u, bakedAO]
+  const profile: Array<[number, number, number, number]> = [
+    [innerMag, 0.08, 0.0, 0.78],
+    [innerMag + width * 0.16, 0.148, 0.16, 1.02],
+    [innerMag + width * 0.84, 0.136, 0.84, 0.98],
+    [outerMag, 0.05, 1.0, 0.72],
   ];
 
   for (let i = 0; i <= n; i++) {
@@ -195,15 +229,17 @@ export function build3DBeveledKerbGeometry(
     // Order vertices strictly from smaller offset (-rx) to larger offset (+rx) for upward (+Y) winding
     const ordered = sideSign > 0 ? profile : [...profile].reverse();
     for (let c = 0; c < cols; c++) {
-      const [mag, pyFull, pu] = ordered[c];
+      const [mag, pyFull, pu, aoFull] = ordered[c];
       const eff = clampLateralOffset(s, sideSign * mag);
-      // Smoothly ramp kerb crown height up from flush asphalt (0.074m) -> full 3D bevel -> flush taper
+      // Smoothly ramp kerb crown height & seam AO up from flush asphalt -> full 3D bevel -> flush taper
       const py = 0.074 + (pyFull - 0.074) * kw;
+      const ao = 0.94 + (aoFull - 0.94) * kw;
       positions.push(
         s.x + s.rx * eff,
         s.y + py - eff * bankSin,
         s.z + s.rz * eff
       );
+      colors.push(ao, ao, ao);
       uvs.push(pu, v);
     }
 
@@ -224,28 +260,16 @@ export function build3DBeveledKerbGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
 
-/** Nearest sample at a loop distance (binary search on arcDist). */
-function sampleAtDistance(samples: HighResTrackSample[], loop: number, dist: number): HighResTrackSample {
-  const d = ((dist % loop) + loop) % loop;
-  let lo = 0;
-  let hi = samples.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (samples[mid].arcDist <= d) lo = mid;
-    else hi = mid - 1;
-  }
-  return samples[lo];
-}
-
 /**
- * Builds an authentic apex-hugging rubberized F1 racing groove that sweeps wide on entry,
- * kisses the inside apex kerb where the 20 cars drive, and drifts wide on corner exit.
+ * Builds an authentic Outside -> Inside Apex -> Outside Exit rubberized F1 racing groove
+ * aligned 1:1 with the precomputed C3 `racingLineLane` that the 20 cars follow.
  */
 export function buildApexRacingGrooveGeometry(
   samples: HighResTrackSample[],
@@ -268,15 +292,10 @@ export function buildApexRacingGrooveGeometry(
   for (let i = 0; i <= n; i++) {
     const idx = i % n;
     const s = samples[idx];
-    // Look ~20 m ahead / ~16 m behind by distance (samples may be densified in corners).
-    const ahead = sampleAtDistance(samples, totalLoopDist, s.arcDist + 20);
-    const behind = sampleAtDistance(samples, totalLoopDist, s.arcDist - 16);
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
 
-    const apexBlend =
-      s.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - behind.signedCurvature * 0.22;
-    const center = Math.max(-maxShift, Math.min(maxShift, apexBlend * 108));
+    const center = Math.max(-maxShift, Math.min(maxShift, s.racingLineLane));
     const effA = clampLateralOffset(s, center - halfWidth);
     const effB = clampLateralOffset(s, center + halfWidth);
     const bankSin = Math.sin(s.bankAngle);
@@ -431,6 +450,7 @@ export function build3DProfiledWallGeometry(
   const n = samples.length;
   const cols = 4;
   const positions: number[] = [];
+  const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
@@ -453,16 +473,18 @@ export function build3DProfiledWallGeometry(
     const lowOff = Math.min(effInner, effOuter);
     const highOff = Math.max(effInner, effOuter);
 
-    const pts: Array<[number, number, number]> = [
-      [lowOff, s.y + yBottom + bankY, 0.0],
-      [lowOff, s.y + yTop + bankY, 0.96],
-      [highOff, s.y + yTop + bankY, 0.98],
-      [highOff, s.y + yBottom + bankY, 0.0],
+    // Baked PhobosLab ground-contact AO: darkened base where wall meets asphalt/gravel, sunlit top rail
+    const pts: Array<[number, number, number, number]> = [
+      [lowOff, s.y + yBottom + bankY, 0.0, 0.54],
+      [lowOff, s.y + yTop + bankY, 0.96, 0.96],
+      [highOff, s.y + yTop + bankY, 0.98, 1.0],
+      [highOff, s.y + yBottom + bankY, 0.0, 0.58],
     ];
 
     for (let c = 0; c < cols; c++) {
-      const [off, py, tv] = pts[c];
+      const [off, py, tv, ao] = pts[c];
       positions.push(s.x + s.rx * off, py, s.z + s.rz * off);
+      colors.push(ao, ao, ao);
       uvs.push(u, tv);
     }
 
@@ -479,6 +501,7 @@ export function build3DProfiledWallGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();

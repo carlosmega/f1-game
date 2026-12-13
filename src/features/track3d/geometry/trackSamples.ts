@@ -40,6 +40,8 @@ export interface HighResTrackSample {
   gravelEndR: number;
   wallOffL: number;
   wallOffR: number;
+  /** Precomputed C3-smoothed Outside->Inside Apex->Outside Exit F1 racing line lateral offset (m, +right) */
+  racingLineLane: number;
 }
 
 function wrapAngleDelta(delta: number): number {
@@ -131,6 +133,7 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
       gravelEndR: isStreet ? 6.02 : 7.1,
       wallOffL: isStreet ? 6.12 : 9.8,
       wallOffR: isStreet ? 6.12 : 9.8,
+      racingLineLane: 0,
     });
   }
 
@@ -277,10 +280,71 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     }
   }
 
+  // Precompute a C3-smoothed Outside -> Inside Apex -> Outside Exit F1 racing line.
+  // Turning right (signedCurvature > 0): +lane is inside apex, -lane is outside entry/exit.
+  // Looking ahead pushes to the outside on entry, local curvature pulls to the inside apex,
+  // and looking behind lets the car drift gracefully back to the outside kerb on exit.
+  const apexHalf = Math.max(2, Math.round(7 / Math.max(0.5, avgSegLen)));
+  const entryStart = Math.max(4, Math.round(16 / Math.max(0.5, avgSegLen)));
+  const entryEnd = Math.max(entryStart + 2, Math.round(44 / Math.max(0.5, avgSegLen)));
+  const exitStart = Math.max(4, Math.round(14 / Math.max(0.5, avgSegLen)));
+  const exitEnd = Math.max(exitStart + 2, Math.round(40 / Math.max(0.5, avgSegLen)));
+  const lineGain = isStreet ? 92 : 122;
+  const maxRacingLane = isStreet ? 2.05 : 2.85;
+
+  let lineBuf = new Float32Array(count);
+  let lineTmp = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    let localSum = 0;
+    for (let k = -apexHalf; k <= apexHalf; k++) {
+      localSum += out[(i + k + count) % count].signedCurvature;
+    }
+    const localCurv = localSum / (apexHalf * 2 + 1);
+
+    let aheadSum = 0;
+    for (let k = entryStart; k <= entryEnd; k++) {
+      aheadSum += out[(i + k) % count].signedCurvature;
+    }
+    const aheadCurv = aheadSum / (entryEnd - entryStart + 1);
+
+    let behindSum = 0;
+    for (let k = exitStart; k <= exitEnd; k++) {
+      behindSum += out[(i - k + count) % count].signedCurvature;
+    }
+    const behindCurv = behindSum / (exitEnd - exitStart + 1);
+
+    // Outside entry (-ahead) -> Inside apex (+local) -> Outside exit (-behind)
+    const rawLane = (localCurv * 1.38 - aheadCurv * 0.62 - behindCurv * 0.56) * lineGain;
+    const safeLeft = Math.min(maxRacingLane, Math.max(1.2, out[i].maxLeftOffset - 1.6));
+    const safeRight = Math.min(maxRacingLane, Math.max(1.2, out[i].maxRightOffset - 1.6));
+    lineBuf[i] = Math.max(-safeLeft, Math.min(safeRight, rawLane));
+  }
+
+  // Triple-pass cyclic box smooth (~28 m per pass) => ultra-silky C3 racing line (<8° lateral slope, zero chicane whipsaws)
+  const smoothHalf = Math.max(4, Math.round(14 / Math.max(0.5, avgSegLen)));
+  const smoothSpan = smoothHalf * 2 + 1;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < count; i++) {
+      let acc = 0;
+      for (let k = -smoothHalf; k <= smoothHalf; k++) {
+        acc += lineBuf[(i + k + count) % count];
+      }
+      lineTmp[i] = acc / smoothSpan;
+    }
+    const swap = lineBuf;
+    lineBuf = lineTmp;
+    lineTmp = swap;
+  }
+
+  for (let i = 0; i < count; i++) {
+    out[i].racingLineLane = lineBuf[i];
+  }
+
   return out;
 }
 
-/** Smoothly samples world pose, 3D slopePitch, corner bankAngle & curvature from the 1,200-sample curve */
+/** Smoothly samples world pose, 3D slopePitch, corner bankAngle, curvature & C3 racingLineLane from the curve */
 export function sampleHighResPose(samples: HighResTrackSample[], progress: number) {
   const n = samples.length;
   if (n === 0) {
@@ -294,6 +358,7 @@ export function sampleHighResPose(samples: HighResTrackSample[], progress: numbe
       slopePitch: 0,
       bankAngle: 0,
       signedCurvature: 0,
+      racingLineLane: 0,
     };
   }
   const norm = ((progress % 1) + 1) % 1;
@@ -329,6 +394,7 @@ export function sampleHighResPose(samples: HighResTrackSample[], progress: numbe
     slopePitch: a.slopePitch + (b.slopePitch - a.slopePitch) * t,
     bankAngle: a.bankAngle + (b.bankAngle - a.bankAngle) * t,
     signedCurvature: a.signedCurvature + (b.signedCurvature - a.signedCurvature) * t,
+    racingLineLane: cr(p0.racingLineLane, a.racingLineLane, b.racingLineLane, p3.racingLineLane),
   };
 }
 
@@ -382,6 +448,7 @@ export function densifyTrackSamples(
       s.heading = pose.heading;
       s.rx = pose.rx;
       s.rz = pose.rz;
+      s.racingLineLane = pose.racingLineLane;
       s.arcDist = a.arcDist + (bArc - a.arcDist) * t;
       out.push(s);
     }

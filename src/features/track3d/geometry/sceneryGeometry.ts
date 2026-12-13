@@ -20,7 +20,7 @@ export function buildHorizonRingGeometry(
 
   const lowCol = new THREE.Color(theme.hillLowColor);
   const highCol = new THREE.Color(theme.hillHighColor);
-  const mistCol = new THREE.Color('#9fb7c9');
+  const mistCol = new THREE.Color('#b6cde0');
   const tmpCol = new THREE.Color();
 
   for (let r = 0; r <= rings; r++) {
@@ -52,8 +52,8 @@ export function buildHorizonRingGeometry(
 
       const heightRatio = Math.min(1, Math.max(0, h / Math.max(15, theme.hillHeight * 1.45)));
       tmpCol.copy(lowCol).lerp(highCol, heightRatio);
-      // Subtle atmospheric perspective mist toward outer horizon ring
-      tmpCol.lerp(mistCol, Math.pow(t, 2.2) * 0.42);
+      // Atmospheric perspective mist matched 1:1 to BroadcastCamera dry fog (#b6cde0)
+      tmpCol.lerp(mistCol, Math.pow(t, 1.9) * 0.56);
       colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
     }
   }

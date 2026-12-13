@@ -29,7 +29,7 @@ const MIN_FOLLOW_M = 13;
 /** Following distance right after the start, when the field is bunched up into turn 1. */
 const MIN_FOLLOW_M_START = 8;
 /** A move that hasn't completed in this many seconds is abandoned (the car drops back). */
-const PASS_MAX_SEC = 6;
+const PASS_MAX_SEC = 8.5;
 
 /** Active runners always classify ahead of DNF retirements (which order by distance covered). */
 function compareCarsClassification(a: CarState, b: CarState): number {
@@ -702,6 +702,20 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
 
     // Overtaking / Blocking & Realistic Wheel-to-Wheel Collision Risk
     let hadIncidentThisTick = false;
+    let towFactor = 1.0;
+
+    // Slight compromised-line drag when defending wheel-to-wheel against a committed attacker right alongside
+    if (car.position < ordered.length && state.flag === 'GREEN' && !car.incident) {
+      const behind = ordered[car.position];
+      if (behind && behind.passTargetId === car.driverId && !behind.inPitLane && !behind.dnf) {
+        const behindGapM = (car.totalProgress - behind.totalProgress) * worldLenM;
+        if (behindGapM > -1.5 && behindGapM < 5.5) {
+          towFactor = 0.985;
+          progressDelta *= towFactor;
+        }
+      }
+    }
+
     if (car.position === 1 || state.flag !== 'GREEN' || car.incident) car.passTargetId = undefined;
     if (car.position > 1 && state.flag === 'GREEN' && !car.incident) {
       const ahead = ordered[car.position - 2];
@@ -716,6 +730,18 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           if (car.passTimer > PASS_MAX_SEC) car.passTargetId = undefined;
         }
         const committed = car.passTargetId === ahead.driverId;
+        const gapMPre = (ahead.totalProgress - car.totalProgress) * worldLenM;
+
+        // Committed overtaker receives a realistic slipstream tow / exit-traction surge so passes
+        // complete decisively instead of hovering indefinitely side-by-side.
+        if (committed && gapMPre > -6 && gapMPre < 22) {
+          const baseSurge = point.isStraight ? 0.05 : 0.036;
+          const aeroSurge =
+            step.overrideActive ? 0.024 : step.activeAero === 'X' && point.isStraight ? 0.015 : 0;
+          towFactor = 1 + baseSurge + aeroSurge;
+          progressDelta *= towFactor;
+        }
+
         const nextProg = car.totalProgress + progressDelta;
         if (!committed && nextProg > ahead.totalProgress - minFollowProgress) {
           const paceAdv = (car.speedKmh - ahead.speedKmh) / 35;
@@ -736,6 +762,10 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           } else {
             car.passTargetId = ahead.driverId;
             car.passTimer = 0;
+            // Immediate tow momentum kick as driver pulls out of the slipstream
+            const kick = point.isStraight ? 1.045 : 1.032;
+            towFactor = kick;
+            progressDelta *= kick;
           }
           if (car.passTargetId === ahead.driverId && (car.isPlayer || ahead.isPlayer) && !committed) {
             addEvent(state, {
@@ -853,7 +883,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
     car.totalTime += dtSec;
     car.currentLapTime += dtSec;
-    car.speedKmh = step.speedKmh * launch * incPace;
+    car.speedKmh = step.speedKmh * launch * incPace * towFactor;
     car.activeAero = step.activeAero;
     car.overrideActive = step.overrideActive && !car.incident;
     car.tyreMechanicalDeg = Math.min(100, car.tyreMechanicalDeg + step.mechWearDelta);

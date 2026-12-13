@@ -41,7 +41,12 @@ describe('Race Simulator & Monte Carlo Predictor', () => {
     expect(state.pitProjections[playerCar.driverId].predictedPosition).toBeGreaterThanOrEqual(1);
     expect(state.pitProjections[playerCar.driverId].predictedPosition).toBeLessThanOrEqual(20);
 
-    // Manual Safety Car lowers estimated pit loss significantly
+    // Manual Safety Car lowers estimated pit loss significantly (ensure GREEN baseline if an early crash triggered SC)
+    if (state.flag !== 'GREEN') {
+      state.flag = 'GREEN';
+      state.scLapsRemaining = 0;
+      stepRaceSimulation(state, 0.25, rng);
+    }
     const greenPitLoss = state.pitProjections[playerCar.driverId].estimatedPitLossSec;
     triggerManualSafetyCar(state, 'SC');
     stepRaceSimulation(state, 0.25, rng);

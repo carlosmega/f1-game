@@ -6,6 +6,7 @@ import {
   build3DBeveledKerbGeometry,
   build3DProfiledWallGeometry,
   buildApexRacingGrooveGeometry,
+  buildDynamicBandGeometry,
   buildOrganicEmbankmentGeometry,
   buildTrackStripGeometry,
 } from '../geometry/trackGeometry';
@@ -15,12 +16,21 @@ import {
   sampleHighResPose,
 } from '../geometry/trackSamples';
 
-function assertFiniteGeometry(geo: THREE.BufferGeometry) {
+function assertFiniteGeometry(geo: THREE.BufferGeometry, requireColors = false) {
   const pos = geo.getAttribute('position');
   expect(pos.count).toBeGreaterThan(0);
   const arr = pos.array as ArrayLike<number>;
   for (let i = 0; i < arr.length; i++) {
     if (!Number.isFinite(arr[i])) throw new Error(`non-finite vertex component at ${i}`);
+  }
+  if (requireColors) {
+    const col = geo.getAttribute('color');
+    expect(col).toBeDefined();
+    expect(col.count).toBe(pos.count);
+    const carr = col.array as ArrayLike<number>;
+    for (let i = 0; i < carr.length; i++) {
+      if (!Number.isFinite(carr[i])) throw new Error(`non-finite color component at ${i}`);
+    }
   }
 }
 
@@ -63,6 +73,19 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     expect(maxSeg / minSeg).toBeLessThan(1.05);
   });
 
+  it('precomputes a smooth C3 Outside-Inside-Outside racing line with gentle lateral slope', () => {
+    let maxSlope = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const a = samples[i];
+      const b = samples[(i + 1) % samples.length];
+      expect(Number.isFinite(a.racingLineLane)).toBe(true);
+      expect(Math.abs(a.racingLineLane)).toBeLessThanOrEqual(2.9);
+      const ds = Math.max(0.5, Math.hypot(b.x - a.x, b.z - a.z));
+      maxSlope = Math.max(maxSlope, Math.abs(b.racingLineLane - a.racingLineLane) / ds);
+    }
+    expect(maxSlope).toBeLessThan(0.18);
+  });
+
   it('samples the full loop with finite, increasing arc distance', () => {
     expect(samples.length).toBeGreaterThanOrEqual(HIGH_RES_TRACK_SAMPLES * 0.9);
     for (let i = 1; i < samples.length; i++) {
@@ -80,6 +103,7 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     const b = sampleHighResPose(samples, 1.25);
     expect(b.x).toBeCloseTo(a.x, 5);
     expect(b.z).toBeCloseTo(a.z, 5);
+    expect(b.racingLineLane).toBeCloseTo(a.racingLineLane, 5);
   });
 
   it('clamps lateral offsets inside the safe corner envelope', () => {
@@ -89,11 +113,15 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     expect(clampLateralOffset(s, 0)).toBe(0);
   });
 
-  it('builds finite track, kerb, groove, embankment and wall meshes', () => {
-    assertFiniteGeometry(buildTrackStripGeometry(samples, -7, 7, 0, 0, 12));
-    assertFiniteGeometry(build3DBeveledKerbGeometry(samples, 1, 7, 8.2, 4));
+  it('builds finite track, kerb, groove, band, embankment and wall meshes with baked AO colors', () => {
+    assertFiniteGeometry(buildTrackStripGeometry(samples, -5, 5, 0, 0, 12, 2, false, true, true), true);
+    assertFiniteGeometry(build3DBeveledKerbGeometry(samples, 1, 5, 6.2, 4), true);
     assertFiniteGeometry(buildApexRacingGrooveGeometry(samples, 1.6, 3, 0.01, 10));
-    assertFiniteGeometry(buildOrganicEmbankmentGeometry(samples, -1, circuit.id === 'monaco'));
-    assertFiniteGeometry(build3DProfiledWallGeometry(samples, 1, 0, 1.2, 0.4, 4));
+    assertFiniteGeometry(
+      buildDynamicBandGeometry(samples, 1, () => 6.1, (s) => s.wallOffR, 0.04, 0.02, 10, 5),
+      true
+    );
+    assertFiniteGeometry(buildOrganicEmbankmentGeometry(samples, -1, circuit.id === 'monaco'), true);
+    assertFiniteGeometry(build3DProfiledWallGeometry(samples, 1, 0, 1.2, 0.4, 4), true);
   });
 });

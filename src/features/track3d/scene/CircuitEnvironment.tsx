@@ -383,9 +383,9 @@ export function CircuitEnvironment({
     }
 
     if (asphaltMatRef.current) {
-      asphaltMatRef.current.roughness = 0.82 - wetness * 0.64;
-      asphaltMatRef.current.metalness = 0.05 + wetness * 0.42;
-      asphaltMatRef.current.envMapIntensity = 0.9 + wetness * 0.85;
+      asphaltMatRef.current.roughness = 0.88 - wetness * 0.68;
+      asphaltMatRef.current.metalness = 0.03 + wetness * 0.44;
+      asphaltMatRef.current.envMapIntensity = 0.65 + wetness * 0.95;
     }
 
     if (rainInstRef.current) {
@@ -442,10 +442,10 @@ export function CircuitEnvironment({
     });
   }, [samples, isStreet, circuit]);
 
-  // Calibrated normal scales eliminate crawling specular shimmer when camera moves
-  const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.24, 0.24), []);
-  const grassNormalScale = useMemo(() => new THREE.Vector2(0.28, 0.28), []);
-  const gravelNormalScale = useMemo(() => new THREE.Vector2(0.32, 0.32), []);
+  // Low-shimmer calibrated normal scales eliminate high-frequency specular grain at 300 km/h
+  const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.13, 0.13), []);
+  const grassNormalScale = useMemo(() => new THREE.Vector2(0.16, 0.16), []);
+  const gravelNormalScale = useMemo(() => new THREE.Vector2(0.2, 0.2), []);
 
   if (!geometries) return null;
 
@@ -496,41 +496,44 @@ export function CircuitEnvironment({
         )}
       </mesh>
 
-      {/* Lush Photographic Trackside Grass Apron between narrow straight edges & 3D barriers */}
+      {/* Lush Photographic Trackside Grass Apron with Baked Barrier Contact Shadow AO */}
       {geometries.vergeGrassL && geometries.vergeGrassR && (
         <>
           <mesh geometry={geometries.vergeGrassL} receiveShadow>
             <meshStandardMaterial
               map={vergeGrassDiff}
-          userData={{ clean: '#82c37e' }}
+              userData={{ clean: '#82c37e' }}
               normalMap={vergeGrassNor}
               normalScale={grassNormalScale}
-              roughness={0.93}
+              vertexColors
+              roughness={0.94}
               metalness={0.01}
             />
           </mesh>
           <mesh geometry={geometries.vergeGrassR} receiveShadow>
             <meshStandardMaterial
               map={vergeGrassDiff}
-          userData={{ clean: '#82c37e' }}
+              userData={{ clean: '#82c37e' }}
               normalMap={vergeGrassNor}
               normalScale={grassNormalScale}
-              roughness={0.93}
+              vertexColors
+              roughness={0.94}
               metalness={0.01}
             />
           </mesh>
         </>
       )}
 
-      {/* Dynamic Organic Poly Haven CC0 Gravel Traps (ONLY bloom on outside of corners & braking zones!) */}
+      {/* Dynamic Organic Poly Haven CC0 Gravel Traps with Baked Barrier AO */}
       {geometries.gravelL && geometries.gravelR && (
         <>
           <mesh geometry={geometries.gravelL} receiveShadow>
             <meshStandardMaterial
               map={gravelDiff}
-          userData={{ clean: '#ecdcae' }}
+              userData={{ clean: '#ecdcae' }}
               normalMap={gravelNor}
               normalScale={gravelNormalScale}
+              vertexColors
               roughness={0.95}
               metalness={0.0}
             />
@@ -538,9 +541,10 @@ export function CircuitEnvironment({
           <mesh geometry={geometries.gravelR} receiveShadow>
             <meshStandardMaterial
               map={gravelDiff}
-          userData={{ clean: '#ecdcae' }}
+              userData={{ clean: '#ecdcae' }}
               normalMap={gravelNor}
               normalScale={gravelNormalScale}
+              vertexColors
               roughness={0.95}
               metalness={0.0}
             />
@@ -548,14 +552,14 @@ export function CircuitEnvironment({
         </>
       )}
 
-      {/* Dynamic FIA Painted High-Grip Asphalt Runoff Strips (narrow on straights, wide on outside of corners) */}
+      {/* Dynamic FIA Painted High-Grip Asphalt Runoff Strips with Baked Outer AO */}
       {geometries.runoffL && geometries.runoffR && (
         <>
           <mesh geometry={geometries.runoffL} receiveShadow>
-            <meshStandardMaterial map={runoffTex} userData={{ clean: '#6f8bc8' }} roughness={0.82} metalness={0.04} />
+            <meshStandardMaterial map={runoffTex} userData={{ clean: '#6f8bc8' }} vertexColors roughness={0.85} metalness={0.03} />
           </mesh>
           <mesh geometry={geometries.runoffR} receiveShadow>
-            <meshStandardMaterial map={runoffTex} userData={{ clean: '#6f8bc8' }} roughness={0.82} metalness={0.04} />
+            <meshStandardMaterial map={runoffTex} userData={{ clean: '#6f8bc8' }} vertexColors roughness={0.85} metalness={0.03} />
           </mesh>
         </>
       )}
@@ -572,21 +576,21 @@ export function CircuitEnvironment({
         </>
       )}
 
-      {/* Concrete/Urban Track Shoulders + True 3D Beveled Country-Authentic FIA Kerbs */}
+      {/* Concrete/Urban Track Shoulders + True 3D Beveled Country-Authentic FIA Kerbs with Baked Seam AO */}
       <mesh geometry={geometries.shoulderL} receiveShadow>
-        <meshStandardMaterial color={isStreet ? '#48505c' : '#3c434f'} userData={{ clean: '#5d6372' }} roughness={0.86} metalness={0.04} />
+        <meshStandardMaterial color={isStreet ? '#48505c' : '#3c434f'} userData={{ clean: '#5d6372' }} vertexColors={isStreet} roughness={0.88} metalness={0.03} />
       </mesh>
       <mesh geometry={geometries.shoulderR} receiveShadow>
-        <meshStandardMaterial color={isStreet ? '#48505c' : '#3c434f'} userData={{ clean: '#5d6372' }} roughness={0.86} metalness={0.04} />
+        <meshStandardMaterial color={isStreet ? '#48505c' : '#3c434f'} userData={{ clean: '#5d6372' }} vertexColors={isStreet} roughness={0.88} metalness={0.03} />
       </mesh>
       <mesh geometry={geometries.kerbL} receiveShadow>
-        <meshStandardMaterial map={kerbTex} userData={{ clean: 'keep' }} roughness={0.72} metalness={0.04} />
+        <meshStandardMaterial map={kerbTex} userData={{ clean: 'keep' }} vertexColors roughness={0.76} metalness={0.03} />
       </mesh>
       <mesh geometry={geometries.kerbR} receiveShadow>
-        <meshStandardMaterial map={kerbTex} userData={{ clean: 'keep' }} roughness={0.72} metalness={0.04} />
+        <meshStandardMaterial map={kerbTex} userData={{ clean: 'keep' }} vertexColors roughness={0.76} metalness={0.03} />
       </mesh>
 
-      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface with Braking-Zone Rubber Darkening */}
+      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface with Crown/Edge AO & Braking-Zone Darkening */}
       <mesh geometry={geometries.asphalt} receiveShadow>
         <meshStandardMaterial
           ref={asphaltMatRef}
@@ -596,23 +600,23 @@ export function CircuitEnvironment({
           normalScale={asphaltNormalScale}
           roughnessMap={asphaltRough}
           vertexColors
-          roughness={0.82}
-          metalness={0.05}
-          envMapIntensity={0.9}
+          roughness={0.88}
+          metalness={0.03}
+          envMapIntensity={0.65}
         />
       </mesh>
 
-      {/* Apex-Hugging Rubberized Dark Racing Groove */}
+      {/* Apex-Hugging Rubberized Dark Racing Groove (1:1 with C3 Outside-Inside-Outside Racing Line) */}
       <mesh geometry={geometries.groove}>
         <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.32} />
       </mesh>
 
       {/* Crisp Painted FIA White Track-Limit Boundary Lines */}
       <mesh geometry={geometries.whiteLineL} receiveShadow>
-        <meshStandardMaterial color="#f1f5f9" roughness={0.6} metalness={0.04} />
+        <meshStandardMaterial color="#f1f5f9" roughness={0.62} metalness={0.03} />
       </mesh>
       <mesh geometry={geometries.whiteLineR} receiveShadow>
-        <meshStandardMaterial color="#f1f5f9" roughness={0.6} metalness={0.04} />
+        <meshStandardMaterial color="#f1f5f9" roughness={0.62} metalness={0.03} />
       </mesh>
 
       {/* Orange FIA Apex Bollards marking tight chicane & hairpin apexes */}
@@ -627,12 +631,12 @@ export function CircuitEnvironment({
         </instancedMesh>
       )}
 
-      {/* Solid 3D Profiled Tecpro / Armco Trackside Barriers (front face, metallic top cap, rear backing) */}
+      {/* Solid 3D Profiled Tecpro / Armco Trackside Barriers with Grounded Base-Contact Shadow AO */}
       <mesh geometry={geometries.wallL} receiveShadow>
-        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} roughness={0.44} metalness={0.26} />
+        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} vertexColors roughness={0.48} metalness={0.22} />
       </mesh>
       <mesh geometry={geometries.wallR} receiveShadow>
-        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} roughness={0.44} metalness={0.26} />
+        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} vertexColors roughness={0.48} metalness={0.22} />
       </mesh>
 
       {/* Galvanized Steel Barrier Support Posts */}

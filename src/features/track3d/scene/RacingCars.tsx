@@ -196,6 +196,8 @@ export function RacingCarsRB22Instanced({
   const pitchMapRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
   const sideMapRef = useRef(new Map<string, number>());
+  /** Tracks committed overtaking moves through pull-out, parallel pass, and post-pass clear merge-back. */
+  const activePassRef = useRef(new Map<string, { targetId: string; side: number }>());
   const indexByIdRef = useRef(new Map<string, number>());
   /** Tracks last emitted incident timestamp per car so initial spark/smoke burst fires once. */
   const incidentBurstRef = useRef(new Map<string, number>());
@@ -253,6 +255,21 @@ export function RacingCarsRB22Instanced({
   );
   const colorTmp = useMemo(() => new THREE.Color(), []);
 
+  const driverLineBias = useMemo(() => {
+    const map = new Map<string, number>();
+    const count = Math.max(1, roster.drivers.length);
+    roster.drivers.forEach((d, idx) => {
+      // Deterministic subtle personal line preference (±0.28 m) so packs look like human drivers
+      let hash = idx * 37 + 11;
+      for (let c = 0; c < d.id.length; c++) {
+        hash = (hash * 31 + d.id.charCodeAt(c)) % 997;
+      }
+      const norm = ((hash % 100) / 99) * 2 - 1; // -1..1
+      map.set(d.id, norm * 0.28 + ((idx / count) - 0.5) * 0.06);
+    });
+    return map;
+  }, [roster.drivers]);
+
   useFrame(({ clock, camera }, delta) => {
     const state = simClient.latestFrame;
     if (!state || !shadowsRef.current || samples.length === 0) return;
@@ -267,6 +284,7 @@ export function RacingCarsRB22Instanced({
       pitchMapRef.current.clear();
       yawMapRef.current.clear();
       sideMapRef.current.clear();
+      activePassRef.current.clear();
       incidentBurstRef.current.clear();
     }
 
@@ -290,21 +308,11 @@ export function RacingCarsRB22Instanced({
 
     const pitLane = isStreet ? 4.85 : 6.4;
     const gridLane = isStreet ? 1.5 : 1.75;
-    const maxApexLane = isStreet ? 2.15 : 2.95;
     // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
     const maxPassLane = isStreet ? 3.3 : 4.1;
-    const apexGain = isStreet ? 88 : 116;
     const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
 
-    const computeApexLane = (prog: number) => {
-      const p = sampleHighResPose(samples, prog);
-      const ahead = sampleHighResPose(samples, (prog + 0.006) % 1);
-      const exit = sampleHighResPose(samples, (prog - 0.005 + 1) % 1);
-      const blend = p.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - exit.signedCurvature * 0.25;
-      return Math.max(-maxApexLane, Math.min(maxApexLane, blend * apexGain));
-    };
-
-    // Pass 1: interpolated progress + desired lane (grid slot, pit lane, racing line, or smooth pre-pass pull-out).
+    // Pass 1: interpolated progress + C3 Outside-Inside-Outside racing line + 3-phase F1 overtaking choreography.
     const progs = progsRef.current;
     const traffic = trafficRef.current;
     const idxById = indexByIdRef.current;
@@ -323,28 +331,86 @@ export function RacingCarsRB22Instanced({
       let want = 0;
       if (car.inPitLane) {
         want = pitLane;
+        activePassRef.current.delete(car.driverId);
       } else {
         const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
         const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
         const ease = merge * merge * (3 - 2 * merge);
-        const apex = computeApexLane(prog);
-        want = gridSide + (apex - gridSide) * ease;
+        const basePose = sampleHighResPose(samples, prog);
+        // Subtle personal line bias on straights/approach, faded near apexes so everyone hits the apex cleanly
+        const cornerFade = Math.max(0.2, 1 - Math.abs(basePose.signedCurvature) * 28);
+        const personalBias = (driverLineBias.get(car.driverId) ?? 0) * cornerFade;
+        const racingLine = Math.max(
+          -maxPassLane + 0.6,
+          Math.min(maxPassLane - 0.6, basePose.racingLineLane + personalBias)
+        );
+        want = gridSide + (racingLine - gridSide) * ease;
 
-        // Realistic F1 overtaking pull-out: when committed to a pass, glide out of the slipstream
-        // ~24 m behind the rival toward the clearer side BEFORE pulling alongside.
+        // 3-phase F1 overtaking choreography:
+        // 1) Pull smoothly out of slipstream (~24 m behind) onto the open side of the track
+        // 2) Hold clean parallel wheel-to-wheel lane while surging past
+        // 3) Stay clear until >10 m ahead of the overtaken car before gliding gracefully back to racing line
         if (car.passTargetId && !car.dnf && !car.incident) {
-          const targetIdx = idxById.get(car.passTargetId);
-          if (targetIdx !== undefined && !cars[targetIdx].inPitLane && !cars[targetIdx].dnf) {
+          const existing = activePassRef.current.get(car.driverId);
+          if (!existing || existing.targetId !== car.passTargetId) {
+            const targetIdx = idxById.get(car.passTargetId);
+            const targetLane =
+              targetIdx !== undefined
+                ? (laneMapRef.current.get(car.passTargetId) ??
+                    sampleHighResPose(samples, progs[targetIdx]).racingLineLane)
+                : racingLine;
+            const prevSide = sideMapRef.current.get(car.driverId);
+            // Choose the side with more clear asphalt width relative to the defender
+            const openSide =
+              prevSide ||
+              (targetLane > 0.35 ? -1 : targetLane < -0.35 ? 1 : i % 2 === 0 ? -1 : 1);
+            activePassRef.current.set(car.driverId, { targetId: car.passTargetId, side: openSide });
+          }
+        }
+
+        const passState = activePassRef.current.get(car.driverId);
+        if (passState) {
+          const targetIdx = idxById.get(passState.targetId);
+          if (
+            car.dnf ||
+            car.incident ||
+            targetIdx === undefined ||
+            cars[targetIdx].inPitLane ||
+            cars[targetIdx].dnf
+          ) {
+            activePassRef.current.delete(car.driverId);
+          } else {
             let dsAhead = (progs[targetIdx] - prog) * trackLength;
             if (dsAhead > trackLength / 2) dsAhead -= trackLength;
             if (dsAhead < -trackLength / 2) dsAhead += trackLength;
-            if (dsAhead > 2 && dsAhead < 26) {
-              const u = Math.max(0, Math.min(1, 1 - (dsAhead - 8) / 18));
-              const pullEnv = u * u * (3 - 2 * u);
-              const existingSide = sideMapRef.current.get(car.driverId);
-              const openSide = existingSide || (apex > 0.5 ? -1 : apex < -0.5 ? 1 : i % 2 === 0 ? -1 : 1);
-              want = Math.max(-maxPassLane, Math.min(maxPassLane, want + openSide * 2.1 * pullEnv));
-              sideMapRef.current.set(car.driverId, openSide);
+
+            // Clear pass state once well ahead (>11 m), out of range (>25 m behind), or aborted before pulling alongside
+            if (dsAhead > 25 || dsAhead < -11 || (!car.passTargetId && dsAhead > 2.5)) {
+              activePassRef.current.delete(car.driverId);
+            } else {
+              let passEnv = 0;
+              if (dsAhead > 5) {
+                // Phase 1: smooth S-curve pull-out from slipstream (25 m -> 5 m behind)
+                const u = Math.max(0, Math.min(1, (25 - dsAhead) / 20));
+                passEnv = u * u * (3 - 2 * u);
+              } else if (dsAhead >= -1.5) {
+                // Phase 2: wheel-to-wheel parallel pass
+                passEnv = 1.0;
+              } else {
+                // Phase 3: hold lane until clear of rival's nose, then glide smoothly back (-1.5 m -> -11 m)
+                const u = Math.max(0, Math.min(1, (11 + dsAhead) / 9.5));
+                passEnv = u * u * (3 - 2 * u);
+              }
+
+              const defenderLane =
+                laneMapRef.current.get(passState.targetId) ??
+                sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
+              const passLane = Math.max(
+                -maxPassLane,
+                Math.min(maxPassLane, defenderLane + passState.side * (CAR_WIDTH_M + 0.92))
+              );
+              want = want + (passLane - want) * passEnv;
+              sideMapRef.current.set(car.driverId, passState.side);
             }
           }
         }
@@ -361,17 +427,23 @@ export function RacingCarsRB22Instanced({
       };
     }
 
-    // Pass 2: smooth C1 ramped wheel-to-wheel separation (zero binary step jumps at overlapM).
+    // Pass 2: smooth C1 wheel-to-wheel separation ONLY when cars are genuinely closing/alongside.
+    // Total influence = overlapM (~6.3m) + rampM (5.2m) = 11.5m < MIN_FOLLOW_M (13m), so cars
+    // running in a normal slipstream train stay cleanly in the draft instead of twitching sideways!
     const solved = solveTrafficLanes(traffic, {
       trackLength,
-      overlapM: CAR_LENGTH_M * 1.9,
-      rampM: 12,
+      overlapM: CAR_LENGTH_M * 1.52,
+      rampM: 5.2,
       sepM: CAR_WIDTH_M + 0.85,
       maxLane: maxPassLane,
     });
     for (let i = 0; i < cars.length; i++) {
-      if (solved.sides[i] !== 0) sideMapRef.current.set(cars[i].driverId, solved.sides[i]);
-      else if (!traffic[i].ignore && !cars[i].passTargetId) sideMapRef.current.delete(cars[i].driverId);
+      const driverId = cars[i].driverId;
+      if (solved.sides[i] !== 0) {
+        sideMapRef.current.set(driverId, solved.sides[i]);
+      } else if (!traffic[i].ignore && !cars[i].passTargetId && !activePassRef.current.has(driverId)) {
+        sideMapRef.current.delete(driverId);
+      }
     }
 
     for (let i = 0; i < cars.length; i++) {
@@ -403,7 +475,7 @@ export function RacingCarsRB22Instanced({
       const prevVel = laneVelMapRef.current.get(car.driverId) ?? 0;
       const forwardSpeedMps = (car.speedKmh / 3.6) * worldScaleRatio;
 
-      // Second-order critically damped lateral motion with Ackermann speed coupling
+      // Second-order critically damped lateral motion with Ackermann & curved-arc velocity coupling
       const latStep = stepLateralKinematics({
         currentLane: prevLane,
         currentVel: prevVel,
@@ -411,6 +483,7 @@ export function RacingCarsRB22Instanced({
         forwardSpeedMps,
         dtSec: clampedDt,
         simSpeed: Math.max(1, activeSpeed),
+        signedCurvature: pose.signedCurvature,
       });
       laneMapRef.current.set(car.driverId, latStep.lane);
       laneVelMapRef.current.set(car.driverId, latStep.vel);
@@ -433,7 +506,7 @@ export function RacingCarsRB22Instanced({
       const prevYaw = yawMapRef.current.get(car.driverId);
       const yawDampRate = incOverlay.isSpinning
         ? 1 - Math.exp(-clampedDt * 18)
-        : 1 - Math.exp(-clampedDt * 11 * Math.max(1, Math.min(2.6, activeSpeed * 0.75)));
+        : 1 - Math.exp(-clampedDt * 9.5 * Math.max(1, Math.min(2.6, activeSpeed * 0.75)));
       const carHeading =
         prevYaw === undefined
           ? desiredHeading

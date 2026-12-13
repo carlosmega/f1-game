@@ -262,7 +262,7 @@ export function BroadcastCameraAndAtmosphere({
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = clean
         ? wetness > 0.5 ? '#b3bfcc' : wetness > 0.16 ? '#c9d5e1' : '#dcedf6'
-        : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
+        : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#b6cde0';
       scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
       const targetDensity = 0.00038 + wetness * 0.0019;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
@@ -293,7 +293,7 @@ export function BroadcastCameraAndAtmosphere({
         <AtmosphericSkyFallback simClient={simClient} clean={clean} />
       )}
 
-      <fogExp2 attach="fog" args={['#a8c6dc', 0.00048]} />
+      <fogExp2 attach="fog" args={['#b6cde0', 0.00044]} />
       <object3D ref={sunTargetRef} />
 
       <ambientLight intensity={clean ? 0.45 : 0.2} color="#dbeafe" />

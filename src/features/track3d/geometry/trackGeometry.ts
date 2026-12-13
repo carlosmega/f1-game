@@ -324,6 +324,87 @@ export function buildApexRacingGrooveGeometry(
   return geo;
 }
 
+const RACING_LINE_RED = new THREE.Color('#ff2b2b');
+const RACING_LINE_YELLOW = new THREE.Color('#facc15');
+const RACING_LINE_GREEN = new THREE.Color('#22c55e');
+
+/** Maps continuous racing line signal [-1 red braking .. 0 yellow apex .. +1 green throttle] to an sRGB-calibrated Color. */
+export function sampleRacingLineColor(signal: number, out = new THREE.Color()): THREE.Color {
+  const s = Math.max(-1, Math.min(1, signal));
+  if (s < 0) {
+    // -1 -> Red, 0 -> Yellow
+    return out.copy(RACING_LINE_RED).lerp(RACING_LINE_YELLOW, s + 1);
+  }
+  // 0 -> Yellow, +0.72..+1 -> Green
+  const t = Math.min(1, s / 0.72);
+  return out.copy(RACING_LINE_YELLOW).lerp(RACING_LINE_GREEN, t);
+}
+
+/**
+ * Builds the color-coded 3D F1 Dynamic Racing Line ribbon (Green: full throttle, Yellow: turn-in/apex,
+ * Red: heavy braking) lying flush on the banked track surface 1:1 with `racingLineLane`.
+ */
+export function buildDynamicRacingLineGeometry(
+  samples: HighResTrackSample[],
+  halfWidth: number,
+  yOff: number,
+  metersPerTileV: number
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const col = new THREE.Color();
+
+  // Measure true cumulative distance along the racing line so chevrons never stretch in wide outside sweeps
+  let accumDist = 0;
+  for (let i = 0; i <= n; i++) {
+    const idx = i % n;
+    const s = samples[idx];
+    if (i > 0) {
+      const prev = samples[(i - 1) % n];
+      const px = prev.x + prev.rx * prev.racingLineLane;
+      const pz = prev.z + prev.rz * prev.racingLineLane;
+      const cx = s.x + s.rx * s.racingLineLane;
+      const cz = s.z + s.rz * s.racingLineLane;
+      accumDist += Math.hypot(cx - px, cz - pz);
+    }
+    const v = accumDist / metersPerTileV;
+
+    const center = s.racingLineLane;
+    const effA = clampLateralOffset(s, center - halfWidth);
+    const effB = clampLateralOffset(s, center + halfWidth);
+    const bankSin = Math.sin(s.bankAngle);
+
+    positions.push(
+      s.x + s.rx * effA,
+      s.y + yOff - effA * bankSin,
+      s.z + s.rz * effA,
+      s.x + s.rx * effB,
+      s.y + yOff - effB * bankSin,
+      s.z + s.rz * effB
+    );
+    uvs.push(0, v, 1, v);
+
+    sampleRacingLineColor(s.racingLineSignal, col);
+    colors.push(col.r, col.g, col.b, col.r, col.g, col.b);
+
+    if (i < n) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Builds a continuous 4-ring sculpted organic hillside terrain mesh textured with real Poly Haven grass
  * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally,

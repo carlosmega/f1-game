@@ -190,7 +190,8 @@ export function RacingCarsRB22Instanced({
   speedRef.current = simSpeed;
 
   const laneMapRef = useRef(new Map<string, number>());
-  const laneVelMapRef = useRef(new Map<string, number>());
+  const devMapRef = useRef(new Map<string, number>());
+  const devVelMapRef = useRef(new Map<string, number>());
   const prevSpeedMapRef = useRef(new Map<string, number>());
   const rollMapRef = useRef(new Map<string, number>());
   const pitchMapRef = useRef(new Map<string, number>());
@@ -278,7 +279,8 @@ export function RacingCarsRB22Instanced({
     if (lastRaceIdRef.current !== state.raceId) {
       lastRaceIdRef.current = state.raceId;
       laneMapRef.current.clear();
-      laneVelMapRef.current.clear();
+      devMapRef.current.clear();
+      devVelMapRef.current.clear();
       prevSpeedMapRef.current.clear();
       rollMapRef.current.clear();
       pitchMapRef.current.clear();
@@ -312,7 +314,7 @@ export function RacingCarsRB22Instanced({
     const maxPassLane = isStreet ? 3.3 : 4.1;
     const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
 
-    // Pass 1: interpolated progress + C3 Outside-Inside-Outside racing line + 3-phase F1 overtaking choreography.
+    // Pass 1: interpolated progress + minimum-curvature Outside-Inside-Outside racing line + 3-phase F1 overtakes.
     const progs = progsRef.current;
     const traffic = trafficRef.current;
     const idxById = indexByIdRef.current;
@@ -338,11 +340,11 @@ export function RacingCarsRB22Instanced({
         const ease = merge * merge * (3 - 2 * merge);
         const basePose = sampleHighResPose(samples, prog);
         // Subtle personal line bias on straights/approach, faded near apexes so everyone hits the apex cleanly
-        const cornerFade = Math.max(0.2, 1 - Math.abs(basePose.signedCurvature) * 28);
+        const cornerFade = Math.max(0.12, 1 - Math.abs(basePose.signedCurvature) * 32);
         const personalBias = (driverLineBias.get(car.driverId) ?? 0) * cornerFade;
         const racingLine = Math.max(
-          -maxPassLane + 0.6,
-          Math.min(maxPassLane - 0.6, basePose.racingLineLane + personalBias)
+          -maxPassLane + 0.45,
+          Math.min(maxPassLane - 0.45, basePose.racingLineLane + personalBias)
         );
         want = gridSide + (racingLine - gridSide) * ease;
 
@@ -470,43 +472,62 @@ export function RacingCarsRB22Instanced({
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * (1 - Math.exp(-clampedDt * 8));
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
+      // Decompose lateral position into zero-lag optimal racing line + smooth 2nd-order deviation:
+      // cars track the C2/C3 Outside-Inside-Outside racing line dead-on (zero apex lag!) while
+      // overtakes, wheel-to-wheel spacing, grid merges & pit entries stay silky S-curves.
+      const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
+      const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
+      const mergeEase = merge * merge * (3 - 2 * merge);
+      const baseLine = car.inPitLane
+        ? pitLane
+        : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
       const targetLane = car.inPitLane ? pitLane : solved.lanes[i];
-      const prevLane = laneMapRef.current.get(car.driverId) ?? targetLane;
-      const prevVel = laneVelMapRef.current.get(car.driverId) ?? 0;
+      const targetDev = targetLane - baseLine;
+      const prevDev = devMapRef.current.get(car.driverId) ?? targetDev;
+      const prevDevVel = devVelMapRef.current.get(car.driverId) ?? 0;
       const forwardSpeedMps = (car.speedKmh / 3.6) * worldScaleRatio;
 
-      // Second-order critically damped lateral motion with Ackermann & curved-arc velocity coupling
       const latStep = stepLateralKinematics({
-        currentLane: prevLane,
-        currentVel: prevVel,
-        targetLane,
+        currentLane: prevDev,
+        currentVel: prevDevVel,
+        targetLane: targetDev,
         forwardSpeedMps,
         dtSec: clampedDt,
         simSpeed: Math.max(1, activeSpeed),
         signedCurvature: pose.signedCurvature,
       });
-      laneMapRef.current.set(car.driverId, latStep.lane);
-      laneVelMapRef.current.set(car.driverId, latStep.vel);
+      devMapRef.current.set(car.driverId, latStep.lane);
+      devVelMapRef.current.set(car.driverId, latStep.vel);
+
+      const actualLane = baseLine + latStep.lane;
+      laneMapRef.current.set(car.driverId, actualLane);
 
       // Apply physical incident trajectory overlay (contact wobble, lockup wide, spin, or crash slide-off)
-      const incOverlay = evaluateIncidentPose(state.elapsedTime, car.incident, latStep.lane);
+      const incOverlay = evaluateIncidentPose(state.elapsedTime, car.incident, actualLane);
       const renderLane =
         incOverlay.overrideLane !== null
           ? incOverlay.overrideLane
-          : latStep.lane + incOverlay.laneOffset;
+          : actualLane + incOverlay.laneOffset;
 
       const surfaceY = pose.y - renderLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * renderLane;
       const cy = surfaceY + 0.082 + 0.032 * CAR_SCALE;
       const cz = pose.z + pose.rz * renderLane;
 
-      // Smoothly damped physical heading (zero single-frame snaps at slow speeds or lane shifts!)
+      // Exact racing-line tangent heading + smooth deviation steering yaw (zero crabbing through apexes!)
+      const arcScale = Math.max(0.45, Math.min(1.55, 1 - renderLane * pose.signedCurvature));
+      const lineSlope = car.inPitLane || car.speedKmh < 1 ? 0 : pose.racingLineSlope * mergeEase;
+      const lineTangentYaw = -Math.atan2(lineSlope, arcScale);
+      const totalSteerYaw = Math.max(
+        -0.34,
+        Math.min(0.34, lineTangentYaw + latStep.steerYawOffset)
+      );
       const desiredHeading =
-        pose.heading + (incOverlay.isSpinning ? 0 : latStep.steerYawOffset) + incOverlay.yawOffset;
+        pose.heading + (incOverlay.isSpinning ? 0 : totalSteerYaw) + incOverlay.yawOffset;
       const prevYaw = yawMapRef.current.get(car.driverId);
       const yawDampRate = incOverlay.isSpinning
         ? 1 - Math.exp(-clampedDt * 18)
-        : 1 - Math.exp(-clampedDt * 9.5 * Math.max(1, Math.min(2.6, activeSpeed * 0.75)));
+        : 1 - Math.exp(-clampedDt * 11.5 * Math.max(1, Math.min(2.8, activeSpeed * 0.8)));
       const carHeading =
         prevYaw === undefined
           ? desiredHeading

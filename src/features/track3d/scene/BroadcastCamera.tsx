@@ -9,6 +9,7 @@ import { isSoftwareWebGL } from '../webgl';
 import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
+import { getCircuitVisualTheme } from '../themes/circuitThemes';
 import { AtmosphericSkyFallback } from './AtmosphericSkyFallback';
 
 /**
@@ -62,8 +63,13 @@ export function BroadcastCameraAndAtmosphere({
   const followingMode = useRef<string | null>(null);
   const smoothChaseYaw = useRef<number | null>(null);
   const smoothCamRoll = useRef(0);
+  const smoothCamLane = useRef<number | null>(null);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
+  const isStreet = useMemo(
+    () => Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit),
+    [circuit.id]
+  );
 
   const trackLength = useMemo(() => {
     const n = samples.length;
@@ -99,11 +105,13 @@ export function BroadcastCameraAndAtmosphere({
   useEffect(() => {
     theatre.playGridSweep();
     smoothChaseYaw.current = null;
+    smoothCamLane.current = null;
   }, [circuit.id, theatre]);
 
   useEffect(() => {
     followingMode.current = null; // re-anchor (glide) when the followed car or mode changes
     smoothChaseYaw.current = null;
+    smoothCamLane.current = null;
     invalidate();
   }, [cameraMode, selectedDriverId, invalidate]);
 
@@ -123,9 +131,39 @@ export function BroadcastCameraAndAtmosphere({
     const pose = sampleHighResPose(samples, camProg);
     // Look-ahead sample ~40 m down the road so the camera anticipates sweeping curves like Slow Roads
     const aheadPose = sampleHighResPose(samples, (camProg + 40 / Math.max(400, trackLength)) % 1);
-    const sx = pose.x;
-    const sy = pose.y;
-    const sz = pose.z;
+
+    // Track the selected car's lateral racing-line lane so T-Cam & Chase stay aligned through wide Outside-Inside-Outside corners
+    const gridLane = isStreet ? 1.5 : 1.75;
+    const pitLane = isStreet ? 4.85 : 6.4;
+    const gridSide = selected.gridPosition % 2 === 1 ? -gridLane : gridLane;
+    const merge = Math.min(1, Math.max(0, (selected.totalProgress * trackLength) / 140));
+    const mergeEase = merge * merge * (3 - 2 * merge);
+    const desiredCarLane = selected.inPitLane
+      ? pitLane
+      : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
+    if (smoothCamLane.current === null) {
+      smoothCamLane.current = desiredCarLane;
+    } else {
+      const laneK = 1 - Math.exp(-Math.min(delta, 0.1) * 14 * speedBoost);
+      smoothCamLane.current += (desiredCarLane - smoothCamLane.current) * laneK;
+    }
+
+    const mode = modeRef.current;
+    const laneWeight = mode === 'ONBOARD' ? 1.0 : mode === 'CHASE' ? 0.72 : 0.45;
+    const camLane = smoothCamLane.current * laneWeight;
+    const sx = pose.x + pose.rx * camLane;
+    const sy = pose.y - camLane * Math.sin(pose.bankAngle);
+    const sz = pose.z + pose.rz * camLane;
+
+    const aheadLane = selected.inPitLane ? pitLane : aheadPose.racingLineLane * laneWeight;
+    const aheadX = aheadPose.x + aheadPose.rx * aheadLane;
+    const aheadY = aheadPose.y - aheadLane * Math.sin(aheadPose.bankAngle);
+    const aheadZ = aheadPose.z + aheadPose.rz * aheadLane;
+
+    // Effective car heading along the optimal racing line
+    const arcScale = Math.max(0.45, Math.min(1.55, 1 - camLane * pose.signedCurvature));
+    const lineSlope = selected.inPitLane ? 0 : pose.racingLineSlope * mergeEase;
+    const carLineHeading = pose.heading - Math.atan2(lineSlope, arcScale);
 
     if (dirLightRef.current && sunTargetRef.current) {
       sunTargetRef.current.position.set(sx, sy, sz);
@@ -140,7 +178,6 @@ export function BroadcastCameraAndAtmosphere({
 
     const rigVal = theatre.broadcastRig.value;
     const pitVal = theatre.pitCam.value;
-    const mode = modeRef.current;
     const zoom = pitVal.zoomFactor;
     const speedNorm = Math.max(0, Math.min(1, (selected.speedKmh - 70) / 260));
 
@@ -170,31 +207,31 @@ export function BroadcastCameraAndAtmosphere({
         sy + 2.26 * zoom - slopeLift * dist * 0.45 + rigVal.heightBoost * 0.08,
         sz - Math.cos(chaseYaw) * dist
       );
-      // Anticipate the sweeping bend ahead (blend immediate forward + road curve 40 m ahead)
-      const fwdX = sx + Math.sin(pose.heading) * 14;
+      // Anticipate the sweeping bend ahead (blend immediate forward + racing line 40 m ahead)
+      const fwdX = sx + Math.sin(carLineHeading) * 14;
       const fwdY = sy + 0.78 + slopeLift * 14;
-      const fwdZ = sz + Math.cos(pose.heading) * 14;
+      const fwdZ = sz + Math.cos(carLineHeading) * 14;
       lookAtPos.set(
-        fwdX * 0.52 + aheadPose.x * 0.48,
-        fwdY * 0.55 + (aheadPose.y + 0.85) * 0.45,
-        fwdZ * 0.52 + aheadPose.z * 0.48
+        fwdX * 0.52 + aheadX * 0.48,
+        fwdY * 0.55 + (aheadY + 0.85) * 0.45,
+        fwdZ * 0.52 + aheadZ * 0.48
       );
       // Subtle horizon tilt into the banked corner for physical G-force & camber feel
       targetRoll = Math.max(-0.055, Math.min(0.055, pose.bankAngle * 0.52 - pose.signedCurvature * 1.1));
     } else if (mode === 'ONBOARD') {
       const slopeLift = Math.sin(pose.slopePitch);
       targetPos.set(
-        sx - Math.sin(pose.heading) * 0.34,
+        sx - Math.sin(carLineHeading) * 0.34,
         sy + 1.12,
-        sz - Math.cos(pose.heading) * 0.34
+        sz - Math.cos(carLineHeading) * 0.34
       );
-      const fwdX = sx + Math.sin(pose.heading) * 26;
+      const fwdX = sx + Math.sin(carLineHeading) * 26;
       const fwdY = sy + 0.72 + slopeLift * 26;
-      const fwdZ = sz + Math.cos(pose.heading) * 26;
+      const fwdZ = sz + Math.cos(carLineHeading) * 26;
       lookAtPos.set(
-        fwdX * 0.6 + aheadPose.x * 0.4,
-        fwdY * 0.6 + (aheadPose.y + 0.75) * 0.4,
-        fwdZ * 0.6 + aheadPose.z * 0.4
+        fwdX * 0.6 + aheadX * 0.4,
+        fwdY * 0.6 + (aheadY + 0.75) * 0.4,
+        fwdZ * 0.6 + aheadZ * 0.4
       );
       targetRoll = Math.max(-0.075, Math.min(0.075, pose.bankAngle * 0.7));
     } else {

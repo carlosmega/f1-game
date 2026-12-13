@@ -7,5 +7,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   batterySaver: false,
   graphicsQuality: 'ULTRA',
   visualStyle: 'REALISTIC',
+  showRacingLine: true,
   monteCarloIterations: 240,
 };

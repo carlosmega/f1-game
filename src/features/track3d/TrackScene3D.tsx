@@ -28,6 +28,7 @@ interface TrackScene3DProps {
   batterySaver: boolean;
   graphicsQuality?: GraphicsQuality;
   visualStyle?: AppSettings['visualStyle'];
+  showRacingLine?: boolean;
   paused?: boolean;
   /** Teams & drivers of the current race (hero car livery, pit garages). */
   roster: Roster;
@@ -43,6 +44,7 @@ export function TrackScene3D({
   batterySaver,
   graphicsQuality,
   visualStyle = 'REALISTIC',
+  showRacingLine = true,
   paused = false,
   roster,
   onFallback2D,
@@ -103,7 +105,12 @@ export function TrackScene3D({
           />
           <CleanStyle enabled={clean} />
           <Suspense fallback={null}>
-            <CircuitEnvironment circuit={circuit} samples={samples} simClient={simClient} />
+            <CircuitEnvironment
+              circuit={circuit}
+              samples={samples}
+              simClient={simClient}
+              showRacingLine={showRacingLine}
+            />
             <ShaderWarmup />
           </Suspense>
           <CircuitHorizon3D circuit={circuit} samples={samples} />

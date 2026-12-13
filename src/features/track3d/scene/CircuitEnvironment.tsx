@@ -12,8 +12,8 @@ import {
   clampLateralOffset,
   densifyTrackSamples,
 } from '../geometry/trackSamples';
-import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildOrganicEmbankmentGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
-import { getRacingGrooveTexture, getAstroturfTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
+import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildDynamicRacingLineGeometry, buildOrganicEmbankmentGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
+import { getRacingGrooveTexture, getRacingLineChevronTexture, getAstroturfTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
 /**
@@ -29,10 +29,12 @@ export function CircuitEnvironment({
   circuit,
   samples,
   simClient,
+  showRacingLine = true,
 }: {
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
   simClient: SimWorkerClient;
+  showRacingLine?: boolean;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -63,7 +65,8 @@ export function CircuitEnvironment({
     if (isStreet) {
       return {
         asphalt: buildTrackStripGeometry(meshSamples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, false, true, true),
-        groove: buildApexRacingGrooveGeometry(meshSamples, 1.75, 1.85, 0.088, 12.0),
+        groove: buildApexRacingGrooveGeometry(meshSamples, 1.75, 2.85, 0.088, 12.0),
+        racingLine: buildDynamicRacingLineGeometry(meshSamples, 0.54, 0.096, 8.5),
         whiteLineL: buildTrackStripGeometry(meshSamples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
         whiteLineR: buildTrackStripGeometry(meshSamples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
         shoulderL: buildDynamicBandGeometry(
@@ -107,7 +110,8 @@ export function CircuitEnvironment({
 
     return {
       asphalt: buildTrackStripGeometry(meshSamples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, false, true, true),
-      groove: buildApexRacingGrooveGeometry(meshSamples, 2.05, 2.45, 0.088, 12.0),
+      groove: buildApexRacingGrooveGeometry(meshSamples, 2.05, 3.65, 0.088, 12.0),
+      racingLine: buildDynamicRacingLineGeometry(meshSamples, 0.66, 0.096, 9.0),
       whiteLineL: buildTrackStripGeometry(meshSamples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
       whiteLineR: buildTrackStripGeometry(meshSamples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
       shoulderL: buildTrackStripGeometry(meshSamples, -6.12, -5.0, 0.044, 0.072, 8.0, 1),
@@ -270,6 +274,7 @@ export function CircuitEnvironment({
     [circuit.id, maxAniso]
   );
   const grooveTex = useMemo(() => getRacingGrooveTexture(maxAniso), [maxAniso]);
+  const racingLineTex = useMemo(() => getRacingLineChevronTexture(maxAniso), [maxAniso]);
   const astroturfTex = useMemo(() => getAstroturfTexture(maxAniso), [maxAniso]);
   const checkeredTex = useMemo(() => getCheckeredLineTexture(maxAniso), [maxAniso]);
   const barrierWallTex = useMemo(() => getBarrierWallTexture(maxAniso), [maxAniso]);
@@ -606,10 +611,27 @@ export function CircuitEnvironment({
         />
       </mesh>
 
-      {/* Apex-Hugging Rubberized Dark Racing Groove (1:1 with C3 Outside-Inside-Outside Racing Line) */}
+      {/* Apex-Hugging Rubberized Dark Racing Groove (1:1 with Optimal Outside-Inside-Outside Racing Line) */}
       <mesh geometry={geometries.groove}>
-        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.32} />
+        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.34} />
       </mesh>
+
+      {/* Dynamic F1 Telemetry Racing Line (Green: Full Throttle · Yellow: Apex/Turn-In · Red: Heavy Braking) */}
+      {showRacingLine && (
+        <mesh geometry={geometries.racingLine} renderOrder={1}>
+          <meshBasicMaterial
+            map={racingLineTex}
+            vertexColors
+            transparent
+            depthWrite={false}
+            opacity={0.84}
+            polygonOffset
+            polygonOffsetFactor={-2}
+            polygonOffsetUnits={-2}
+            toneMapped={false}
+          />
+        </mesh>
+      )}
 
       {/* Crisp Painted FIA White Track-Limit Boundary Lines */}
       <mesh geometry={geometries.whiteLineL} receiveShadow>

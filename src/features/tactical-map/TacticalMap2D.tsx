@@ -1,13 +1,35 @@
 import { useEffect, useRef } from 'react';
 import { getCircuitById, getInterpolatedTrackPose } from '../../domain/circuits/circuits';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
+import { TRACK_SCALE } from '../track3d/constants';
+import { buildHighResTrackSamples } from '../track3d/geometry/trackSamples';
+import { getCircuitVisualTheme } from '../track3d/themes/circuitThemes';
 import type { RaceFrame } from '../../sim/protocol';
 import type { SimWorkerClient } from '../../sim/simClient';
+
+function racingLineStrokeCss(signal: number): string {
+  const s = Math.max(-1, Math.min(1, signal));
+  if (s < 0) {
+    // -1 red (#ff3b3b) -> 0 yellow (#facc15)
+    const t = s + 1;
+    const r = Math.round(255 + (250 - 255) * t);
+    const g = Math.round(59 + (204 - 59) * t);
+    const b = Math.round(59 + (21 - 59) * t);
+    return `rgba(${r}, ${g}, ${b}, 0.92)`;
+  }
+  // 0 yellow (#facc15) -> +0.72..+1 green (#22c55e)
+  const t = Math.min(1, s / 0.72);
+  const r = Math.round(250 + (34 - 250) * t);
+  const g = Math.round(204 + (197 - 204) * t);
+  const b = Math.round(21 + (94 - 21) * t);
+  return `rgba(${r}, ${g}, ${b}, 0.9)`;
+}
 
 interface TacticalMap2DProps {
   simClient: SimWorkerClient;
   circuitId: string;
   selectedDriverId: string;
+  showRacingLine?: boolean;
   onSelectDriver: (driverId: string) => void;
 }
 
@@ -15,11 +37,14 @@ export function TacticalMap2D({
   simClient,
   circuitId,
   selectedDriverId,
+  showRacingLine = true,
   onSelectDriver,
 }: TacticalMap2DProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const selectedRef = useRef(selectedDriverId);
   selectedRef.current = selectedDriverId;
+  const showRacingLineRef = useRef(showRacingLine);
+  showRacingLineRef.current = showRacingLine;
 
   const hitBoxesRef = useRef<Array<{ driverId: string; x: number; y: number }>>([]);
 
@@ -31,6 +56,9 @@ export function TacticalMap2D({
 
     const circuit = getCircuitById(circuitId);
     const pts = circuit.sampledPoints ?? [];
+    const highResSamples = buildHighResTrackSamples(circuit);
+    const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
+    const maxLineMag = isStreet ? 2.75 : 3.55;
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -66,10 +94,14 @@ export function TacticalMap2D({
     if (canvas.parentElement) ro.observe(canvas.parentElement);
 
     const project = (x: number, z: number) => {
-      const pad = 34;
-      const scale = Math.min((width - pad * 2) / spanX, (height - pad * 2) / spanZ);
+      const padX = 40;
+      const padTop = 44;
+      const padBottom = 88;
+      const availW = Math.max(120, width - padX * 2);
+      const availH = Math.max(120, height - padTop - padBottom);
+      const scale = Math.min(availW / spanX, availH / spanZ);
       const offsetX = (width - spanX * scale) * 0.5;
-      const offsetY = (height - spanZ * scale) * 0.5;
+      const offsetY = padTop + (availH - spanZ * scale) * 0.5;
       return {
         sx: offsetX + (x - minX) * scale,
         sy: offsetY + (z - minZ) * scale,
@@ -80,6 +112,7 @@ export function TacticalMap2D({
 
     const renderFrame = (timeMs: number) => {
       const state: RaceFrame | null = simClient.latestFrame;
+      const drawRacingLine = showRacingLineRef.current;
 
       // Background carbon tarmac
       ctx.fillStyle = '#0c1017';
@@ -111,35 +144,55 @@ export function TacticalMap2D({
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         ctx.strokeStyle = state && state.trackWetness > 20 ? '#1e3a5f' : '#263042';
-        ctx.lineWidth = 17;
+        ctx.lineWidth = drawRacingLine ? 20 : 17;
         ctx.stroke();
 
         // Main asphalt ribbon
         ctx.strokeStyle = state && state.trackWetness > 30 ? '#182436' : '#1b2230';
-        ctx.lineWidth = 11;
+        ctx.lineWidth = drawRacingLine ? 14 : 11;
         ctx.stroke();
 
-        // X-Mode Active Aero Straight Zones highlight
-        ctx.lineWidth = 3.2;
-        for (let i = 0; i < pts.length; i++) {
-          const a = pts[i];
-          const b = pts[(i + 1) % pts.length];
-          const pa = project(a.x, a.z);
-          const pb = project(b.x, b.z);
-          ctx.beginPath();
-          ctx.moveTo(pa.sx, pa.sy);
-          ctx.lineTo(pb.sx, pb.sy);
-          if (a.isStraight) {
-            ctx.strokeStyle = state && state.trackWetness > 38 ? 'rgba(148,163,184,0.35)' : 'rgba(56, 189, 248, 0.72)';
-          } else {
-            ctx.strokeStyle =
-              a.sector === 1
-                ? 'rgba(248, 113, 113, 0.35)'
-                : a.sector === 2
-                  ? 'rgba(250, 204, 21, 0.35)'
-                  : 'rgba(74, 222, 128, 0.35)';
+        if (drawRacingLine && highResSamples.length > 4) {
+          // Optimal F1 Outside-Inside-Outside Racing Line color-coded by braking/apex/throttle
+          const step = 2;
+          const n = highResSamples.length;
+          ctx.lineWidth = 2.6;
+          for (let i = 0; i < n; i += step) {
+            const a = highResSamples[i];
+            const b = highResSamples[(i + step) % n];
+            const pa = project(a.x / TRACK_SCALE, a.z / TRACK_SCALE);
+            const pb = project(b.x / TRACK_SCALE, b.z / TRACK_SCALE);
+            const offA = (a.racingLineLane / maxLineMag) * 5.2;
+            const offB = (b.racingLineLane / maxLineMag) * 5.2;
+            ctx.beginPath();
+            ctx.moveTo(pa.sx + a.rx * offA, pa.sy + a.rz * offA);
+            ctx.lineTo(pb.sx + b.rx * offB, pb.sy + b.rz * offB);
+            ctx.strokeStyle = racingLineStrokeCss(a.racingLineSignal);
+            ctx.stroke();
           }
-          ctx.stroke();
+        } else {
+          // X-Mode Active Aero Straight Zones highlight
+          ctx.lineWidth = 3.2;
+          for (let i = 0; i < pts.length; i++) {
+            const a = pts[i];
+            const b = pts[(i + 1) % pts.length];
+            const pa = project(a.x, a.z);
+            const pb = project(b.x, b.z);
+            ctx.beginPath();
+            ctx.moveTo(pa.sx, pa.sy);
+            ctx.lineTo(pb.sx, pb.sy);
+            if (a.isStraight) {
+              ctx.strokeStyle = state && state.trackWetness > 38 ? 'rgba(148,163,184,0.35)' : 'rgba(56, 189, 248, 0.72)';
+            } else {
+              ctx.strokeStyle =
+                a.sector === 1
+                  ? 'rgba(248, 113, 113, 0.35)'
+                  : a.sector === 2
+                    ? 'rgba(250, 204, 21, 0.35)'
+                    : 'rgba(74, 222, 128, 0.35)';
+            }
+            ctx.stroke();
+          }
         }
 
         // Start / Finish line marker
@@ -290,23 +343,54 @@ export function TacticalMap2D({
         hitBoxesRef.current = nextHitBoxes;
       }
 
-      // Legend badge top-left
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-      ctx.fillRect(12, 12, 224, 26);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(12, 12, 224, 26);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(20, 22, 14, 4);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '600 10px "Inter", sans-serif';
-      ctx.fillText('ZONA MODO X', 40, 28);
-      ctx.fillStyle = '#22c55e';
-      ctx.beginPath();
-      ctx.arc(124, 24, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillText('SALIDA BOX', 134, 28);
+      // Legend badge top-right (clear of the floating top-left Tiempos toggle chip)
+      if (drawRacingLine) {
+        const boxW = 312;
+        const bx = Math.max(12, width - boxW - 14);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(bx, 12, boxW, 26);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, 12, boxW, 26);
+        ctx.font = '600 10px "Inter", sans-serif';
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(bx + 10, 22, 12, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('GAS', bx + 26, 28);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(bx + 58, 22, 12, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('VÉRTICE', bx + 74, 28);
+        ctx.fillStyle = '#ff3b3b';
+        ctx.fillRect(bx + 128, 22, 12, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('FRENADA', bx + 144, 28);
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.arc(bx + 212, 24, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('SALIDA BOX', bx + 222, 28);
+      } else {
+        const boxW = 224;
+        const bx = Math.max(12, width - boxW - 14);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+        ctx.fillRect(bx, 12, boxW, 26);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, 12, boxW, 26);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(bx + 10, 22, 14, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '600 10px "Inter", sans-serif';
+        ctx.fillText('ZONA MODO X', bx + 30, 28);
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.arc(bx + 114, 24, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('SALIDA BOX', bx + 124, 28);
+      }
 
       animId = requestAnimationFrame(renderFrame);
     };

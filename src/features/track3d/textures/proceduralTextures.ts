@@ -48,6 +48,60 @@ export function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture 
   return tex;
 }
 
+/** Crisp F1 dynamic racing line ribbon with feathered glow + forward-pointing directional chevrons (tinted by vertex colors) */
+let cachedRacingLineTex: THREE.CanvasTexture | null = null;
+
+export function getRacingLineChevronTexture(anisotropy: number): THREE.CanvasTexture {
+  if (cachedRacingLineTex) return cachedRacingLineTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 512);
+
+  // 1. Soft translucent base ribbon across the width (feathered edges so it blends seamlessly on asphalt)
+  const baseGrad = ctx.createLinearGradient(0, 0, 256, 0);
+  baseGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  baseGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.24)');
+  baseGrad.addColorStop(0.38, 'rgba(255, 255, 255, 0.56)');
+  baseGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.72)');
+  baseGrad.addColorStop(0.62, 'rgba(255, 255, 255, 0.56)');
+  baseGrad.addColorStop(0.82, 'rgba(255, 255, 255, 0.24)');
+  baseGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, 256, 512);
+
+  // 2. Crisp bright center racing spine
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.fillRect(114, 0, 28, 512);
+
+  // 3. Two crisp aerodynamic forward-pointing chevrons per tile (canvas top = +V = forward direction)
+  const drawChevron = (tipY: number) => {
+    ctx.beginPath();
+    ctx.moveTo(128, tipY);
+    ctx.lineTo(222, tipY + 86);
+    ctx.lineTo(222, tipY + 132);
+    ctx.lineTo(128, tipY + 48);
+    ctx.lineTo(34, tipY + 132);
+    ctx.lineTo(34, tipY + 86);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+    ctx.fill();
+  };
+  drawChevron(44);
+  drawChevron(300);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedRacingLineTex = tex;
+  return tex;
+}
+
 /** Realistic fine-grain FIA green synthetic astroturf corner-exit texture with tire scuff wear */
 let cachedAstroturfTex: THREE.CanvasTexture | null = null;
 

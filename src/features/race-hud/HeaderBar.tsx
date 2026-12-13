@@ -7,6 +7,7 @@ import {
   Layers,
   Pause,
   Play,
+  Route,
   Save,
   Sparkles,
   Sun,
@@ -22,6 +23,7 @@ interface HeaderBarProps {
   onSetSpeed: (speed: SimSpeed) => void;
   onStartRace: () => void;
   onToggleRenderMode: () => void;
+  onToggleRacingLine: () => void;
   onCycleQuality: () => void;
   onToggleStyle: () => void;
   onChangeCamera: (mode: AppSettings['cameraMode']) => void;
@@ -47,6 +49,7 @@ export function HeaderBar({
   onSetSpeed,
   onStartRace,
   onToggleRenderMode,
+  onToggleRacingLine,
   onCycleQuality,
   onToggleStyle,
   onChangeCamera,
@@ -59,6 +62,7 @@ export function HeaderBar({
   const circuit = getCircuitById(raceState.circuitId);
   const quality = settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA');
   const qualityLabel = quality === 'ULTRA' ? 'Ultra' : quality === 'STANDARD' ? 'Std' : 'Eco';
+  const showRacingLine = settings.showRacingLine ?? true;
 
   const WeatherIcon =
     raceState.weather === 'HEAVY_RAIN'
@@ -145,6 +149,17 @@ export function HeaderBar({
         >
           <Layers size={14} />
           <span>{settings.renderMode === '3D' ? '3D' : '2D'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`btn-toolbar ${showRacingLine ? 'active-toggle' : ''}`}
+          onClick={onToggleRacingLine}
+          aria-pressed={showRacingLine}
+          title="Mostrar/ocultar línea óptima de carrera F1 (Verde: gas · Amarillo: vértice · Rojo: frenada)"
+        >
+          <Route size={14} />
+          <span>Línea</span>
         </button>
 
         {settings.renderMode === '3D' && (

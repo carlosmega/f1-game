@@ -7,6 +7,7 @@ import {
   build3DProfiledWallGeometry,
   buildApexRacingGrooveGeometry,
   buildDynamicBandGeometry,
+  buildDynamicRacingLineGeometry,
   buildOrganicEmbankmentGeometry,
   buildTrackStripGeometry,
 } from '../geometry/trackGeometry';
@@ -73,17 +74,23 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     expect(maxSeg / minSeg).toBeLessThan(1.05);
   });
 
-  it('precomputes a smooth C3 Outside-Inside-Outside racing line with gentle lateral slope', () => {
+  it('precomputes a smooth full-width minimum-curvature Outside-Inside-Outside racing line', () => {
     let maxSlope = 0;
+    let maxAbsLane = 0;
     for (let i = 0; i < samples.length; i++) {
       const a = samples[i];
       const b = samples[(i + 1) % samples.length];
       expect(Number.isFinite(a.racingLineLane)).toBe(true);
-      expect(Math.abs(a.racingLineLane)).toBeLessThanOrEqual(2.9);
+      expect(Number.isFinite(a.racingLineSlope)).toBe(true);
+      expect(a.racingLineSignal).toBeGreaterThanOrEqual(-1);
+      expect(a.racingLineSignal).toBeLessThanOrEqual(1);
+      expect(Math.abs(a.racingLineLane)).toBeLessThanOrEqual(3.6);
+      maxAbsLane = Math.max(maxAbsLane, Math.abs(a.racingLineLane));
       const ds = Math.max(0.5, Math.hypot(b.x - a.x, b.z - a.z));
       maxSlope = Math.max(maxSlope, Math.abs(b.racingLineLane - a.racingLineLane) / ds);
     }
-    expect(maxSlope).toBeLessThan(0.18);
+    expect(maxAbsLane).toBeGreaterThan(2.4);
+    expect(maxSlope).toBeLessThan(0.35);
   });
 
   it('samples the full loop with finite, increasing arc distance', () => {
@@ -104,6 +111,8 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     expect(b.x).toBeCloseTo(a.x, 5);
     expect(b.z).toBeCloseTo(a.z, 5);
     expect(b.racingLineLane).toBeCloseTo(a.racingLineLane, 5);
+    expect(b.racingLineSlope).toBeCloseTo(a.racingLineSlope, 5);
+    expect(b.racingLineSignal).toBeCloseTo(a.racingLineSignal, 5);
   });
 
   it('clamps lateral offsets inside the safe corner envelope', () => {
@@ -113,10 +122,11 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     expect(clampLateralOffset(s, 0)).toBe(0);
   });
 
-  it('builds finite track, kerb, groove, band, embankment and wall meshes with baked AO colors', () => {
+  it('builds finite track, kerb, groove, racing line, band, embankment and wall meshes with colors', () => {
     assertFiniteGeometry(buildTrackStripGeometry(samples, -5, 5, 0, 0, 12, 2, false, true, true), true);
     assertFiniteGeometry(build3DBeveledKerbGeometry(samples, 1, 5, 6.2, 4), true);
-    assertFiniteGeometry(buildApexRacingGrooveGeometry(samples, 1.6, 3, 0.01, 10));
+    assertFiniteGeometry(buildApexRacingGrooveGeometry(samples, 1.6, 3.65, 0.01, 10));
+    assertFiniteGeometry(buildDynamicRacingLineGeometry(samples, 0.66, 0.096, 9.0), true);
     assertFiniteGeometry(
       buildDynamicBandGeometry(samples, 1, () => 6.1, (s) => s.wallOffR, 0.04, 0.02, 10, 5),
       true

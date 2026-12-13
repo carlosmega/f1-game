@@ -44,6 +44,8 @@ function Viewport() {
     );
   }
 
+  const showRacingLine = settings.showRacingLine ?? true;
+
   if (settings.renderMode === '3D') {
     return (
       <TrackScene3D
@@ -55,6 +57,7 @@ function Viewport() {
         batterySaver={settings.batterySaver}
         graphicsQuality={settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA')}
         visualStyle={settings.visualStyle ?? 'REALISTIC'}
+        showRacingLine={showRacingLine}
         paused={simSpeed === 0 && status === 'RACING'}
         roster={roster ?? FALLBACK_ROSTER}
         onFallback2D={() => updateSettings({ renderMode: '2D' })}
@@ -67,6 +70,7 @@ function Viewport() {
       simClient={getSimClient()}
       circuitId={circuitId}
       selectedDriverId={selectedDriverId}
+      showRacingLine={showRacingLine}
       onSelectDriver={selectDriver}
     />
   );

@@ -4,6 +4,7 @@ import {
   quickSave,
   setSimSpeed,
   startRace,
+  toggleRacingLine,
   toggleRenderMode,
   toggleVisualStyle,
   updateSettings,
@@ -27,6 +28,7 @@ export function Header() {
       onSetSpeed={setSimSpeed}
       onStartRace={startRace}
       onToggleRenderMode={toggleRenderMode}
+      onToggleRacingLine={toggleRacingLine}
       onCycleQuality={cycleGraphicsQuality}
       onToggleStyle={toggleVisualStyle}
       onChangeCamera={(cameraMode) => updateSettings({ cameraMode })}

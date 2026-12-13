@@ -1,0 +1,161 @@
+import type { CarIncident } from '../../../domain/types';
+
+/**
+ * Pure second-order lateral steering kinematics & incident motion curves for 3D cars.
+ *
+ * Eliminates harsh single-frame alignment snaps by:
+ * 1. Stepping lateral lane position with a critically damped spring-damper (S-curve acceleration,
+ *    zero instantaneous lateral velocity jump).
+ * 2. Bounding lateral velocity proportionally to forward speed (real Ackermann geometry: a slow
+ *    or stationary car cannot crab sideways).
+ * 3. Bounding steering/slip heading offset (<= ~10°) and applying smooth angular damping.
+ */
+
+export interface LateralStepInput {
+  currentLane: number;
+  currentVel: number;
+  targetLane: number;
+  /** Car forward ground speed in 3D world m/s. */
+  forwardSpeedMps: number;
+  /** Frame delta in seconds (clamped). */
+  dtSec: number;
+  /** Current sim speed multiplier (1, 2, 4, 16). */
+  simSpeed: number;
+}
+
+export interface LateralStepOutput {
+  lane: number;
+  vel: number;
+  /** Bounded lateral steering yaw offset (rad) to add to track tangent heading. */
+  steerYawOffset: number;
+}
+
+export function wrapAngleDelta(delta: number): number {
+  let d = delta;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+export function lerpAngle(a: number, b: number, t: number): number {
+  return a + wrapAngleDelta(b - a) * t;
+}
+
+/**
+ * Critically damped second-order lateral lane step with speed-coupled physical limits.
+ * Guarantees C1-continuous S-curve lane changes and bounded steering angle at all speeds/FPS.
+ */
+export function stepLateralKinematics(input: LateralStepInput): LateralStepOutput {
+  const { currentLane, currentVel, targetLane, forwardSpeedMps, dtSec, simSpeed } = input;
+  const dt = Math.max(0.001, Math.min(0.05, dtSec));
+  const speedScale = Math.max(1, Math.min(2.8, simSpeed * 0.72));
+
+  // Critically damped spring (zeta = 1.0): zero overshoot, smooth S-curve onset & settle
+  const omega = 3.1 * speedScale;
+  const rawAccel = omega * omega * (targetLane - currentLane) - 2 * omega * currentVel;
+  const maxAccel = 14.0 * speedScale * speedScale;
+  const accel = Math.max(-maxAccel, Math.min(maxAccel, rawAccel));
+
+  let vel = currentVel + accel * dt;
+
+  // Physical Ackermann coupling: lateral speed cannot exceed ~20% of forward speed
+  // (plus a tiny crawl tolerance so grid alignment settles cleanly).
+  const maxLatVel = Math.min(5.2 * speedScale, Math.max(0.18, forwardSpeedMps * 0.2));
+  vel = Math.max(-maxLatVel, Math.min(maxLatVel, vel));
+
+  let lane = currentLane + vel * dt;
+  // Avoid tiny overshoot past target when almost settled
+  if (Math.abs(targetLane - lane) < 0.002 && Math.abs(vel) < 0.02) {
+    lane = targetLane;
+    vel = 0;
+  }
+
+  // Right vector R = (-cos h, sin h) is -90° from forward F = (sin h, cos h),
+  // so moving toward +lane (+R) subtracts atan2(vel, forward) from heading.
+  const MAX_STEER_RAD = 0.175; // ~10.0° max natural steering/drift angle
+  let steerYawOffset = 0;
+  if (forwardSpeedMps > 0.5) {
+    const rawSteer = -Math.atan2(vel, Math.max(forwardSpeedMps, 4.5));
+    steerYawOffset = Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, rawSteer));
+  }
+
+  return { lane, vel, steerYawOffset };
+}
+
+export interface IncidentPoseOverlay {
+  /** Override lateral lane (if non-null, replaces normal racing lane). */
+  overrideLane: number | null;
+  /** Additive lateral jolt (m) for light contacts/lockups. */
+  laneOffset: number;
+  /** Additive yaw rotation (rad) relative to track tangent (wobble / 360° spin / parked angle). */
+  yawOffset: number;
+  /** True when the car should ignore normal yaw damping speed and track the spin directly. */
+  isSpinning: boolean;
+}
+
+/**
+ * Evaluates smooth physical lateral & yaw trajectories for active CONTACT, LOCKUP, SPIN, and CRASH states.
+ */
+export function evaluateIncidentPose(
+  elapsedTime: number,
+  incident: CarIncident | undefined,
+  baseLane: number
+): IncidentPoseOverlay {
+  if (!incident) {
+    return { overrideLane: null, laneOffset: 0, yawOffset: 0, isSpinning: false };
+  }
+
+  const age = Math.max(0, elapsedTime - incident.startedAt);
+  const dur = Math.max(0.4, incident.durationSec);
+  const u = Math.min(1, age / dur);
+
+  if (incident.kind === 'CRASH') {
+    // Decelerate smoothly off the racing line out to `parkLane` beside the barrier while spinning to rest
+    const easeOut = 1 - Math.pow(1 - u, 3);
+    const lane = baseLane + (incident.parkLane - baseLane) * easeOut;
+    const yawOffset = incident.spinRad * easeOut;
+    return { overrideLane: lane, laneOffset: 0, yawOffset, isSpinning: true };
+  }
+
+  if (age >= dur) {
+    return { overrideLane: null, laneOffset: 0, yawOffset: 0, isSpinning: false };
+  }
+
+  if (incident.kind === 'CONTACT') {
+    // Sharp wheel-to-wheel jolt + quick counter-steer wobble
+    const env = Math.sin(u * Math.PI);
+    const wobble = Math.sin(u * Math.PI * 2.5) * (1 - u);
+    return {
+      overrideLane: null,
+      laneOffset: incident.side * 0.78 * env,
+      yawOffset: incident.spinRad * wobble,
+      isSpinning: false,
+    };
+  }
+
+  if (incident.kind === 'LOCKUP') {
+    // Runs wide toward outside runoff then rejoins smoothly
+    const env = Math.sin(u * Math.PI);
+    const smoothEnv = env * env;
+    return {
+      overrideLane: baseLane + (incident.parkLane - baseLane) * smoothEnv * 0.65,
+      laneOffset: 0,
+      yawOffset: incident.spinRad * env,
+      isSpinning: false,
+    };
+  }
+
+  // SPIN: slides out into runoff during first 42%, rotates cleanly, then rejoins racing line over last 58%
+  const slideEnv =
+    u < 0.42
+      ? Math.sin((u / 0.42) * (Math.PI / 2))
+      : Math.cos(((u - 0.42) / 0.58) * (Math.PI / 2));
+  const spinEnv = u < 0.65 ? (u / 0.65) : 1 - (u - 0.65) / 0.35;
+  const smoothSpin = spinEnv * spinEnv * (3 - 2 * spinEnv);
+  return {
+    overrideLane: baseLane + (incident.parkLane - baseLane) * slideEnv,
+    laneOffset: 0,
+    yawOffset: incident.spinRad * smoothSpin,
+    isSpinning: true,
+  };
+}

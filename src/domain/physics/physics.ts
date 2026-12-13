@@ -209,6 +209,16 @@ export function computeTyreThermalPenalty(compound: TyreCompound, tyreTemp: numb
   return 0;
 }
 
+/**
+ * Lap-time penalty (s/lap) from structural / front-wing damage (0..100).
+ */
+export function computeDamagePacePenaltySec(damage: number | undefined): number {
+  if (!damage || damage <= 0) return 0;
+  const d = Math.min(100, damage);
+  // 25% endplate damage ≈ +0.92s/lap; 50% damaged wing ≈ +2.08s/lap; 75% severe ≈ +3.47s/lap
+  return (d / 100) * 3.2 + Math.pow(d / 100, 2) * 1.9;
+}
+
 export interface PhysicsStepOutput {
   effectiveLapTimeSec: number;
   speedKmh: number;
@@ -305,6 +315,7 @@ export function evaluateCarPhysicsTick(params: {
   const wearPenalty = computeTyreWearPenalty(car.compound, car.tyreWear);
   const thermalPenalty = computeTyreThermalPenalty(car.compound, car.tyreTemp);
   const wetPenalty = computeWetnessPenalty(car.compound, trackWetness);
+  const damagePenalty = computeDamagePacePenaltySec(car.damage);
 
   // Dirty air reduces cornering grip & heats tyres when following within 1.5s
   const dirtyAirPacePenalty = point.isStraight
@@ -324,6 +335,7 @@ export function evaluateCarPhysicsTick(params: {
     wearPenalty +
     thermalPenalty +
     wetPenalty +
+    damagePenalty +
     dirtyAirPacePenalty;
 
   // Track wetness naturally slows all cars slightly even on proper wet tyres
@@ -362,6 +374,7 @@ export function evaluateCarPhysicsTick(params: {
   const driverTyreFactor = 1 + (92 - driver.tyreManagement) * 0.012;
   const fuelWearFactor = 0.92 + (car.fuelKg / 75) * 0.16;
   const flagWearMult = flag === 'SC' ? 0.35 : flag === 'VSC' ? 0.55 : 1.0;
+  const damageWearMult = 1 + Math.min(100, car.damage ?? 0) * 0.003;
 
   const mechWearPerLap =
     spec.mechWearPerLap *
@@ -371,6 +384,7 @@ export function evaluateCarPhysicsTick(params: {
     paceMod.wearMult *
     aeroWearMult *
     fuelWearFactor *
+    damageWearMult *
     flagWearMult;
   const mechWearDelta = mechWearPerLap * lapFraction;
 

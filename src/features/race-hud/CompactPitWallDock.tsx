@@ -312,18 +312,22 @@ export function CompactPitWallDock({
               <button
                 type="button"
                 className={`btn-pit-call ${activeCar.strategy.pitRequested ? 'cancel' : ''}`}
-                disabled={activeCar.inPitLane || raceState.status === 'FINISHED'}
+                disabled={activeCar.inPitLane || activeCar.dnf || raceState.status === 'FINISHED'}
                 onClick={() =>
                   onUpdateCommand(activeCar.driverId, {
                     pitRequested: !activeCar.strategy.pitRequested,
                   })
                 }
               >
-                {activeCar.inPitLane
-                  ? `EN BOXES (${activeCar.pitTimer.toFixed(1)}s)...`
-                  : activeCar.strategy.pitRequested
-                    ? `CANCELAR BOX (${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel})`
-                    : `LLAMAR A BOXES — ${COMPOUND_SPECS[activeCar.strategy.nextCompound].label.toUpperCase()}`}
+                {activeCar.dnf
+                  ? 'AUTO RETIRADO (DNF)'
+                  : activeCar.inPitLane
+                    ? `EN BOXES (${activeCar.pitTimer.toFixed(1)}s)...`
+                    : activeCar.strategy.pitRequested
+                      ? `CANCELAR BOX (${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel})`
+                      : (activeCar.damage ?? 0) >= 15
+                        ? `BOX + REPARAR ALERÓN (+5.5s) — ${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel}`
+                        : `LLAMAR A BOXES — ${COMPOUND_SPECS[activeCar.strategy.nextCompound].label.toUpperCase()}`}
               </button>
             </div>
           )}
@@ -366,6 +370,7 @@ export function CompactPitWallDock({
           {playerCars.map((c) => {
             const cSpec = COMPOUND_SPECS[c.compound];
             const active = c.driverId === activeCar.driverId;
+            const dmg = Math.round(c.damage ?? 0);
             return (
               <button
                 key={c.driverId}
@@ -374,12 +379,23 @@ export function CompactPitWallDock({
                 style={active ? { borderColor: c.teamColor } : undefined}
                 onClick={() => onSelectDriver(c.driverId)}
               >
-                <span className="ddc-pos">P{c.position}</span>
+                <span className="ddc-pos">{c.dnf ? 'OUT' : `P${c.position}`}</span>
                 <strong>{c.code}</strong>
-                <span className="ddc-tyre" style={{ color: cSpec.color }}>
-                  {cSpec.shortLabel} {Math.max(0, Math.round(100 - c.tyreWear))}%
-                </span>
-                {c.strategy.pitRequested && <em className="dp-box-flag">BOX</em>}
+                {c.dnf ? (
+                  <span className="ddc-tyre" style={{ color: '#f87171' }}>
+                    DNF
+                  </span>
+                ) : (
+                  <span className="ddc-tyre" style={{ color: cSpec.color }}>
+                    {cSpec.shortLabel} {Math.max(0, Math.round(100 - c.tyreWear))}%
+                  </span>
+                )}
+                {!c.dnf && dmg >= 15 && (
+                  <em className="dp-box-flag" style={{ background: '#f59e0b', color: '#090c12' }}>
+                    ⚠{dmg}%
+                  </em>
+                )}
+                {!c.dnf && c.strategy.pitRequested && <em className="dp-box-flag">BOX</em>}
               </button>
             );
           })}

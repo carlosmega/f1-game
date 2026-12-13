@@ -21,6 +21,24 @@ export interface LapTelemetryPoint {
   batteryPct: number;
 }
 
+export type CarIncidentKind = 'CONTACT' | 'LOCKUP' | 'SPIN' | 'CRASH';
+
+export interface CarIncident {
+  kind: CarIncidentKind;
+  /** Race elapsedTime (s) when the incident began. */
+  startedAt: number;
+  /** Duration of the active transient motion (s). For CRASH, car stays parked after slide-out. */
+  durationSec: number;
+  /** Lateral direction (-1 left / +1 right) of the jolt or slide toward runoff. */
+  side: -1 | 1;
+  /** Target lateral offset (m from centreline) during peak slide / parked DNF spot. */
+  parkLane: number;
+  /** Peak yaw rotation (rad) relative to track tangent (small wobble for contact, ~pi..2pi for spin/crash). */
+  spinRad: number;
+  /** Driver code of the other car involved, if wheel-to-wheel contact. */
+  otherCode?: string;
+}
+
 export interface CarState {
   driverId: string;
   /** Driver this car is committed to overtaking (move in progress), if any. */
@@ -31,6 +49,12 @@ export interface CarState {
   reactionSec?: number;
   /** Standing start: launch quality (1 = clean, < 0.8 = wheelspin). */
   launchGrip?: number;
+  /** Structural / front-wing damage (0 = pristine, 100 = retired). Repaired on pit stop. */
+  damage?: number;
+  /** Active or terminal (DNF) incident state used by physics and 3D visuals. */
+  incident?: CarIncident;
+  /** Race elapsedTime (s) until which this car cannot trigger another incident. */
+  incidentCooldownUntil?: number;
   code: string;
   name: string;
   number: number;
@@ -106,7 +130,7 @@ export interface RaceEventLog {
   id: string;
   lap: number;
   timestampSec: number;
-  type: 'RADIO' | 'RACE_CONTROL' | 'PIT' | 'WEATHER' | 'OVERTAKE' | 'STRATEGY';
+  type: 'RADIO' | 'RACE_CONTROL' | 'PIT' | 'WEATHER' | 'OVERTAKE' | 'STRATEGY' | 'INCIDENT';
   severity: 'info' | 'warning' | 'critical';
   title: string;
   message: string;

@@ -27,6 +27,7 @@ export function TimingTower({
           const spec = COMPOUND_SPECS[car.compound];
           const lifePct = Math.max(0, Math.round(100 - car.tyreWear));
           const isSelected = car.driverId === selectedDriverId;
+          const damagePct = Math.round(car.damage ?? 0);
 
           return (
             <button
@@ -34,21 +35,31 @@ export function TimingTower({
               type="button"
               className={`tower-row ${car.isPlayer ? 'is-player' : ''} ${
                 isSelected ? 'is-selected' : ''
-              }`}
+              } ${car.dnf ? 'is-dnf' : ''}`}
               onClick={() => onSelectDriver(car.driverId)}
             >
-              <span className="pos-col">{car.position}</span>
+              <span className="pos-col">{car.dnf ? '—' : car.position}</span>
 
               <span className="driver-col">
                 <i className="team-stripe" style={{ backgroundColor: car.teamColor }} />
                 <strong>{car.code}</strong>
-                {car.inPitLane && <em className="pit-tag">BOX</em>}
+                {car.dnf ? (
+                  <em className="dnf-tag">OUT</em>
+                ) : car.inPitLane ? (
+                  <em className="pit-tag">BOX</em>
+                ) : damagePct >= 15 ? (
+                  <em className="dmg-tag" title={`Daño estructural: ${damagePct}%`}>
+                    ⚠{damagePct}%
+                  </em>
+                ) : null}
               </span>
 
               <span className="gap-col">
-                {car.position === 1
-                  ? 'LÍDER'
-                  : `+${car.gapToLeader.toFixed(1)}s`}
+                {car.dnf
+                  ? 'DNF'
+                  : car.position === 1
+                    ? 'LÍDER'
+                    : `+${car.gapToLeader.toFixed(1)}s`}
               </span>
 
               <span className="tyre-col">
@@ -63,7 +74,9 @@ export function TimingTower({
               </span>
 
               <span className="aero-col">
-                {car.overrideActive ? (
+                {car.dnf ? (
+                  <span className="badge-aero">OUT</span>
+                ) : car.overrideActive ? (
                   <span className="badge-ovr">OVR</span>
                 ) : (
                   <span className={`badge-aero ${car.activeAero === 'X' ? 'aero-x' : 'aero-z'}`}>

@@ -85,6 +85,31 @@
   border-radius: 3px;
 }
 
+.dnf-tag {
+  font-style: normal;
+  font-size: 0.6rem;
+  font-weight: 800;
+  background: rgba(239, 68, 68, 0.25);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.dmg-tag {
+  font-style: normal;
+  font-size: 0.58rem;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+
+.tower-row.is-dnf {
+  opacity: 0.52;
+}
+
 .gap-col {
   color: var(--text-secondary);
   font-size: 0.7rem;

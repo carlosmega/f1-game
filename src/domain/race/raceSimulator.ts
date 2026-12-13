@@ -1,4 +1,12 @@
 import { getCircuitById, getTrackPointAt, gridSlotProgress, worldTrackLengthM } from '../circuits/circuits';
+import {
+  evaluateSoloMistake,
+  evaluateWheelToWheelContact,
+  INCIDENT_COOLDOWN_SEC,
+  incidentPaceFactor,
+  isIncidentExpired,
+  WING_REPAIR_EXTRA_SEC,
+} from './incidents';
 import { launchPaceFactor, rollLaunchTraits, rollStartTiming } from './start';
 import { COMPOUND_SPECS, evaluateCarPhysicsTick } from '../physics/physics';
 import { SeededRNG } from '../rng';
@@ -22,6 +30,12 @@ const MIN_FOLLOW_M = 13;
 const MIN_FOLLOW_M_START = 8;
 /** A move that hasn't completed in this many seconds is abandoned (the car drops back). */
 const PASS_MAX_SEC = 6;
+
+/** Active runners always classify ahead of DNF retirements (which order by distance covered). */
+function compareCarsClassification(a: CarState, b: CarState): number {
+  if (a.dnf !== b.dnf) return a.dnf ? 1 : -1;
+  return b.totalProgress - a.totalProgress;
+}
 
 export interface CreateRaceOptions {
   circuitId: string;
@@ -277,10 +291,10 @@ export function computePitExitProjections(
   const refLap = circuit.baseLapTimeSec * (state.flag === 'SC' ? 1.42 : state.flag === 'VSC' ? 1.3 : 1.0);
   const progressLoss = estPitLoss / refLap;
 
-  const sorted = [...state.cars].sort((a, b) => b.totalProgress - a.totalProgress);
+  const sorted = [...state.cars].filter((c) => !c.dnf).sort((a, b) => b.totalProgress - a.totalProgress);
 
   for (const car of state.cars) {
-    if (!car.isPlayer) continue;
+    if (!car.isPlayer || car.dnf) continue;
     const projectedTotal = car.totalProgress - progressLoss;
     const projectedLapProg = ((projectedTotal % 1) + 1) % 1;
 
@@ -338,10 +352,25 @@ function updateAiStrategy(
   circuit: CircuitDefinition,
   rng: SeededRNG
 ): void {
-  if (car.isPlayer || car.finished || car.inPitLane) return;
+  if (car.isPlayer || car.finished || car.dnf || car.inPitLane) return;
 
   const lapsLeft = state.totalLaps - car.lap;
   const spec = COMPOUND_SPECS[car.compound];
+
+  // 0. Emergency front-wing repair pit stop if heavily damaged
+  if (!car.strategy.pitRequested && (car.damage ?? 0) >= 34 && lapsLeft >= 2) {
+    car.strategy.pitRequested = true;
+    car.strategy.nextCompound =
+      state.trackWetness >= 58
+        ? 'WET'
+        : state.trackWetness >= 22
+          ? 'INTER'
+          : lapsLeft <= 12
+            ? 'SOFT'
+            : lapsLeft <= 22
+              ? 'MEDIUM'
+              : 'HARD';
+  }
 
   // 1. Weather crossover checks
   if (state.trackWetness >= 58 && car.compound !== 'WET' && lapsLeft >= 2) {
@@ -482,13 +511,23 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
   }
 
   // 2. Sort cars by current track position to compute gaps & dirty air
-  const ordered = [...state.cars].sort((a, b) => b.totalProgress - a.totalProgress);
+  const ordered = [...state.cars].sort(compareCarsClassification);
   const leader = ordered[0];
   const refLap = circuit.baseLapTimeSec;
+  const worldLenM = worldTrackLengthM(circuit);
+  const sinceStartSec =
+    state.lightsOutAt === undefined ? Infinity : state.elapsedTime - state.lightsOutAt;
+  let activeDnfCount = state.cars.filter((c) => c.dnf).length;
 
   for (let i = 0; i < ordered.length; i++) {
     const car = ordered[i];
     car.position = i + 1;
+    if (car.dnf) {
+      car.interval = 0;
+      car.dirtyAir = 0;
+      car.overrideAvailable = false;
+      continue;
+    }
     const progGapToLeader = Math.max(0, leader.totalProgress - car.totalProgress);
     car.gapToLeader = progGapToLeader * refLap;
     if (i === 0) {
@@ -497,8 +536,10 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       car.overrideAvailable = false;
     } else {
       const ahead = ordered[i - 1];
-      const intervalSec = Math.max(0, (ahead.totalProgress - car.totalProgress) * refLap);
-      car.interval = intervalSec;
+      const intervalSec = ahead.dnf
+        ? 99
+        : Math.max(0, (ahead.totalProgress - car.totalProgress) * refLap);
+      car.interval = ahead.dnf ? 0 : intervalSec;
       car.dirtyAir = !car.inPitLane && intervalSec < 1.6 ? Math.max(0, 1 - intervalSec / 1.6) : 0;
       // 2026 Manual Override available within 1.0s of car ahead after lap 2 under Green flag
       car.overrideAvailable =
@@ -506,12 +547,55 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     }
   }
 
+  // Helper to deploy a Safety Car or VSC from a real on-track crash
+  const deployCrashNeutralization = (flagType: 'SC' | 'VSC' | null, reasonTitle: string) => {
+    if (!flagType || state.flag !== 'GREEN' || state.currentLap >= state.totalLaps - 2) return;
+    state.flag = flagType;
+    state.scLapsRemaining = flagType === 'SC' ? 3 : 2;
+    addEvent(state, {
+      type: 'RACE_CONTROL',
+      severity: flagType === 'SC' ? 'critical' : 'warning',
+      title: flagType === 'SC' ? 'SAFETY CAR DESPLEGADO' : 'VIRTUAL SAFETY CAR (VSC)',
+      message:
+        flagType === 'SC'
+          ? `${reasonTitle}. Safety Car en pista — ventana de parada rápida (~48% menos pérdida).`
+          : `${reasonTitle}. Delta obligatorio activo para retirar restos de pista.`,
+    });
+  };
+
   // 3. Step each car
   let leaderLap = state.currentLap;
   const activePitTeams = new Set(state.cars.filter((c) => c.inPitLane).map((c) => c.teamId));
 
   for (const car of ordered) {
     if (car.finished) continue;
+
+    // Retired (DNF) car: decelerates smoothly into the runoff during the initial crash slide, then rests parked.
+    if (car.dnf) {
+      const inc = car.incident;
+      if (inc && inc.kind === 'CRASH') {
+        const slideFactor = incidentPaceFactor(state.elapsedTime, inc);
+        if (slideFactor > 0.005) {
+          const slideDelta = (dtSec / circuit.baseLapTimeSec) * 0.45 * slideFactor;
+          car.totalProgress += slideDelta;
+          car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
+          car.speedKmh = Math.round(140 * slideFactor);
+        } else {
+          car.speedKmh = 0;
+        }
+      } else {
+        car.speedKmh = 0;
+      }
+      car.overrideActive = false;
+      car.overrideAvailable = false;
+      car.dirtyAir = 0;
+      car.passTargetId = undefined;
+      continue;
+    }
+
+    if (isIncidentExpired(state.elapsedTime, car.incident)) {
+      car.incident = undefined;
+    }
 
     // Standing start: on the grid until the lights go out and this driver reacts, then a
     // launch ramp from standstill. Race time starts counting at lights out, as in F1.
@@ -543,6 +627,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       if (car.pitTimer <= 0) {
         car.inPitLane = false;
         car.pitTimer = 0;
+        const repairedWing = (car.damage ?? 0) >= 15;
+        car.damage = 0;
         const newCompound = car.strategy.nextCompound;
         const newSpec = COMPOUND_SPECS[newCompound];
         car.compound = newCompound;
@@ -560,12 +646,14 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           if (car.aiPlannedPitLaps.length > 0) car.aiPlannedPitLaps.shift();
           if (car.aiNextCompounds.length > 0) car.aiNextCompounds.shift();
         }
-        if (car.isPlayer || car.position <= 6) {
+        if (car.isPlayer || car.position <= 6 || repairedWing) {
           addEvent(state, {
             type: 'PIT',
-            severity: car.isPlayer ? 'warning' : 'info',
+            severity: car.isPlayer || repairedWing ? 'warning' : 'info',
             title: `BOX Completado — ${car.code}`,
-            message: `${car.name} monta ${newSpec.label} (Parada #${car.pitStops}).`,
+            message: `${car.name} monta ${newSpec.label}${
+              repairedWing ? ' y repara el alerón delantero' : ''
+            } (Parada #${car.pitStops}).`,
             driverCode: car.code,
           });
         }
@@ -591,33 +679,37 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     const cornerSpeedCurve = point.isStraight
       ? 1.15
       : Math.max(0.68, 0.94 - point.curvature * 0.28);
+    const incPace = incidentPaceFactor(state.elapsedTime, car.incident);
     let progressDelta =
-      (dtSec / step.effectiveLapTimeSec) * cornerSpeedCurve * (1 - consistencyNoise) * launch;
+      (dtSec / step.effectiveLapTimeSec) *
+      cornerSpeedCurve *
+      (1 - consistencyNoise) *
+      launch *
+      incPace;
 
     // Safety Car bunching logic: trailing cars close smoothly while keeping realistic ~1.1s spacing
     if (state.flag === 'SC' && car.position > 1) {
       const ahead = ordered[car.position - 2];
-      const gap = (ahead.totalProgress - car.totalProgress) * refLap;
-      if (gap > 1.6) {
-        progressDelta *= 1.12;
-      } else if (gap < 0.95) {
-        progressDelta *= 0.86;
+      if (!ahead.dnf) {
+        const gap = (ahead.totalProgress - car.totalProgress) * refLap;
+        if (gap > 1.6) {
+          progressDelta *= 1.12;
+        } else if (gap < 0.95) {
+          progressDelta *= 0.86;
+        }
       }
     }
 
-    // Overtaking / Blocking physics against car directly ahead (realistic minimum physical clearance)
-    if (car.position === 1 || state.flag !== 'GREEN') car.passTargetId = undefined;
-    if (car.position > 1 && state.flag === 'GREEN') {
+    // Overtaking / Blocking & Realistic Wheel-to-Wheel Collision Risk
+    let hadIncidentThisTick = false;
+    if (car.position === 1 || state.flag !== 'GREEN' || car.incident) car.passTargetId = undefined;
+    if (car.position > 1 && state.flag === 'GREEN' && !car.incident) {
       const ahead = ordered[car.position - 2];
-      if (!ahead.inPitLane && !ahead.finished) {
-        // Closest a car follows another, in metres of the 3D world where cars are drawn at real
-        // size (~2.5 car lengths centre to centre). As a fixed lap fraction it came out at ~7 m
-        // on screen: cars sat almost on each other's gearbox.
-        // Opening seconds: the pack runs nose-to-tail into turn 1, then spreads to normal gaps.
-        const sinceStart = state.lightsOutAt === undefined ? Infinity : state.elapsedTime - state.lightsOutAt;
-        const followM = MIN_FOLLOW_M_START + (MIN_FOLLOW_M - MIN_FOLLOW_M_START) * Math.min(1, Math.max(0, (sinceStart - 10) / 15));
-        const minFollowProgress = followM / worldTrackLengthM(circuit);
-        // A committed move ends once the order changed (done) or someone else is now ahead.
+      if (!ahead.inPitLane && !ahead.finished && !ahead.dnf) {
+        const followM =
+          MIN_FOLLOW_M_START +
+          (MIN_FOLLOW_M - MIN_FOLLOW_M_START) * Math.min(1, Math.max(0, (sinceStartSec - 10) / 15));
+        const minFollowProgress = followM / worldLenM;
         if (car.passTargetId && car.passTargetId !== ahead.driverId) car.passTargetId = undefined;
         if (car.passTargetId) {
           car.passTimer = (car.passTimer ?? 0) + dtSec;
@@ -635,21 +727,13 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             0.05,
             Math.min(0.95, circuit.overtakingFactor * 0.55 + paceAdv * 0.25 + overtakeBonus)
           );
-          // Scale probability cleanly with dtSec so 1x, 2x, 4x, and 16x have identical overtaking dynamics
           const stepPassChance = 1 - Math.pow(1 - basePassRate, Math.max(0.02, dtSec) / 0.05);
-          // Only a car that is actually quicker right now can launch a move; otherwise two
-          // evenly matched cars would swap places back and forth.
           if (paceAdv <= 0 || rng.next() > stepPassChance) {
-            // Hold the following gap behind the car ahead (dirty air). Lifting to no less than
-            // 80 % pace instead of stopping dead keeps the motion smooth if the gap was undercut
-            // (e.g. right after being overtaken).
             progressDelta = Math.max(
               progressDelta * 0.8,
               Math.min(progressDelta, ahead.totalProgress - minFollowProgress - car.totalProgress)
             );
           } else {
-            // Committed: the move plays out over the next ticks instead of being re-rolled
-            // (and possibly cancelled) every 50 ms while the cars are alongside.
             car.passTargetId = ahead.driverId;
             car.passTimer = 0;
           }
@@ -665,6 +749,102 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             });
           }
         }
+
+        // Wheel-to-wheel collision check when genuinely battling closely (active pass or Turn-1 funnel)
+        const gapM = (ahead.totalProgress - car.totalProgress) * worldLenM;
+        const battlingClosely =
+          launch > 0.45 &&
+          gapM >= -2 &&
+          gapM < (car.passTargetId === ahead.driverId ? 12.5 : 9.5) &&
+          (car.passTargetId === ahead.driverId || (sinceStartSec >= 2.5 && sinceStartSec <= 24));
+
+        if (battlingClosely) {
+          const aheadDriver = findDriver(state.roster, ahead.driverId);
+          const contact = evaluateWheelToWheelContact({
+            attacker: car,
+            defender: ahead,
+            attackerDriver: driver,
+            defenderDriver: aheadDriver,
+            circuit,
+            point,
+            trackWetness: state.trackWetness,
+            elapsedTime: state.elapsedTime,
+            sinceStartSec,
+            dtSec,
+            rng,
+            activeDnfCount,
+          });
+          if (contact) {
+            hadIncidentThisTick = true;
+            car.incident = contact.attackerIncident;
+            car.damage = Math.min(100, (car.damage ?? 0) + contact.attackerDamageAdd);
+            car.tyreMechanicalDeg = Math.min(100, car.tyreMechanicalDeg + contact.attackerWearAdd);
+            car.tyreWear = Math.min(100, car.tyreMechanicalDeg + car.tyreThermalDeg);
+            car.incidentCooldownUntil = state.elapsedTime + INCIDENT_COOLDOWN_SEC;
+            car.passTargetId = undefined;
+            if (contact.attackerDnf) {
+              car.dnf = true;
+              activeDnfCount++;
+            }
+
+            if (contact.defenderIncident) {
+              ahead.incident = contact.defenderIncident;
+              ahead.damage = Math.min(100, (ahead.damage ?? 0) + contact.defenderDamageAdd);
+              ahead.tyreMechanicalDeg = Math.min(100, ahead.tyreMechanicalDeg + contact.defenderWearAdd);
+              ahead.tyreWear = Math.min(100, ahead.tyreMechanicalDeg + ahead.tyreThermalDeg);
+              ahead.incidentCooldownUntil = state.elapsedTime + INCIDENT_COOLDOWN_SEC;
+              ahead.passTargetId = undefined;
+              if (contact.defenderDnf) {
+                ahead.dnf = true;
+                activeDnfCount++;
+              }
+            }
+
+            addEvent(state, {
+              type: 'INCIDENT',
+              severity: contact.severity,
+              title: contact.title,
+              message: contact.message,
+              driverCode: car.code,
+            });
+            deployCrashNeutralization(contact.deployFlag, contact.title);
+          }
+        }
+      }
+    }
+
+    // Solo mistake check (lockups, aquaplaning on slicks in rain, cliff-tyre barrier crashes)
+    if (!hadIncidentThisTick && !car.incident && !car.dnf && state.flag === 'GREEN' && sinceStartSec > 12) {
+      const solo = evaluateSoloMistake({
+        car,
+        driver,
+        circuit,
+        point,
+        trackWetness: state.trackWetness,
+        elapsedTime: state.elapsedTime,
+        dtSec,
+        rng,
+        activeDnfCount,
+      });
+      if (solo) {
+        car.incident = solo.incident;
+        car.damage = Math.min(100, (car.damage ?? 0) + solo.damageAdd);
+        car.tyreMechanicalDeg = Math.min(100, car.tyreMechanicalDeg + solo.wearAdd);
+        car.tyreWear = Math.min(100, car.tyreMechanicalDeg + car.tyreThermalDeg);
+        car.incidentCooldownUntil = state.elapsedTime + INCIDENT_COOLDOWN_SEC;
+        car.passTargetId = undefined;
+        if (solo.dnf) {
+          car.dnf = true;
+          activeDnfCount++;
+        }
+        addEvent(state, {
+          type: 'INCIDENT',
+          severity: solo.severity,
+          title: solo.title,
+          message: solo.message,
+          driverCode: car.code,
+        });
+        deployCrashNeutralization(solo.deployFlag, solo.title);
       }
     }
 
@@ -673,9 +853,9 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
     car.totalTime += dtSec;
     car.currentLapTime += dtSec;
-    car.speedKmh = step.speedKmh * launch;
+    car.speedKmh = step.speedKmh * launch * incPace;
     car.activeAero = step.activeAero;
-    car.overrideActive = step.overrideActive;
+    car.overrideActive = step.overrideActive && !car.incident;
     car.tyreMechanicalDeg = Math.min(100, car.tyreMechanicalDeg + step.mechWearDelta);
     car.tyreThermalDeg = Math.min(100, car.tyreThermalDeg + step.thermalWearDelta);
     car.tyreWear = Math.min(100, car.tyreMechanicalDeg + car.tyreThermalDeg);
@@ -684,16 +864,18 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     car.fuelKg = Math.max(0.5, car.fuelKg - step.fuelDeltaKg);
 
     // Pit entry check near start/finish straight
-    if (car.strategy.pitRequested && car.lapProgress >= 0.94 && car.lap < state.totalLaps) {
+    if (car.strategy.pitRequested && car.lapProgress >= 0.94 && car.lap < state.totalLaps && !car.dnf) {
       car.inPitLane = true;
       const doubleStackPenalty = activePitTeams.has(car.teamId) ? 3.2 : 0;
+      const wingRepairPenalty = (car.damage ?? 0) >= 15 ? WING_REPAIR_EXTRA_SEC : 0;
       activePitTeams.add(car.teamId);
       const pitVariance = rng.gaussian() * 0.35;
       const flagFactor = state.flag === 'SC' ? 0.55 : state.flag === 'VSC' ? 0.7 : 1.0;
-      // Stationary + pit lane delta
+      // Stationary + pit lane delta + front wing replacement if damaged
       car.pitTimer = Math.max(
         7.5,
-        (circuit.pitLaneLossSec * 0.72 + team.pitCrewTime + pitVariance + doubleStackPenalty) * flagFactor
+        (circuit.pitLaneLossSec * 0.72 + team.pitCrewTime + pitVariance + doubleStackPenalty + wingRepairPenalty) *
+          flagFactor
       );
       if (doubleStackPenalty > 0 && car.isPlayer) {
         addEvent(state, {
@@ -701,6 +883,15 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           severity: 'warning',
           title: `Doble Parada — ${car.code}`,
           message: `Espera en boxes (+${doubleStackPenalty.toFixed(1)}s) por compañero en garaje.`,
+          driverCode: car.code,
+        });
+      }
+      if (wingRepairPenalty > 0 && car.isPlayer) {
+        addEvent(state, {
+          type: 'RADIO',
+          severity: 'warning',
+          title: `Cambio de Morro — ${car.code}`,
+          message: `Los mecánicos reemplazan el alerón delantero dañado (+${WING_REPAIR_EXTRA_SEC.toFixed(1)}s).`,
           driverCode: car.code,
         });
       }
@@ -753,7 +944,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     }
   }
 
-  // 4. Advance Race Lap & Safety Car Logic
+  // 4. Advance Race Lap & Safety Car Countdown
   if (leaderLap > state.currentLap) {
     state.currentLap = leaderLap;
 
@@ -769,45 +960,46 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         });
       }
     } else if (state.currentLap >= 3 && state.currentLap <= state.totalLaps - 4) {
-      // Dynamic SC / VSC probability (higher in rain or Monaco)
-      const incidentProb =
-        0.022 + (state.trackWetness > 25 ? 0.035 : 0) + (circuit.id === 'monaco' ? 0.03 : 0);
-      const roll = rng.next();
-      if (roll < incidentProb * 0.55) {
-        state.flag = 'SC';
-        state.scLapsRemaining = 3;
-        addEvent(state, {
-          type: 'RACE_CONTROL',
-          severity: 'critical',
-          title: 'SAFETY CAR DESPLEGADO',
-          message: 'Incidente en pista. Ventana de parada gratuita (~48% menos pérdida en boxes).',
-        });
-      } else if (roll < incidentProb) {
+      // Rare debris/mechanical VSC fallback (most SC/VSCs now come directly from real on-track crashes)
+      const debrisProb = 0.006 + (state.trackWetness > 30 ? 0.008 : 0);
+      if (rng.next() < debrisProb) {
         state.flag = 'VSC';
         state.scLapsRemaining = 2;
         addEvent(state, {
           type: 'RACE_CONTROL',
           severity: 'warning',
           title: 'VIRTUAL SAFETY CAR (VSC)',
-          message: 'Delta obligatorio activo. Oportunidad táctica de parada reducida.',
+          message: 'Restos de fibra de carbono en pista. Delta obligatorio activo.',
         });
       }
     }
   }
 
   // 5. Re-sort standings & check race completion
-  state.cars.sort((a, b) => b.totalProgress - a.totalProgress);
+  state.cars.sort(compareCarsClassification);
   const newLeader = state.cars[0];
   state.cars.forEach((car, idx) => {
     car.position = idx + 1;
-    car.gapToLeader = Math.max(0, (newLeader.totalProgress - car.totalProgress) * refLap);
-    car.interval =
-      idx === 0 ? 0 : Math.max(0, (state.cars[idx - 1].totalProgress - car.totalProgress) * refLap);
+    if (car.dnf) {
+      car.gapToLeader = 0;
+      car.interval = 0;
+    } else {
+      car.gapToLeader = Math.max(0, (newLeader.totalProgress - car.totalProgress) * refLap);
+      car.interval =
+        idx === 0 || state.cars[idx - 1].dnf
+          ? 0
+          : Math.max(0, (state.cars[idx - 1].totalProgress - car.totalProgress) * refLap);
+    }
   });
 
-  if (state.cars.every((c) => c.finished) || (newLeader.finished && state.cars.filter((c) => c.finished).length >= 16)) {
+  const activeCount = state.cars.filter((c) => !c.dnf).length;
+  const finishedCount = state.cars.filter((c) => c.finished).length;
+  if (
+    state.cars.every((c) => c.finished || c.dnf) ||
+    (newLeader.finished && finishedCount >= Math.max(1, Math.floor(activeCount * 0.8)))
+  ) {
     state.cars.forEach((c) => {
-      c.finished = true;
+      if (!c.dnf) c.finished = true;
     });
     state.status = 'FINISHED';
     addEvent(state, {

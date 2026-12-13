@@ -30,7 +30,7 @@ function post(msg: SimOutbound): void {
 function discreteSignature(state: RaceState): string {
   let order = '';
   for (const c of state.cars) order += c.code;
-  return `${state.status}|${state.currentLap}|${state.flag}|${state.weather}|${state.events.length}|${order}`;
+  return `${state.status}|${state.currentLap}|${state.flag}|${state.weather}|${state.events.length}|${state.events[0]?.id ?? ''}|${order}`;
 }
 
 function postSnapshot(): void {

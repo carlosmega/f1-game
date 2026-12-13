@@ -223,6 +223,32 @@ export function TacticalMap2D({
 
           nextHitBoxes.push({ driverId: car.driverId, x: p.sx, y: p.sy });
 
+          if (car.dnf) {
+            // Parked crash hazard marker off-track
+            ctx.save();
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 2.2;
+            const r = 5.5;
+            ctx.beginPath();
+            ctx.moveTo(p.sx - r, p.sy - r);
+            ctx.lineTo(p.sx + r, p.sy + r);
+            ctx.moveTo(p.sx + r, p.sy - r);
+            ctx.lineTo(p.sx - r, p.sy + r);
+            ctx.stroke();
+            ctx.restore();
+            continue;
+          }
+
+          // Active incident / wing damage warning pulse
+          if (car.incident || (car.damage ?? 0) >= 20) {
+            const pulse = 1 + Math.sin(timeMs * 0.012) * 0.22;
+            ctx.beginPath();
+            ctx.arc(p.sx, p.sy, (radius + 5.5) * pulse, 0, Math.PI * 2);
+            ctx.strokeStyle = car.incident ? 'rgba(239, 68, 68, 0.85)' : 'rgba(245, 158, 11, 0.72)';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+
           // Override halo
           if (car.overrideActive) {
             ctx.beginPath();

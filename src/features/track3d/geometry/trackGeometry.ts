@@ -54,7 +54,7 @@ export function buildTrackStripGeometry(
     normals.push(0, 1, 0, 0, 1, 0);
     uvs.push(0, v, uTilesAcross, v);
     if (applyBrakingTint) {
-      const shade = 1.0 - s.brakingWeight * 0.2;
+      const shade = 1.0 - s.brakingWeight * 0.1;
       colors.push(shade, shade, shade, shade, shade, shade);
     }
 
@@ -230,6 +230,19 @@ export function build3DBeveledKerbGeometry(
   return geo;
 }
 
+/** Nearest sample at a loop distance (binary search on arcDist). */
+function sampleAtDistance(samples: HighResTrackSample[], loop: number, dist: number): HighResTrackSample {
+  const d = ((dist % loop) + loop) % loop;
+  let lo = 0;
+  let hi = samples.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (samples[mid].arcDist <= d) lo = mid;
+    else hi = mid - 1;
+  }
+  return samples[lo];
+}
+
 /**
  * Builds an authentic apex-hugging rubberized F1 racing groove that sweeps wide on entry,
  * kisses the inside apex kerb where the 20 cars drive, and drifts wide on corner exit.
@@ -255,8 +268,9 @@ export function buildApexRacingGrooveGeometry(
   for (let i = 0; i <= n; i++) {
     const idx = i % n;
     const s = samples[idx];
-    const ahead = samples[(idx + 7) % n];
-    const behind = samples[(idx - 6 + n) % n];
+    // Look ~14 m ahead / ~12 m behind by distance (samples may be densified in corners).
+    const ahead = sampleAtDistance(samples, totalLoopDist, s.arcDist + 14);
+    const behind = sampleAtDistance(samples, totalLoopDist, s.arcDist - 12);
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
 

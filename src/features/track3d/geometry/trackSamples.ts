@@ -326,6 +326,63 @@ export function sampleHighResPose(samples: HighResTrackSample[], progress: numbe
   };
 }
 
+/**
+ * Denser copy of the track samples for building meshes: each segment is split so the path
+ * turns at most `maxTurnRad` per segment (straights stay untouched). The 960 sim samples turn
+ * up to ~14° per segment in hairpins, which showed as visible facets ("square" corners) on
+ * asphalt edges, kerbs and walls 5–7 m out from the centreline. Positions and heading come from
+ * the same Catmull-Rom as `sampleHighResPose`; every other field is interpolated linearly.
+ */
+export function densifyTrackSamples(
+  samples: HighResTrackSample[],
+  maxTurnRad = (2 * Math.PI) / 180,
+  maxSubdivisions = 16
+): HighResTrackSample[] {
+  const n = samples.length;
+  if (n < 4) return samples;
+  const totalLoopDist =
+    samples[n - 1].arcDist + Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z);
+  // Use the Catmull-Rom tangent for every vertex (also the original ones): the stored per-sample
+  // heading comes from a coarser estimate and can differ by a few degrees, which would kink edges.
+  const crHeading = samples.map((_, i) => sampleHighResPose(samples, i / n).heading);
+  const out: HighResTrackSample[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = samples[i];
+    const b = samples[(i + 1) % n];
+    const h0 = crHeading[i];
+    out.push({ ...a, heading: h0, rx: -Math.cos(h0), rz: Math.sin(h0) });
+    const h1 = crHeading[(i + 1) % n];
+    // Measure through the midpoint too: the spline tangent can swing inside a segment.
+    const hm = sampleHighResPose(samples, (i + 0.5) / n).heading;
+    const turn =
+      Math.abs(Math.atan2(Math.sin(hm - h0), Math.cos(hm - h0))) +
+      Math.abs(Math.atan2(Math.sin(h1 - hm), Math.cos(h1 - hm)));
+    const sub = Math.min(maxSubdivisions, Math.ceil(turn / maxTurnRad));
+    if (sub <= 1) continue;
+    const bArc = i === n - 1 ? totalLoopDist : b.arcDist;
+    for (let j = 1; j < sub; j++) {
+      const t = j / sub;
+      const s = { ...a } as HighResTrackSample;
+      const rec = s as unknown as Record<string, number>;
+      const ra = a as unknown as Record<string, number>;
+      const rb = b as unknown as Record<string, number>;
+      for (const key of Object.keys(rec)) {
+        if (typeof ra[key] === 'number' && typeof rb[key] === 'number') rec[key] = ra[key] + (rb[key] - ra[key]) * t;
+      }
+      const pose = sampleHighResPose(samples, (i + t) / n);
+      s.x = pose.x;
+      s.y = pose.y;
+      s.z = pose.z;
+      s.heading = pose.heading;
+      s.rx = pose.rx;
+      s.rz = pose.rz;
+      s.arcDist = a.arcDist + (bArc - a.arcDist) * t;
+      out.push(s);
+    }
+  }
+  return out;
+}
+
 export function clampLateralOffset(s: HighResTrackSample, offset: number): number {
   if (offset > 0) return Math.min(offset, s.maxRightOffset);
   if (offset < 0) return Math.max(offset, -s.maxLeftOffset);

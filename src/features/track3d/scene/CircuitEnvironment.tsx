@@ -4,7 +4,12 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { CircuitDefinition } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
-import { type HighResTrackSample, sampleHighResPose, clampLateralOffset } from '../geometry/trackSamples';
+import {
+  type HighResTrackSample,
+  sampleHighResPose,
+  clampLateralOffset,
+  densifyTrackSamples,
+} from '../geometry/trackSamples';
 import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildOrganicEmbankmentGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
 import { getRacingGrooveTexture, getAstroturfTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
@@ -38,6 +43,8 @@ export function CircuitEnvironment({
   // Dynamic organic track cross-section strips + 3D beveled kerbs + 3D solid walls + sculpted terrain embankments
   const geometries = useMemo(() => {
     if (samples.length < 4) return null;
+    // Meshes use a corner-densified copy (≤2° turn per segment) so edges, kerbs and walls stay round.
+    const meshSamples = densifyTrackSamples(samples);
 
     const archCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-gantryHalfSpan, -0.4, 0),
@@ -53,12 +60,12 @@ export function CircuitEnvironment({
 
     if (isStreet) {
       return {
-        asphalt: buildTrackStripGeometry(samples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, false, true, true),
-        groove: buildApexRacingGrooveGeometry(samples, 1.75, 1.85, 0.088, 12.0),
-        whiteLineL: buildTrackStripGeometry(samples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
-        whiteLineR: buildTrackStripGeometry(samples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
+        asphalt: buildTrackStripGeometry(meshSamples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, false, true, true),
+        groove: buildApexRacingGrooveGeometry(meshSamples, 1.75, 1.85, 0.088, 12.0),
+        whiteLineL: buildTrackStripGeometry(meshSamples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
+        whiteLineR: buildTrackStripGeometry(meshSamples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
         shoulderL: buildDynamicBandGeometry(
-          samples,
+          meshSamples,
           -1,
           () => 4.2,
           (s) => s.wallOffL,
@@ -68,7 +75,7 @@ export function CircuitEnvironment({
           4.0
         ),
         shoulderR: buildDynamicBandGeometry(
-          samples,
+          meshSamples,
           1,
           () => 4.2,
           (s) => s.wallOffR,
@@ -77,8 +84,8 @@ export function CircuitEnvironment({
           8.0,
           4.0
         ),
-        kerbL: build3DBeveledKerbGeometry(samples, -1, 4.2, 5.12, 2.6),
-        kerbR: build3DBeveledKerbGeometry(samples, 1, 4.2, 5.12, 2.6),
+        kerbL: build3DBeveledKerbGeometry(meshSamples, -1, 4.2, 5.12, 2.6),
+        kerbR: build3DBeveledKerbGeometry(meshSamples, 1, 4.2, 5.12, 2.6),
         astroturfL: null as THREE.BufferGeometry | null,
         astroturfR: null as THREE.BufferGeometry | null,
         runoffL: null as THREE.BufferGeometry | null,
@@ -87,29 +94,29 @@ export function CircuitEnvironment({
         gravelR: null as THREE.BufferGeometry | null,
         vergeGrassL: null as THREE.BufferGeometry | null,
         vergeGrassR: null as THREE.BufferGeometry | null,
-        wallL: build3DProfiledWallGeometry(samples, -1, -0.06, 1.24, 0.56, 34.0),
-        wallR: build3DProfiledWallGeometry(samples, 1, -0.06, 1.24, 0.56, 34.0),
-        embankL: buildOrganicEmbankmentGeometry(samples, -1, true, -0.34),
-        embankR: buildOrganicEmbankmentGeometry(samples, 1, true, -0.34),
+        wallL: build3DProfiledWallGeometry(meshSamples, -1, -0.06, 1.24, 0.56, 34.0),
+        wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.24, 0.56, 34.0),
+        embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, true, -0.34),
+        embankR: buildOrganicEmbankmentGeometry(meshSamples, 1, true, -0.34),
         archTube,
         archBanner,
       };
     }
 
     return {
-      asphalt: buildTrackStripGeometry(samples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, false, true, true),
-      groove: buildApexRacingGrooveGeometry(samples, 2.05, 2.45, 0.088, 12.0),
-      whiteLineL: buildTrackStripGeometry(samples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
-      whiteLineR: buildTrackStripGeometry(samples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
-      shoulderL: buildTrackStripGeometry(samples, -6.12, -5.0, 0.044, 0.072, 8.0, 1),
-      shoulderR: buildTrackStripGeometry(samples, 5.0, 6.12, 0.072, 0.044, 8.0, 1),
-      kerbL: build3DBeveledKerbGeometry(samples, -1, 5.0, 6.16, 2.8),
-      kerbR: build3DBeveledKerbGeometry(samples, 1, 5.0, 6.16, 2.8),
-      astroturfL: buildTrackStripGeometry(samples, -7.18, -6.14, 0.048, 0.056, 6.0, 1, true),
-      astroturfR: buildTrackStripGeometry(samples, 6.14, 7.18, 0.056, 0.048, 6.0, 1, true),
+      asphalt: buildTrackStripGeometry(meshSamples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, false, true, true),
+      groove: buildApexRacingGrooveGeometry(meshSamples, 2.05, 2.45, 0.088, 12.0),
+      whiteLineL: buildTrackStripGeometry(meshSamples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
+      whiteLineR: buildTrackStripGeometry(meshSamples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
+      shoulderL: buildTrackStripGeometry(meshSamples, -6.12, -5.0, 0.044, 0.072, 8.0, 1),
+      shoulderR: buildTrackStripGeometry(meshSamples, 5.0, 6.12, 0.072, 0.044, 8.0, 1),
+      kerbL: build3DBeveledKerbGeometry(meshSamples, -1, 5.0, 6.16, 2.8),
+      kerbR: build3DBeveledKerbGeometry(meshSamples, 1, 5.0, 6.16, 2.8),
+      astroturfL: buildTrackStripGeometry(meshSamples, -7.18, -6.14, 0.048, 0.056, 6.0, 1, true),
+      astroturfR: buildTrackStripGeometry(meshSamples, 6.14, 7.18, 0.056, 0.048, 6.0, 1, true),
       // Dynamic FIA painted tarmac runoff: narrow on straights, sweeping wide on outside of corners
       runoffL: buildDynamicBandGeometry(
-        samples,
+        meshSamples,
         -1,
         () => 6.1,
         (s) => s.runoffEndL,
@@ -119,7 +126,7 @@ export function CircuitEnvironment({
         4.5
       ),
       runoffR: buildDynamicBandGeometry(
-        samples,
+        meshSamples,
         1,
         () => 6.1,
         (s) => s.runoffEndR,
@@ -130,7 +137,7 @@ export function CircuitEnvironment({
       ),
       // Dynamic photographic gravel traps: ONLY bloom organically on outside of braking zones & corners!
       gravelL: buildDynamicBandGeometry(
-        samples,
+        meshSamples,
         -1,
         (s) => s.runoffEndL,
         (s) => s.gravelEndL,
@@ -141,7 +148,7 @@ export function CircuitEnvironment({
         0.22
       ),
       gravelR: buildDynamicBandGeometry(
-        samples,
+        meshSamples,
         1,
         (s) => s.runoffEndR,
         (s) => s.gravelEndR,
@@ -153,7 +160,7 @@ export function CircuitEnvironment({
       ),
       // Lush photographic grass infield/outfield apron connecting narrow straight edges to the 3D barriers!
       vergeGrassL: buildDynamicBandGeometry(
-        samples,
+        meshSamples,
         -1,
         (s) => s.gravelEndL,
         (s) => s.wallOffL + 0.25,
@@ -164,7 +171,7 @@ export function CircuitEnvironment({
         0.06
       ),
       vergeGrassR: buildDynamicBandGeometry(
-        samples,
+        meshSamples,
         1,
         (s) => s.gravelEndR,
         (s) => s.wallOffR + 0.25,
@@ -174,10 +181,10 @@ export function CircuitEnvironment({
         14.0,
         0.06
       ),
-      wallL: build3DProfiledWallGeometry(samples, -1, -0.06, 1.18, 0.6, 36.0),
-      wallR: build3DProfiledWallGeometry(samples, 1, -0.06, 1.18, 0.6, 36.0),
-      embankL: buildOrganicEmbankmentGeometry(samples, -1, false, -0.34),
-      embankR: buildOrganicEmbankmentGeometry(samples, 1, false, -0.34),
+      wallL: build3DProfiledWallGeometry(meshSamples, -1, -0.06, 1.18, 0.6, 36.0),
+      wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.18, 0.6, 36.0),
+      embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, false, -0.34),
+      embankR: buildOrganicEmbankmentGeometry(meshSamples, 1, false, -0.34),
       archTube,
       archBanner,
     };
@@ -585,7 +592,7 @@ export function CircuitEnvironment({
 
       {/* Apex-Hugging Rubberized Dark Racing Groove */}
       <mesh geometry={geometries.groove}>
-        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.76} />
+        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.32} />
       </mesh>
 
       {/* Crisp Painted FIA White Track-Limit Boundary Lines */}

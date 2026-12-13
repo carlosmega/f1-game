@@ -1,4 +1,5 @@
-import { getCircuitById, getTrackPointAt, worldTrackLengthM } from '../circuits/circuits';
+import { getCircuitById, getTrackPointAt, gridSlotProgress, worldTrackLengthM } from '../circuits/circuits';
+import { launchPaceFactor, rollLaunchTraits, rollStartTiming } from './start';
 import { COMPOUND_SPECS, evaluateCarPhysicsTick } from '../physics/physics';
 import { SeededRNG } from '../rng';
 import { findDriver, findTeam, normalizeRoster } from '../roster/roster';
@@ -17,6 +18,8 @@ import type {
 
 /** Closest following distance, centre to centre, in metres of the 3D world (~2.5 car lengths). */
 const MIN_FOLLOW_M = 13;
+/** Following distance right after the start, when the field is bunched up into turn 1. */
+const MIN_FOLLOW_M_START = 8;
 /** A move that hasn't completed in this many seconds is abandoned (the car drops back). */
 const PASS_MAX_SEC = 6;
 
@@ -143,8 +146,8 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     const aiPlan = buildAiPitPlan(circuit, compound, rng);
     const spec = COMPOUND_SPECS[compound];
     const startTemp = (spec.optTempMin + spec.optTempMax) * 0.5 - 4;
-    // Authentic F1 2x2 staggered starting grid spacing (~0.0052 lap per slot = clean separation)
-    const gridOffset = idx * 0.0052;
+    // 2x2 staggered grid: 8 m between consecutive slots (16 m per row on each side), as in F1.
+    const gridOffset = gridSlotProgress(circuit, idx);
 
     return {
       driverId: driver.id,
@@ -204,6 +207,14 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     };
   });
 
+  // Start sequence: when the lights go out and how each driver gets away. Rolled after
+  // everything else so the rest of the race set-up keeps its random draws.
+  const startTiming = rollStartTiming(rng);
+  for (const car of cars) {
+    const driver = findDriver(roster, car.driverId);
+    Object.assign(car, rollLaunchTraits(rng, driver.consistency, startWeather !== 'DRY'));
+  }
+
   const initialEvents: RaceEventLog[] = [
     {
       id: `evt-start-${seed}`,
@@ -243,6 +254,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     cars,
     events: initialEvents,
     pitProjections: {},
+    lightsOutAt: startTiming.lightsOutAt,
     status: 'PRE_RACE',
     seed,
     roster,
@@ -501,6 +513,18 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
   for (const car of ordered) {
     if (car.finished) continue;
 
+    // Standing start: on the grid until the lights go out and this driver reacts, then a
+    // launch ramp from standstill. Race time starts counting at lights out, as in F1.
+    const launch = launchPaceFactor(state.elapsedTime, state.lightsOutAt, car);
+    if (launch === 0) {
+      car.speedKmh = 0;
+      if (state.lightsOutAt !== undefined && state.elapsedTime >= state.lightsOutAt) {
+        car.totalTime += dtSec;
+        car.currentLapTime += dtSec;
+      }
+      continue;
+    }
+
     updateAiStrategy(car, state, circuit, rng);
 
     const team = findTeam(state.roster, car.teamId);
@@ -567,7 +591,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     const cornerSpeedCurve = point.isStraight
       ? 1.15
       : Math.max(0.68, 0.94 - point.curvature * 0.28);
-    let progressDelta = (dtSec / step.effectiveLapTimeSec) * cornerSpeedCurve * (1 - consistencyNoise);
+    let progressDelta =
+      (dtSec / step.effectiveLapTimeSec) * cornerSpeedCurve * (1 - consistencyNoise) * launch;
 
     // Safety Car bunching logic: trailing cars close smoothly while keeping realistic ~1.1s spacing
     if (state.flag === 'SC' && car.position > 1) {
@@ -588,7 +613,10 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         // Closest a car follows another, in metres of the 3D world where cars are drawn at real
         // size (~2.5 car lengths centre to centre). As a fixed lap fraction it came out at ~7 m
         // on screen: cars sat almost on each other's gearbox.
-        const minFollowProgress = MIN_FOLLOW_M / worldTrackLengthM(circuit);
+        // Opening seconds: the pack runs nose-to-tail into turn 1, then spreads to normal gaps.
+        const sinceStart = state.lightsOutAt === undefined ? Infinity : state.elapsedTime - state.lightsOutAt;
+        const followM = MIN_FOLLOW_M_START + (MIN_FOLLOW_M - MIN_FOLLOW_M_START) * Math.min(1, Math.max(0, (sinceStart - 10) / 15));
+        const minFollowProgress = followM / worldTrackLengthM(circuit);
         // A committed move ends once the order changed (done) or someone else is now ahead.
         if (car.passTargetId && car.passTargetId !== ahead.driverId) car.passTargetId = undefined;
         if (car.passTargetId) {
@@ -645,7 +673,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
     car.totalTime += dtSec;
     car.currentLapTime += dtSec;
-    car.speedKmh = step.speedKmh;
+    car.speedKmh = step.speedKmh * launch;
     car.activeAero = step.activeAero;
     car.overrideActive = step.overrideActive;
     car.tyreMechanicalDeg = Math.min(100, car.tyreMechanicalDeg + step.mechWearDelta);

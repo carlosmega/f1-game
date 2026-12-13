@@ -27,6 +27,10 @@ export interface CarState {
   passTargetId?: string;
   /** Seconds the current overtake has been in progress. */
   passTimer?: number;
+  /** Standing start: seconds from lights out until this car moves. */
+  reactionSec?: number;
+  /** Standing start: launch quality (1 = clean, < 0.8 = wheelspin). */
+  launchGrip?: number;
   code: string;
   name: string;
   number: number;
@@ -140,6 +144,8 @@ export interface RaceState {
   cars: CarState[];
   events: RaceEventLog[];
   pitProjections: Record<string, PitExitProjection>;
+  /** Race clock (s) when the five start lights go out; undefined = race already under way. */
+  lightsOutAt?: number;
   status: 'PRE_RACE' | 'RACING' | 'FINISHED';
   seed: number;
   /** Teams & drivers of this race. Stored with the state so saved races keep their own roster. */

@@ -232,6 +232,14 @@ export function worldTrackLengthM(circuit: CircuitDefinition): number {
   return metres;
 }
 
+/** Distance between consecutive grid slots (staggered 2x2 grid: 16 m per row on each side). */
+export const GRID_SLOT_M = 8;
+
+/** Lap fraction behind the start line of grid slot `idx` (0 = pole). */
+export function gridSlotProgress(circuit: CircuitDefinition, idx: number): number {
+  return (idx * GRID_SLOT_M) / worldTrackLengthM(circuit);
+}
+
 export function getCircuitById(id: string): CircuitDefinition {
   return CIRCUITS.find((c) => c.id === id) ?? CIRCUITS[0];
 }

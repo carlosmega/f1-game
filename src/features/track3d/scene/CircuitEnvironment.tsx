@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { CircuitDefinition } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
+import { gridSlotProgress } from '../../../domain/circuits/circuits';
+import { startLightsLit } from '../../../domain/race/start';
 import {
   type HighResTrackSample,
   sampleHighResPose,
@@ -352,6 +354,8 @@ export function CircuitEnvironment({
   }, [barrierPosts]);
 
   const asphaltMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  /** The five start-light lenses on the start gantry, lit by the race's start sequence. */
+  const startLightMats = useRef<Array<THREE.MeshStandardMaterial | null>>([]);
   const rainInstRef = useRef<THREE.InstancedMesh | null>(null);
   const rainCount = 320;
 
@@ -370,6 +374,13 @@ export function CircuitEnvironment({
   useFrame((_, delta) => {
     const state = simClient.latestFrame;
     const wetness = state ? state.trackWetness / 100 : 0;
+
+    const lit =
+      state && state.status === 'RACING' ? startLightsLit(state.elapsedTime, state.lightsOutAt) : 0;
+    for (let i = 0; i < startLightMats.current.length; i++) {
+      const m = startLightMats.current[i];
+      if (m) m.emissiveIntensity = i < lit ? 6 : 0;
+    }
 
     if (asphaltMatRef.current) {
       asphaltMatRef.current.roughness = 0.82 - wetness * 0.64;
@@ -416,7 +427,8 @@ export function CircuitEnvironment({
   const gridSlots = useMemo(() => {
     const laneOffset = isStreet ? 1.5 : 1.75;
     return Array.from({ length: 20 }, (_, idx) => {
-      const prog = (((1 - 0.004 - idx * 0.0052) % 1) + 1) % 1;
+      // Same slot positions the sim uses, so every car sits in its own box.
+      const prog = (((1 - gridSlotProgress(circuit, idx)) % 1) + 1) % 1;
       const pose = sampleHighResPose(samples, prog);
       const lane = idx % 2 === 0 ? -laneOffset : laneOffset;
       return {
@@ -428,7 +440,7 @@ export function CircuitEnvironment({
         roll: pose.bankAngle,
       };
     });
-  }, [samples, isStreet]);
+  }, [samples, isStreet, circuit]);
 
   // Calibrated normal scales eliminate crawling specular shimmer when camera moves
   const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.24, 0.24), []);
@@ -642,15 +654,16 @@ export function CircuitEnvironment({
           position={[gs.x, gs.y, gs.z]}
           rotation={[gs.pitch, gs.heading, gs.roll, 'YXZ']}
         >
-          <mesh position={[0, 0, 1.35]} rotation={[-Math.PI / 2, 0, 0]}>
+          {/* Box marks just ahead of the car's nose (the group origin is the car centre). */}
+          <mesh position={[0, 0, 2.35]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[1.85, 0.14]} />
             <meshBasicMaterial color="#f8fafc" transparent opacity={0.82} />
           </mesh>
-          <mesh position={[-0.88, 0, 0.72]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[-0.88, 0, 1.65]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[0.1, 1.35]} />
             <meshBasicMaterial color="#f8fafc" transparent opacity={0.72} />
           </mesh>
-          <mesh position={[0.88, 0, 0.72]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[0.88, 0, 1.65]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[0.1, 1.35]} />
             <meshBasicMaterial color="#f8fafc" transparent opacity={0.72} />
           </mesh>
@@ -702,9 +715,12 @@ export function CircuitEnvironment({
                   <mesh position={[0, 0, 0.18]} rotation={[Math.PI / 2, 0, 0]}>
                     <cylinderGeometry args={[0.14, 0.14, 0.04, 12]} />
                     <meshStandardMaterial
-                      color="#ef4444"
-                      emissive="#ef4444"
-                      emissiveIntensity={1.8}
+                      ref={(m) => {
+                        startLightMats.current[lIdx] = m;
+                      }}
+                      color="#3a0d0d"
+                      emissive="#ff2a2a"
+                      emissiveIntensity={0}
                       toneMapped={false}
                     />
                   </mesh>

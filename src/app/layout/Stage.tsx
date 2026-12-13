@@ -3,6 +3,7 @@ import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
 import { TimingTower } from '../../features/race-hud/TimingTower';
+import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
 import { TrackScene3D } from '../../features/track3d/TrackScene3D';
 import {
@@ -180,6 +181,7 @@ export function Stage() {
       </section>
       <TowerOverlay />
       {status === 'PRE_RACE' && <PreRaceBanner />}
+      {status === 'RACING' && <StartLightsOverlay simClient={getSimClient()} />}
       {status === 'FINISHED' && <FinishBanner />}
       <PitWall />
     </main>

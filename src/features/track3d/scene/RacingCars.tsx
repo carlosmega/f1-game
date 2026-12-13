@@ -9,8 +9,13 @@ import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
+import { solveTrafficLanes, type TrafficCar } from '../geometry/trafficLanes';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
+
+/** Visual car footprint (RB22 model × CAR_SCALE), used to keep cars from overlapping. */
+const CAR_LENGTH_M = 5.5 * CAR_SCALE;
+const CAR_WIDTH_M = 2.0 * CAR_SCALE;
 
 interface RB22LodMeshEntry {
   key: string;
@@ -183,6 +188,9 @@ export function RacingCarsRB22Instanced({
   const yawMapRef = useRef(new Map<string, number>());
   /** Per car: (lane, lap progress) of the previous frame, for the travel direction. */
   const prevLaneProgRef = useRef(new Map<string, THREE.Vector2>());
+  const sideMapRef = useRef(new Map<string, number>());
+  const progsRef = useRef<number[]>([]);
+  const trafficRef = useRef<TrafficCar[]>([]);
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
@@ -254,7 +262,8 @@ export function RacingCarsRB22Instanced({
     const pitLane = isStreet ? 4.85 : 6.4;
     const gridLane = isStreet ? 1.5 : 1.75;
     const maxApexLane = isStreet ? 2.15 : 2.95;
-    const maxPassLane = isStreet ? 2.55 : 3.4;
+    // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
+    const maxPassLane = isStreet ? 3.3 : 4.1;
     const apexGain = isStreet ? 62 : 82;
 
     const computeApexLane = (prog: number) => {
@@ -265,11 +274,43 @@ export function RacingCarsRB22Instanced({
       return Math.max(-maxApexLane, Math.min(maxApexLane, blend * apexGain));
     };
 
+    // Pass 1: where each car is and which lane it wants (grid slot, pit lane or racing line).
+    // Cars in a slipstream train simply follow the line of the car ahead, as on TV.
+    const progs = progsRef.current;
+    const traffic = trafficRef.current;
+    progs.length = cars.length;
+    traffic.length = cars.length;
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
-
       // Interpolated between real 20 Hz sim frames (no extrapolation → no sawtooth judder)
-      const smoothProg = simClient.renderLapProgress(car.driverId) ?? car.lapProgress;
+      const prog = simClient.renderLapProgress(car.driverId) ?? car.lapProgress;
+      progs[i] = prog;
+      let want = 0;
+      if (car.inPitLane) want = pitLane;
+      else if (car.totalProgress < 0.03) want = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
+      else want = computeApexLane(prog);
+      traffic[i] = {
+        s: prog * trackLength,
+        lane: want,
+        ignore: car.inPitLane,
+        preferredSide: sideMapRef.current.get(car.driverId),
+      };
+    }
+    // Pass 2: nobody sits inside anybody — alongside cars are pushed wheel-to-wheel.
+    const solved = solveTrafficLanes(traffic, {
+      trackLength,
+      overlapM: CAR_LENGTH_M * 2.1,
+      sepM: CAR_WIDTH_M + 0.85,
+      maxLane: maxPassLane,
+    });
+    for (let i = 0; i < cars.length; i++) {
+      if (solved.sides[i] !== 0) sideMapRef.current.set(cars[i].driverId, solved.sides[i]);
+      else if (!traffic[i].ignore) sideMapRef.current.delete(cars[i].driverId);
+    }
+
+    for (let i = 0; i < cars.length; i++) {
+      const car = cars[i];
+      const smoothProg = progs[i];
 
       const pose = sampleHighResPose(samples, smoothProg);
 
@@ -290,23 +331,7 @@ export function RacingCarsRB22Instanced({
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * Math.min(1, clampedDt * 8);
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
-      const curApex = computeApexLane(smoothProg);
-      let targetLane = 0;
-      if (car.inPitLane) {
-        targetLane = pitLane;
-      } else if (car.totalProgress < 0.03) {
-        targetLane = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
-      } else {
-        if (car.interval > 0 && car.interval < 0.68) {
-          const passOffset = car.position % 2 === 0 ? 1.65 : -1.65;
-          targetLane = Math.max(
-            -maxPassLane,
-            Math.min(maxPassLane, curApex * 0.45 + passOffset)
-          );
-        } else {
-          targetLane = curApex;
-        }
-      }
+      const targetLane = car.inPitLane ? pitLane : solved.lanes[i];
 
       const prevLane = laneMapRef.current.get(car.driverId) ?? targetLane;
       const laneRate = 1 - Math.exp(-clampedDt * 4.5 * Math.max(1, Math.min(3, activeSpeed * 0.8)));

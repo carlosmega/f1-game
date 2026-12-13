@@ -1,3 +1,4 @@
+import { WORLD_TRACK_SCALE } from '../../domain/circuits/circuits';
 import type { AppSettings } from '../../domain/types';
 
 /**
@@ -6,7 +7,7 @@ import type { AppSettings } from '../../domain/types';
  * 2) Tight hairpins (Mexico Foro Sol, Monaco Loews, Spa La Source) have wide natural radii with ZERO ribbon folding,
  * 3) CAR_SCALE = 0.76 matches real FIA TV broadcast car-to-track proportions (~6.6 car widths permanent, ~5.5 Monaco).
  */
-export const TRACK_SCALE = 5.2;
+export const TRACK_SCALE = WORLD_TRACK_SCALE;
 
 export const CAR_SCALE = 0.76;
 

@@ -207,6 +207,31 @@ export const CIRCUITS: CircuitDefinition[] = RAW_CIRCUITS.map((c) => ({
   sampledPoints: sampleCircuitTrack(c, 320),
 }));
 
+/** Scale from control-point units to metres of the 3D world (the track3d view uses the same). */
+export const WORLD_TRACK_SCALE = 5.2;
+
+const worldLengthCache = new WeakMap<CircuitDefinition, number>();
+
+/**
+ * Lap length in metres of the 3D world, where cars are drawn at real size. It is shorter than
+ * the real circuit (`lengthKm`), so gaps that must look right on screen (how close cars follow,
+ * grid spacing) are expressed against this length, not the real one.
+ */
+export function worldTrackLengthM(circuit: CircuitDefinition): number {
+  const cached = worldLengthCache.get(circuit);
+  if (cached) return cached;
+  const pts = circuit.controlPoints.length >= 16 ? circuit.controlPoints : (circuit.sampledPoints ?? []);
+  let len = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    len += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+  }
+  const metres = len > 0 ? len * WORLD_TRACK_SCALE : circuit.lengthKm * 1000;
+  worldLengthCache.set(circuit, metres);
+  return metres;
+}
+
 export function getCircuitById(id: string): CircuitDefinition {
   return CIRCUITS.find((c) => c.id === id) ?? CIRCUITS[0];
 }

@@ -23,6 +23,10 @@ export interface LapTelemetryPoint {
 
 export interface CarState {
   driverId: string;
+  /** Driver this car is committed to overtaking (move in progress), if any. */
+  passTargetId?: string;
+  /** Seconds the current overtake has been in progress. */
+  passTimer?: number;
   code: string;
   name: string;
   number: number;

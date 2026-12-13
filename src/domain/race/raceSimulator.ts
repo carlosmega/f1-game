@@ -1,4 +1,4 @@
-import { getCircuitById, getTrackPointAt } from '../circuits/circuits';
+import { getCircuitById, getTrackPointAt, worldTrackLengthM } from '../circuits/circuits';
 import { COMPOUND_SPECS, evaluateCarPhysicsTick } from '../physics/physics';
 import { SeededRNG } from '../rng';
 import { findDriver, findTeam, normalizeRoster } from '../roster/roster';
@@ -14,6 +14,11 @@ import type {
   WeatherCondition,
   WeatherForecastSlot,
 } from '../types';
+
+/** Closest following distance, centre to centre, in metres of the 3D world (~2.5 car lengths). */
+const MIN_FOLLOW_M = 13;
+/** A move that hasn't completed in this many seconds is abandoned (the car drops back). */
+const PASS_MAX_SEC = 6;
 
 export interface CreateRaceOptions {
   circuitId: string;
@@ -576,12 +581,23 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     }
 
     // Overtaking / Blocking physics against car directly ahead (realistic minimum physical clearance)
+    if (car.position === 1 || state.flag !== 'GREEN') car.passTargetId = undefined;
     if (car.position > 1 && state.flag === 'GREEN') {
       const ahead = ordered[car.position - 2];
       if (!ahead.inPitLane && !ahead.finished) {
-        const minFollowProgress = 0.0038; // ~0.3s / ~16m safe close-following gap
+        // Closest a car follows another, in metres of the 3D world where cars are drawn at real
+        // size (~2.5 car lengths centre to centre). As a fixed lap fraction it came out at ~7 m
+        // on screen: cars sat almost on each other's gearbox.
+        const minFollowProgress = MIN_FOLLOW_M / worldTrackLengthM(circuit);
+        // A committed move ends once the order changed (done) or someone else is now ahead.
+        if (car.passTargetId && car.passTargetId !== ahead.driverId) car.passTargetId = undefined;
+        if (car.passTargetId) {
+          car.passTimer = (car.passTimer ?? 0) + dtSec;
+          if (car.passTimer > PASS_MAX_SEC) car.passTargetId = undefined;
+        }
+        const committed = car.passTargetId === ahead.driverId;
         const nextProg = car.totalProgress + progressDelta;
-        if (nextProg > ahead.totalProgress - minFollowProgress * 0.55) {
+        if (!committed && nextProg > ahead.totalProgress - minFollowProgress) {
           const paceAdv = (car.speedKmh - ahead.speedKmh) / 35;
           const overtakeBonus =
             (step.overrideActive ? 0.48 : 0) +
@@ -593,10 +609,23 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           );
           // Scale probability cleanly with dtSec so 1x, 2x, 4x, and 16x have identical overtaking dynamics
           const stepPassChance = 1 - Math.pow(1 - basePassRate, Math.max(0.02, dtSec) / 0.05);
-          if (rng.next() > stepPassChance) {
-            // Hold realistic close-following gap behind car ahead in dirty air
-            progressDelta = Math.max(0, ahead.totalProgress - minFollowProgress - car.totalProgress);
-          } else if (car.isPlayer || ahead.isPlayer) {
+          // Only a car that is actually quicker right now can launch a move; otherwise two
+          // evenly matched cars would swap places back and forth.
+          if (paceAdv <= 0 || rng.next() > stepPassChance) {
+            // Hold the following gap behind the car ahead (dirty air). Lifting to no less than
+            // 80 % pace instead of stopping dead keeps the motion smooth if the gap was undercut
+            // (e.g. right after being overtaken).
+            progressDelta = Math.max(
+              progressDelta * 0.8,
+              Math.min(progressDelta, ahead.totalProgress - minFollowProgress - car.totalProgress)
+            );
+          } else {
+            // Committed: the move plays out over the next ticks instead of being re-rolled
+            // (and possibly cancelled) every 50 ms while the cars are alongside.
+            car.passTargetId = ahead.driverId;
+            car.passTimer = 0;
+          }
+          if (car.passTargetId === ahead.driverId && (car.isPlayer || ahead.isPlayer) && !committed) {
             addEvent(state, {
               type: 'OVERTAKE',
               severity: 'info',

@@ -6,5 +6,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundEnabled: true,
   batterySaver: false,
   graphicsQuality: 'ULTRA',
+  visualStyle: 'REALISTIC',
   monteCarloIterations: 240,
 };

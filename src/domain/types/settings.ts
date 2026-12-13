@@ -4,5 +4,7 @@ export interface AppSettings {
   soundEnabled: boolean;
   batterySaver: boolean;
   graphicsQuality?: 'ULTRA' | 'STANDARD' | 'SAVER';
+  /** 3D look: photographic PBR ('REALISTIC') or flat pastel diorama ('CLEAN'). */
+  visualStyle?: 'REALISTIC' | 'CLEAN';
   monteCarloIterations: number;
 }

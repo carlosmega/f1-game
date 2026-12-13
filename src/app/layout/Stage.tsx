@@ -53,6 +53,7 @@ function Viewport() {
         simSpeed={simSpeed}
         batterySaver={settings.batterySaver}
         graphicsQuality={settings.graphicsQuality ?? (settings.batterySaver ? 'SAVER' : 'ULTRA')}
+        visualStyle={settings.visualStyle ?? 'REALISTIC'}
         paused={simSpeed === 0 && status === 'RACING'}
         roster={roster ?? FALLBACK_ROSTER}
         onFallback2D={() => updateSettings({ renderMode: '2D' })}

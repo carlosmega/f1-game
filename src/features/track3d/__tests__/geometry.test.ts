@@ -27,6 +27,31 @@ function assertFiniteGeometry(geo: THREE.BufferGeometry) {
 describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_id, circuit) => {
   const samples = buildHighResTrackSamples(circuit);
 
+  it('has no corner tighter than a car can take (clean arcs, no cusps)', () => {
+    const n = samples.length;
+    let maxTurnPerMetre = 0;
+    for (let i = 0; i < n; i++) {
+      const a = sampleHighResPose(samples, i / n);
+      const b = sampleHighResPose(samples, (i + 0.5) / n);
+      const step = Math.hypot(b.x - a.x, b.z - a.z);
+      const turn = Math.abs(Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading)));
+      maxTurnPerMetre = Math.max(maxTurnPerMetre, turn / step);
+    }
+    expect(1 / maxTurnPerMetre).toBeGreaterThan(6.5); // radius in metres
+  });
+
+  it('keeps the interpolated heading tangent to the interpolated path', () => {
+    let worst = 0;
+    for (let k = 0; k < 4000; k++) {
+      const p = k / 4000;
+      const a = sampleHighResPose(samples, p);
+      const b = sampleHighResPose(samples, p + 1e-5);
+      const travel = Math.atan2(b.x - a.x, b.z - a.z);
+      worst = Math.max(worst, Math.abs(Math.atan2(Math.sin(travel - a.heading), Math.cos(travel - a.heading))));
+    }
+    expect(worst).toBeLessThan(0.02); // ~1°
+  });
+
   it('spaces samples evenly along the arc (progress maps to uniform visual speed)', () => {
     let minSeg = Infinity;
     let maxSeg = 0;

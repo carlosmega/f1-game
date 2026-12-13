@@ -257,8 +257,8 @@ export function CircuitEnvironment({
     asphaltDiff.colorSpace = THREE.SRGBColorSpace;
     grassDiff.colorSpace = THREE.SRGBColorSpace;
     gravelDiff.colorSpace = THREE.SRGBColorSpace;
-    grassDiff.repeat.set(92, 92);
-    grassNor.repeat.set(92, 92);
+    grassDiff.repeat.set(128, 128);
+    grassNor.repeat.set(128, 128);
   }, [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor, maxAniso]);
 
   const kerbTex = useMemo(
@@ -284,7 +284,7 @@ export function CircuitEnvironment({
     let lastIdx = -40;
     for (let i = 0; i < n; i++) {
       const c = Math.abs(samples[i].signedCurvature);
-      if (c < 0.017) continue;
+      if (c < 0.0115) continue;
       const prevC = Math.abs(samples[(i - 1 + n) % n].signedCurvature);
       const nextC = Math.abs(samples[(i + 1) % n].signedCurvature);
       if (c >= prevC && c >= nextC && i - lastIdx >= 26) {
@@ -453,7 +453,7 @@ export function CircuitEnvironment({
     <group>
       {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
-        <planeGeometry args={[1900, 1900]} />
+        <planeGeometry args={[3000, 3000]} />
         <meshStandardMaterial
           map={grassDiff}
           userData={{ clean: '#74b874' }}

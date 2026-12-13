@@ -62,7 +62,7 @@ export function CircuitHorizon3D({
     for (let i = 0; i < skylineCount; i++) {
       if (theme.hasHangars) {
         const angle = (i / skylineCount) * Math.PI * 2;
-        const dist = 390 + (i % 3) * 55;
+        const dist = 540 + (i % 3) * 72;
         dummy.position.set(Math.cos(angle) * dist, 7.5, Math.sin(angle) * dist);
         dummy.rotation.set(0, angle + 0.4, 0);
         dummy.scale.set(32, 15, 20);
@@ -80,10 +80,10 @@ export function CircuitHorizon3D({
         const angle = theme.hasSea
           ? Math.PI * 1.05 + (i / skylineCount) * Math.PI * 0.9
           : (i / skylineCount) * Math.PI * 2;
-        const dist = theme.hasSea ? 320 + (i % 5) * 44 : 460 + (i % 4) * 65;
-        const h = theme.hasSea ? 26 + (i % 6) * 12 : 34 + (i % 7) * 16;
-        const w = 15 + (i % 4) * 6.5;
-        const baseElev = theme.hasSea ? (i % 5) * 9.0 : 0;
+        const dist = theme.hasSea ? 560 + (i % 5) * 62 : 640 + (i % 4) * 85;
+        const h = theme.hasSea ? 32 + (i % 6) * 15 : 40 + (i % 7) * 18;
+        const w = 18 + (i % 4) * 7.5;
+        const baseElev = theme.hasSea ? (i % 5) * 12.0 : 0;
         const bx = Math.cos(angle) * dist;
         const bz = Math.sin(angle) * dist;
         dummy.position.set(bx, baseElev + h * 0.5 - 0.5, bz);
@@ -141,7 +141,7 @@ export function CircuitHorizon3D({
     const candidates: Array<{ idx: number; turn: number }> = [];
     for (let i = 0; i < n; i += 4) {
       const c = Math.abs(samples[i].signedCurvature);
-      if (c > 0.014) {
+      if (c > 0.0098) {
         candidates.push({ idx: i, turn: c });
       }
     }
@@ -206,11 +206,11 @@ export function CircuitHorizon3D({
     for (let i = 0; i < yachtCount; i++) {
       const row = i % 2;
       const col = Math.floor(i / 2);
-      const x = -230 + col * 38 + (row === 1 ? 16 : 0);
-      const z = 198 + row * 72 + ((i * 19) % 24);
+      const x = -340 + col * 54 + (row === 1 ? 24 : 0);
+      const z = 490 + row * 92 + ((i * 19) % 24);
       const yaw = (row === 0 ? 0.18 : -0.22) + ((i % 5) - 2) * 0.08;
-      const len = 21 + (i % 4) * 6.0;
-      const beam = 5.4 + (i % 3) * 1.25;
+      const len = 26 + (i % 4) * 6.5;
+      const beam = 6.0 + (i % 3) * 1.35;
 
       // Sculpted pointed-bow white yacht hull
       dummy.position.set(x, 0.95, z);
@@ -260,8 +260,8 @@ export function CircuitHorizon3D({
       {/* Shimmering Mediterranean Sea + Sculpted Port Hercule Superyachts for Monaco GP */}
       {theme.hasSea && (
         <group>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 490]}>
-            <planeGeometry args={[1800, 840]} />
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 1000]}>
+            <planeGeometry args={[2800, 1120]} />
             <meshStandardMaterial
               color="#0b4f7a"
               roughness={0.14}
@@ -270,8 +270,8 @@ export function CircuitHorizon3D({
             />
           </mesh>
           {/* Port Hercule Limestone Quay Promenade */}
-          <mesh position={[0, 0.35, 168]} receiveShadow>
-            <boxGeometry args={[560, 1.4, 18]} />
+          <mesh position={[0, 0.35, 450]} receiveShadow>
+            <boxGeometry args={[860, 1.4, 20]} />
             <meshStandardMaterial color="#d2ccc2" roughness={0.82} metalness={0.04} />
           </mesh>
           <instancedMesh

@@ -133,8 +133,9 @@ export function cleanCenterline(
     if (worst < kMax * 0.01) break;
   }
 
-  // 4. Ease entries/exits (short clothoid-like ramps), then integrate.
-  const eased = boxSmoothLoop(target, samplesFor((opts.easeMetres ?? 6) / 2));
+  // 4. Ease entries/exits with a smooth C2 clothoid-like double ramp, then integrate.
+  const halfEase = samplesFor((opts.easeMetres ?? 16) / 3);
+  const eased = boxSmoothLoop(boxSmoothLoop(target, halfEase), halfEase);
   const h0 = heading[start];
   const px = new Float64Array(n);
   const pz = new Float64Array(n);

@@ -208,7 +208,7 @@ export const CIRCUITS: CircuitDefinition[] = RAW_CIRCUITS.map((c) => ({
 }));
 
 /** Scale from control-point units to metres of the 3D world (the track3d view uses the same). */
-export const WORLD_TRACK_SCALE = 5.2;
+export const WORLD_TRACK_SCALE = 7.4;
 
 const worldLengthCache = new WeakMap<CircuitDefinition, number>();
 

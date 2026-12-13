@@ -60,8 +60,19 @@ export function BroadcastCameraAndAtmosphere({
   const followLookOffset = useMemo(() => new THREE.Vector3(), []);
   const followBaseY = useRef(0);
   const followingMode = useRef<string | null>(null);
+  const smoothChaseYaw = useRef<number | null>(null);
+  const smoothCamRoll = useRef(0);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
+
+  const trackLength = useMemo(() => {
+    const n = samples.length;
+    if (n < 2) return 2200;
+    return (
+      samples[n - 1].arcDist +
+      Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
+    );
+  }, [samples]);
 
   const isSoftwareGpu = useMemo(() => isSoftwareWebGL(gl), [gl]);
   const shadowsEnabled = profile.shadows && !isSoftwareGpu;
@@ -87,10 +98,12 @@ export function BroadcastCameraAndAtmosphere({
 
   useEffect(() => {
     theatre.playGridSweep();
+    smoothChaseYaw.current = null;
   }, [circuit.id, theatre]);
 
   useEffect(() => {
     followingMode.current = null; // re-anchor (glide) when the followed car or mode changes
+    smoothChaseYaw.current = null;
     invalidate();
   }, [cameraMode, selectedDriverId, invalidate]);
 
@@ -103,10 +116,13 @@ export function BroadcastCameraAndAtmosphere({
 
     const clampedDt = Math.min(0.05, delta);
     const activeSpeed = speedRef.current;
+    const speedBoost = Math.max(1, Math.min(4.2, activeSpeed * 0.9));
     // Same interpolated progress the car itself is drawn with, so camera and car never drift apart
     const camProg = simClient.renderLapProgress(selected.driverId) ?? selected.lapProgress;
 
     const pose = sampleHighResPose(samples, camProg);
+    // Look-ahead sample ~40 m down the road so the camera anticipates sweeping curves like Slow Roads
+    const aheadPose = sampleHighResPose(samples, (camProg + 40 / Math.max(400, trackLength)) % 1);
     const sx = pose.x;
     const sy = pose.y;
     const sz = pose.z;
@@ -126,23 +142,45 @@ export function BroadcastCameraAndAtmosphere({
     const pitVal = theatre.pitCam.value;
     const mode = modeRef.current;
     const zoom = pitVal.zoomFactor;
+    const speedNorm = Math.max(0, Math.min(1, (selected.speedKmh - 70) / 260));
+
+    // Trailing chase yaw: lags gently behind car heading on turn-in to showcase the 3/4 car silhouette carving apexes
+    if (smoothChaseYaw.current === null) {
+      smoothChaseYaw.current = pose.heading;
+    } else {
+      let yawDelta = pose.heading - smoothChaseYaw.current;
+      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+      const yawFollow = 1 - Math.exp(-Math.min(delta, 0.1) * 4.6 * speedBoost);
+      smoothChaseYaw.current += yawDelta * yawFollow;
+    }
+    const chaseYaw = smoothChaseYaw.current;
+
+    let targetRoll = 0;
 
     if (mode === 'OVERVIEW') {
-      targetPos.set(Math.sin(rigVal.sweepAngle) * 70, 265 + rigVal.heightBoost, 220 * zoom);
+      targetPos.set(Math.sin(rigVal.sweepAngle) * 95, 360 + rigVal.heightBoost, 300 * zoom);
       lookAtPos.set(0, 0, 0);
     } else if (mode === 'CHASE') {
-      const dist = 7.4 * zoom;
+      const dist = (7.5 + speedNorm * 0.75) * zoom;
       const slopeLift = Math.sin(pose.slopePitch);
+      // Low-slung cinematic chase position using slightly trailing chaseYaw
       targetPos.set(
-        sx - Math.sin(pose.heading) * dist,
-        sy + 2.65 * zoom - slopeLift * dist * 0.45 + rigVal.heightBoost * 0.1,
-        sz - Math.cos(pose.heading) * dist
+        sx - Math.sin(chaseYaw) * dist,
+        sy + 2.26 * zoom - slopeLift * dist * 0.45 + rigVal.heightBoost * 0.08,
+        sz - Math.cos(chaseYaw) * dist
       );
+      // Anticipate the sweeping bend ahead (blend immediate forward + road curve 40 m ahead)
+      const fwdX = sx + Math.sin(pose.heading) * 14;
+      const fwdY = sy + 0.78 + slopeLift * 14;
+      const fwdZ = sz + Math.cos(pose.heading) * 14;
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 8.2,
-        sy + 0.72 + slopeLift * 8.2,
-        sz + Math.cos(pose.heading) * 8.2
+        fwdX * 0.52 + aheadPose.x * 0.48,
+        fwdY * 0.55 + (aheadPose.y + 0.85) * 0.45,
+        fwdZ * 0.52 + aheadPose.z * 0.48
       );
+      // Subtle horizon tilt into the banked corner for physical G-force & camber feel
+      targetRoll = Math.max(-0.055, Math.min(0.055, pose.bankAngle * 0.52 - pose.signedCurvature * 1.1));
     } else if (mode === 'ONBOARD') {
       const slopeLift = Math.sin(pose.slopePitch);
       targetPos.set(
@@ -150,30 +188,32 @@ export function BroadcastCameraAndAtmosphere({
         sy + 1.12,
         sz - Math.cos(pose.heading) * 0.34
       );
+      const fwdX = sx + Math.sin(pose.heading) * 26;
+      const fwdY = sy + 0.72 + slopeLift * 26;
+      const fwdZ = sz + Math.cos(pose.heading) * 26;
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 26,
-        sy + 0.72 + slopeLift * 26,
-        sz + Math.cos(pose.heading) * 26
+        fwdX * 0.6 + aheadPose.x * 0.4,
+        fwdY * 0.6 + (aheadPose.y + 0.75) * 0.4,
+        fwdZ * 0.6 + aheadPose.z * 0.4
       );
+      targetRoll = Math.max(-0.075, Math.min(0.075, pose.bankAngle * 0.7));
     } else {
       const angle = clock.elapsedTime * 0.055 + rigVal.sweepAngle * 0.6;
-      const dist = 16.2 * zoom;
+      const dist = 16.5 * zoom;
       targetPos.set(
         sx + Math.sin(angle) * dist,
         sy + 8.8 * zoom + rigVal.heightBoost * 0.5,
         sz + Math.cos(angle) * dist
       );
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 2.5,
-        sy + 0.55,
-        sz + Math.cos(pose.heading) * 2.5
+        sx + Math.sin(pose.heading) * 4.5,
+        sy + 0.65,
+        sz + Math.cos(pose.heading) * 4.5
       );
     }
 
-    // Frame-rate independent damping: the same response at 30, 60 or 120 fps (a linear
-    // `dt * rate` factor eases more per second on slow frames and less on fast ones).
-    const speedBoost = Math.max(1, Math.min(4.2, activeSpeed * 0.9));
-    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 9 : 7.5;
+    // Frame-rate independent damping: the same response at 30, 60 or 120 fps
+    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 8.5 : 7.5;
     const k = 1 - Math.exp(-Math.min(delta, 0.1) * baseRate * speedBoost);
 
     if (mode === 'OVERVIEW') {
@@ -181,12 +221,7 @@ export function BroadcastCameraAndAtmosphere({
       camera.position.lerp(targetPos, k);
       smoothLookAt.lerp(lookAtPos, k);
     } else {
-      // Smoothed in the followed car's frame, not in world space. A world-space follower trails
-      // a moving target by a distance that depends on frame time (≈ speed × dt), so uneven frames
-      // made the car surge back and forth on screen, worst through corners. Relative to the car,
-      // a steady run keeps the framing steady while turns and camera moves are still eased.
       if (followingMode.current !== mode) {
-        // Mode or car switch: start from where the camera is and glide to the new framing
         followingMode.current = mode;
         followBaseY.current = sy;
         followOffset.set(camera.position.x - sx, camera.position.y - sy, camera.position.z - sz);
@@ -199,12 +234,19 @@ export function BroadcastCameraAndAtmosphere({
       smoothLookAt.set(sx, followBaseY.current, sz).add(followLookOffset);
     }
     camera.lookAt(smoothLookAt);
-    camera.rotation.z += pitVal.dutchRoll;
+    const rollK = 1 - Math.exp(-Math.min(delta, 0.1) * 5.5);
+    smoothCamRoll.current += (targetRoll - smoothCamRoll.current) * rollK;
+    camera.rotation.z += pitVal.dutchRoll + smoothCamRoll.current;
 
     if (camera instanceof THREE.PerspectiveCamera) {
-      const targetFov = mode === 'ONBOARD' ? 58 : mode === 'CHASE' ? 45 : rigVal.fov;
-      if (Math.abs(camera.fov - targetFov) > 0.1) {
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-Math.min(delta, 0.1) * 4));
+      const targetFov =
+        mode === 'ONBOARD'
+          ? 55 + speedNorm * 9
+          : mode === 'CHASE'
+            ? 43 + speedNorm * 10
+            : rigVal.fov;
+      if (Math.abs(camera.fov - targetFov) > 0.08) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-Math.min(delta, 0.1) * 4.5));
         camera.updateProjectionMatrix();
       }
     }
@@ -222,7 +264,7 @@ export function BroadcastCameraAndAtmosphere({
         ? wetness > 0.5 ? '#b3bfcc' : wetness > 0.16 ? '#c9d5e1' : '#dcedf6'
         : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#a8c6dc';
       scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
-      const targetDensity = 0.00048 + wetness * 0.0022;
+      const targetDensity = 0.00038 + wetness * 0.0019;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }
 

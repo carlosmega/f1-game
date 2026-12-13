@@ -62,8 +62,8 @@ export function buildTrackStripGeometry(
       const next = samples[(i + 1) % n];
       const include =
         !onlyOnCorners ||
-        Math.abs(s.signedCurvature) > 0.0048 ||
-        Math.abs(next.signedCurvature) > 0.0048;
+        Math.abs(s.signedCurvature) > 0.0034 ||
+        Math.abs(next.signedCurvature) > 0.0034;
       if (include) {
         const base = i * 2;
         indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
@@ -268,15 +268,15 @@ export function buildApexRacingGrooveGeometry(
   for (let i = 0; i <= n; i++) {
     const idx = i % n;
     const s = samples[idx];
-    // Look ~14 m ahead / ~12 m behind by distance (samples may be densified in corners).
-    const ahead = sampleAtDistance(samples, totalLoopDist, s.arcDist + 14);
-    const behind = sampleAtDistance(samples, totalLoopDist, s.arcDist - 12);
+    // Look ~20 m ahead / ~16 m behind by distance (samples may be densified in corners).
+    const ahead = sampleAtDistance(samples, totalLoopDist, s.arcDist + 20);
+    const behind = sampleAtDistance(samples, totalLoopDist, s.arcDist - 16);
     const dist = i === n ? totalLoopDist : s.arcDist;
     const v = dist / metersPerTileV;
 
     const apexBlend =
       s.signedCurvature * 0.65 + ahead.signedCurvature * 0.35 - behind.signedCurvature * 0.22;
-    const center = Math.max(-maxShift, Math.min(maxShift, apexBlend * 76));
+    const center = Math.max(-maxShift, Math.min(maxShift, apexBlend * 108));
     const effA = clampLateralOffset(s, center - halfWidth);
     const effB = clampLateralOffset(s, center + halfWidth);
     const bankSin = Math.sin(s.bankAngle);
@@ -345,20 +345,20 @@ export function buildOrganicEmbankmentGeometry(
     const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
     const effEdge = clampLateralOffset(s, wallMag * sideSign);
     const isTightInner =
-      Math.abs(s.signedCurvature) > 0.013 && Math.sign(s.signedCurvature) === sideSign;
+      Math.abs(s.signedCurvature) > 0.0092 && Math.sign(s.signedCurvature) === sideSign;
 
-    const spanScale = isTightInner ? 0.34 : isStreet ? 0.55 : 1.0;
-    const d1 = 6.5 * spanScale;
-    const d2 = 16.5 * spanScale;
-    const d3 = 32.0 * spanScale;
+    const spanScale = isTightInner ? 0.38 : isStreet ? 0.6 : 1.0;
+    const d1 = 9.0 * spanScale;
+    const d2 = 24.0 * spanScale;
+    const d3 = 48.0 * spanScale;
 
     const topY = s.y - 0.04 - effEdge * Math.sin(s.bankAngle);
     const hillUndulation =
-      (isStreet ? 0.4 : 1.25) *
-      (0.5 * Math.sin(dist * 0.045 + sideSign) + 0.35 * Math.cos(dist * 0.095));
+      (isStreet ? 0.45 : 1.65) *
+      (0.5 * Math.sin(dist * 0.032 + sideSign) + 0.35 * Math.cos(dist * 0.068));
 
-    const y1 = Math.max(groundY + 0.05, topY * 0.68 + groundY * 0.32 + hillUndulation * 0.45);
-    const y2 = Math.max(groundY + 0.02, topY * 0.22 + groundY * 0.78 + hillUndulation * 0.25);
+    const y1 = Math.max(groundY + 0.05, topY * 0.7 + groundY * 0.3 + hillUndulation * 0.55);
+    const y2 = Math.max(groundY + 0.02, topY * 0.24 + groundY * 0.76 + hillUndulation * 0.3);
 
     const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color; isInnerEdge: boolean }> = [
       { off: effEdge, y: topY, u: 0, col: colWallAO, isInnerEdge: true },

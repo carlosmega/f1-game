@@ -293,7 +293,7 @@ export function RacingCarsRB22Instanced({
     const maxApexLane = isStreet ? 2.15 : 2.95;
     // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
     const maxPassLane = isStreet ? 3.3 : 4.1;
-    const apexGain = isStreet ? 62 : 82;
+    const apexGain = isStreet ? 88 : 116;
     const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
 
     const computeApexLane = (prog: number) => {
@@ -381,7 +381,7 @@ export function RacingCarsRB22Instanced({
 
       const targetRoll =
         state.status === 'RACING' && !car.dnf
-          ? Math.max(-0.042, Math.min(0.042, -pose.signedCurvature * 1.45 * (car.speedKmh / 240)))
+          ? Math.max(-0.058, Math.min(0.058, -pose.signedCurvature * 2.6 * (car.speedKmh / 220)))
           : 0;
       const prevRoll = rollMapRef.current.get(car.driverId) ?? 0;
       const smoothRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-clampedDt * 8));
@@ -392,7 +392,7 @@ export function RacingCarsRB22Instanced({
       const accel = car.speedKmh - prevSpd;
       const targetPitch =
         state.status === 'RACING' && !car.dnf
-          ? Math.max(-0.02, Math.min(0.02, -accel * 0.0018))
+          ? Math.max(-0.028, Math.min(0.028, -accel * 0.0024))
           : 0;
       const prevPitch = pitchMapRef.current.get(car.driverId) ?? 0;
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * (1 - Math.exp(-clampedDt * 8));

@@ -44,7 +44,7 @@ export function AtmosphericSkyFallback({
 
   return (
     <>
-      <mesh scale={[1350, 1350, 1350]}>
+      <mesh scale={[2200, 2200, 2200]}>
         <sphereGeometry args={[1, 24, 16]} />
         <shaderMaterial
           ref={matRef}

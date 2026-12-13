@@ -3,8 +3,9 @@ import type { CircuitDefinition } from '../../../domain/types';
 import { TRACK_SCALE, HIGH_RES_TRACK_SAMPLES } from '../constants';
 import { cleanCenterline } from './cleanCenterline';
 
-/** Tightest corner the rebuilt course may have (world metres; cars are ~4.3 m long). */
-const MIN_CORNER_RADIUS = 10;
+/** Tightest corner the rebuilt course may have (world metres): sweeping GP arcs like Slow Roads. */
+const MIN_CORNER_RADIUS_PERM = 18;
+const MIN_CORNER_RADIUS_STREET = 14;
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
 export interface HighResTrackSample {
@@ -53,9 +54,9 @@ function lerpAngle(a: number, b: number, t: number): number {
 }
 
 /**
- * Builds a razor-smooth 1,200-point Catmull-Rom curve directly from all 180 full-resolution FIA GPS waypoints
- * with authentic 3D elevation slopes, subtle corner banking, and organic outside-corner runoff/gravel envelopes
- * so the circuit never looks like rigid parallel slot-car ribbons.
+ * Builds a razor-smooth Catmull-Rom curve directly from all 180 full-resolution FIA GPS waypoints
+ * with sweeping clothoid-eased arcs, authentic 3D elevation slopes, visible corner superelevation,
+ * and organic outside-corner runoff/gravel envelopes.
  */
 export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTrackSample[] {
   const rawPts =
@@ -73,12 +74,16 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   curve.arcLengthDivisions = HIGH_RES_TRACK_SAMPLES * 8;
   const raw = curve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES).slice(0, -1);
 
-  // Rebuild the course as clean straights + constant-radius arcs (no cusps, no wobble), then
+  // Rebuild the course as sweeping straights + clothoid-eased arcs (no cusps, no wobble), then
   // resample it evenly so lap progress maps to uniform distance.
   const clean = cleanCenterline(
     raw.map((p) => p.x),
     raw.map((p) => p.z),
-    { minRadius: MIN_CORNER_RADIUS }
+    {
+      minRadius: isStreet ? MIN_CORNER_RADIUS_STREET : MIN_CORNER_RADIUS_PERM,
+      easeMetres: isStreet ? 14 : 22,
+      anchorMetres: isStreet ? 42 : 55,
+    }
   );
   const cleanCurve = new THREE.CatmullRomCurve3(
     raw.map((p, i) => new THREE.Vector3(clean.x[i], p.y, clean.z[i])),
@@ -113,8 +118,8 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
       bankAngle: 0,
       arcDist,
       signedCurvature: 0,
-      maxLeftOffset: 19.5,
-      maxRightOffset: 19.5,
+      maxLeftOffset: 22.0,
+      maxRightOffset: 22.0,
       outsideWeightL: 0,
       outsideWeightR: 0,
       kerbWeightL: 0,
@@ -129,8 +134,8 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     });
   }
 
-  // Compute smoothed signed curvature (1/R) and 3D vertical slopePitch across the loop
-  const avgSegLen = count > 1 ? out[count - 1].arcDist / (count - 1) : 1.3;
+  // Compute smoothed signed curvature (1/R), 3D vertical slopePitch, and visible corner banking
+  const avgSegLen = count > 1 ? out[count - 1].arcDist / (count - 1) : 2.0;
   const rawCurv = new Float32Array(count);
   const rawSlope = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -143,9 +148,10 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     rawSlope[i] = Math.atan2(dy, horiz);
   }
 
-  const win = 6;
+  const win = 8;
   const minClamp = isStreet ? 4.4 : 5.2;
-  const maxBank = isStreet ? 0.024 : 0.052;
+  // Authentic sweeping corner superelevation (~6° on permanent circuits, ~2.4° on Monaco)
+  const maxBank = isStreet ? 0.042 : 0.105;
   for (let i = 0; i < count; i++) {
     let sumCurv = 0;
     let sumSlope = 0;
@@ -157,13 +163,13 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     const curv = sumCurv / (win * 2 + 1);
     out[i].signedCurvature = curv;
     out[i].slopePitch = sumSlope / (win * 2 + 1);
-    out[i].bankAngle = Math.max(-maxBank, Math.min(maxBank, curv * 2.35));
+    out[i].bankAngle = Math.max(-maxBank, Math.min(maxBank, curv * 4.2));
 
     // Clamp inner side of tight hairpins to 72% of local radius of curvature so ribbons NEVER fold
-    if (curv > 0.002) {
-      out[i].maxRightOffset = Math.max(minClamp, Math.min(19.5, 0.72 / curv));
-    } else if (curv < -0.002) {
-      out[i].maxLeftOffset = Math.max(minClamp, Math.min(19.5, 0.72 / Math.abs(curv)));
+    if (curv > 0.0014) {
+      out[i].maxRightOffset = Math.max(minClamp, Math.min(22.0, 0.72 / curv));
+    } else if (curv < -0.0014) {
+      out[i].maxLeftOffset = Math.max(minClamp, Math.min(22.0, 0.72 / Math.abs(curv)));
     }
   }
 
@@ -177,16 +183,16 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     const c = out[i].signedCurvature;
     const absC = Math.abs(c);
     // Turning toward +rx (c > 0) puts LEFT (-rx) on the outside; turning toward -rx (c < 0) puts RIGHT (+rx) on the outside
-    if (c > 0.0045) rawOutL[i] = Math.min(1, (c - 0.0045) / 0.018);
-    if (c < -0.0045) rawOutR[i] = Math.min(1, (-c - 0.0045) / 0.018);
+    if (c > 0.0032) rawOutL[i] = Math.min(1, (c - 0.0032) / 0.013);
+    if (c < -0.0032) rawOutR[i] = Math.min(1, (-c - 0.0032) / 0.013);
     // Kerbs sit on inside apex AND outside exit of corners; asymmetric weights look authentic
-    if (absC > 0.0042) {
-      const kStr = Math.min(1, (absC - 0.0042) / 0.006);
+    if (absC > 0.003) {
+      const kStr = Math.min(1, (absC - 0.003) / 0.0045);
       rawKerbL[i] = c < 0 ? kStr : kStr * 0.92;
       rawKerbR[i] = c > 0 ? kStr : kStr * 0.92;
     }
-    if (absC > 0.009) {
-      rawBrake[i] = Math.min(1, (absC - 0.009) / 0.018);
+    if (absC > 0.0064) {
+      rawBrake[i] = Math.min(1, (absC - 0.0064) / 0.013);
     }
   }
 

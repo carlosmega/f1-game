@@ -11,8 +11,8 @@ export function buildHorizonRingGeometry(
 ): THREE.BufferGeometry {
   const segs = 128;
   const rings = 10;
-  const innerR = 400;
-  const outerR = 1120;
+  const innerR = 600;
+  const outerR = 1650;
 
   const positions: number[] = [];
   const colors: number[] = [];
@@ -33,7 +33,7 @@ export function buildHorizonRingGeometry(
       const x = Math.cos(a) * radius;
       const z = Math.sin(a) * radius;
 
-      const seaFlatten = theme.hasSea && z > 105 ? Math.max(0, 1 - (z - 105) / 230) : 1;
+      const seaFlatten = theme.hasSea && z > 420 ? Math.max(0, 1 - (z - 420) / 260) : 1;
 
       // Multi-octave organic FBM ridgeline (sharp alpine peaks + rolling foothills)
       const f1 = Math.sin(a * 4 + seedOffset) * 0.34;

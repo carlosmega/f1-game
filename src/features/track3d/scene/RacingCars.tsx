@@ -16,6 +16,8 @@ import { getCircuitVisualTheme } from '../themes/circuitThemes';
 /** Visual car footprint (RB22 model × CAR_SCALE), used to keep cars from overlapping. */
 const CAR_LENGTH_M = 5.5 * CAR_SCALE;
 const CAR_WIDTH_M = 2.0 * CAR_SCALE;
+/** Distance after the start line over which cars leave their grid column for the racing line. */
+const START_MERGE_M = 140;
 
 interface RB22LodMeshEntry {
   key: string;
@@ -287,8 +289,16 @@ export function RacingCarsRB22Instanced({
       progs[i] = prog;
       let want = 0;
       if (car.inPitLane) want = pitLane;
-      else if (car.totalProgress < 0.03) want = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
-      else want = computeApexLane(prog);
+      else {
+        // Standing start: each car leaves in its grid column and merges onto the racing line
+        // over the first ~140 m (the funnel into turn 1); the solver keeps the pack 2–3 wide
+        // without overlaps while they sort themselves out.
+        const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
+        const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
+        const ease = merge * merge * (3 - 2 * merge);
+        const apex = computeApexLane(prog);
+        want = gridSide + (apex - gridSide) * ease;
+      }
       traffic[i] = {
         s: prog * trackLength,
         lane: want,

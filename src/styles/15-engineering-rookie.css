@@ -143,50 +143,109 @@
   color: #f8fafc;
 }
 
-/* Wind Tunnel SVG Stage */
+/* 3D Wind Tunnel (dark studio) */
 .wind-tunnel-stage {
   position: relative;
   border-radius: 9px;
-  background: radial-gradient(ellipse at 50% 65%, #12253c 0%, #09101c 78%);
-  border: 1px solid rgba(56, 189, 248, 0.24);
-  padding: 8px 10px 6px;
+  background: #030406;
+  border: 1px solid rgba(148, 163, 184, 0.18);
   overflow: hidden;
 }
 
-.wind-tunnel-svg {
-  width: 100%;
-  height: auto;
-  display: block;
+.wind-tunnel-stage.wt-3d {
+  height: clamp(200px, 34vh, 320px);
 }
 
-.wt-streamline {
-  animation: wtFlow linear infinite;
+.wt-3d-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #64748b;
+  font-size: 0.75rem;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
 }
 
-@keyframes wtFlow {
-  from {
-    stroke-dashoffset: 64;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-.wt-hud-pills {
+.wt-legend {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
   display: flex;
-  justify-content: space-between;
-  gap: 8px;
   flex-wrap: wrap;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(148, 163, 184, 0.14);
-  font-size: 0.72rem;
+  gap: 4px 10px;
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
   color: #94a3b8;
+  pointer-events: none;
 }
 
-.wt-hud-pills b {
-  color: #f8fafc;
+.wt-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.wt-dot.free { background: #8cd9ff; }
+.wt-dot.fast { background: #3fa6ff; }
+.wt-dot.high { background: #ff8c2e; }
+.wt-dot.wake { background: #b39eff; }
+
+.wt-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.wt-metric {
+  background: rgba(9, 14, 24, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.wt-metric small {
+  font-size: 0.62rem;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-metric strong {
   font-family: var(--font-mono);
+  font-size: 0.86rem;
+  color: #f8fafc;
+}
+
+.wt-metric em {
+  font-style: normal;
+  font-size: 0.64rem;
+}
+
+@media (max-width: 600px) {
+  /* A wide, short stage keeps the side-on car large on a portrait phone. */
+  .wind-tunnel-stage.wt-3d {
+    height: 200px;
+  }
+
+  .wt-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .eng-sim-metrics {

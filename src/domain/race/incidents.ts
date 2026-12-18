@@ -158,7 +158,7 @@ export function evaluateWheelToWheelContact(params: {
     return null;
   }
 
-  const isStreet = circuit.id === 'monaco';
+  const isStreet = Boolean(circuit.isStreetCircuit);
   const isLap1Funnel = sinceStartSec >= 2.5 && sinceStartSec <= 24;
   const cornerRisk = point.isStraight ? 0.28 : 0.9 + point.curvature * 1.45;
   const tightness = isStreet ? 1.75 : 1 + (1 - circuit.overtakingFactor) * 0.75;
@@ -367,7 +367,7 @@ export function evaluateSoloMistake(params: {
   const spec = COMPOUND_SPECS[car.compound];
   const wrongTyresInRain = !spec.isWet && trackWetness > 24;
   const overCliff = car.tyreWear > spec.cliffWear + 5;
-  const isStreet = circuit.id === 'monaco';
+  const isStreet = Boolean(circuit.isStreetCircuit);
 
   // Very rare on fresh tyres in dry, noticeably higher on slicks in rain / cliff tyres / Monaco
   let hazardPerSec = 0.000045;

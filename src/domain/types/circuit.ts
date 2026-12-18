@@ -30,6 +30,8 @@ export interface CircuitDefinition {
   baseTrackTemp: number;
   /** Probability of dynamic rain during the GP (0..1) */
   rainChance: number;
+  /** Street circuit: walls right at the edge, narrower track, less forgiving. */
+  isStreetCircuit?: boolean;
   /** Normalized 2D/3D track control points */
   controlPoints: Array<{ x: number; y: number; z: number; isStraight?: boolean }>;
   /** Pre-sampled dense loop points */

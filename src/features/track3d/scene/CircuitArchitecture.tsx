@@ -256,10 +256,13 @@ export function CircuitModularArchitectureGLB({
   samples,
   batterySaver,
   teams,
+  withScenery = false,
 }: {
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
   batterySaver: boolean;
+  /** A real scenery model brings its own stands, trees and buildings: skip the generic ones. */
+  withScenery?: boolean;
   /** Teams of the current race: one illuminated pit garage each. */
   teams: readonly TeamDefinition[];
 }) {
@@ -268,7 +271,7 @@ export function CircuitModularArchitectureGLB({
   const crowdTex = useMemo(() => getCrowdTexture(maxAniso), [maxAniso]);
   const timingTowerTex = useMemo(() => getTimingTowerTexture(maxAniso), [maxAniso]);
 
-  const isStreet = circuit.id === 'monaco';
+  const isStreet = Boolean(circuit.isStreetCircuit);
   const fasciaColor =
     circuit.id === 'spa'
       ? '#d4a31c'
@@ -740,7 +743,7 @@ export function CircuitModularArchitectureGLB({
       </group>
 
       {/* Clearance-Verified Curved Tension-Membrane Grandstands & Circuit Landmarks (Foro Sol / Eau Rouge) */}
-      {layout.stands.map((st, idx) => (
+      {!withScenery && layout.stands.map((st, idx) => (
         <CoveredGrandstand
           key={idx}
           position={[st.x, st.y, st.z]}
@@ -765,18 +768,26 @@ export function CircuitModularArchitectureGLB({
       <Suspense fallback={null}>
         <InstancedGLBProp url="/models/track-fence.glb" transforms={layout.fences} />
       </Suspense>
-      <Suspense fallback={null}>
-        <InstancedGLBProp url={primaryTreeUrl} transforms={layout.trees} />
-      </Suspense>
-      <Suspense fallback={null}>
-        <InstancedGLBProp url="/models/track-tree-broadleaf.glb" transforms={layout.broadleafTrees} />
-      </Suspense>
-      <Suspense fallback={null}>
-        <InstancedGLBProp url="/models/track-shrub.glb" transforms={layout.shrubs} />
-      </Suspense>
-      <Suspense fallback={null}>
-        <InstancedGLBProp url="/models/track-rock-face.glb" transforms={layout.rocks} />
-      </Suspense>
+      {!withScenery && (
+        <Suspense fallback={null}>
+          <InstancedGLBProp url={primaryTreeUrl} transforms={layout.trees} />
+        </Suspense>
+      )}
+      {!withScenery && (
+        <Suspense fallback={null}>
+          <InstancedGLBProp url="/models/track-tree-broadleaf.glb" transforms={layout.broadleafTrees} />
+        </Suspense>
+      )}
+      {!withScenery && (
+        <Suspense fallback={null}>
+          <InstancedGLBProp url="/models/track-shrub.glb" transforms={layout.shrubs} />
+        </Suspense>
+      )}
+      {!withScenery && (
+        <Suspense fallback={null}>
+          <InstancedGLBProp url="/models/track-rock-face.glb" transforms={layout.rocks} />
+        </Suspense>
+      )}
     </group>
   );
 }

@@ -72,6 +72,18 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
     hasSea: true,
     hasCitySkyline: true,
   },
+  singapore: {
+    runoffPrimary: '#1e3a5f',
+    runoffStripe: '#b91c1c',
+    // Marina Bay red & white street kerbs
+    kerbColors: ['#b91c1c', '#e5e7eb'],
+    isStreetCircuit: true,
+    hillLowColor: '#3d4a3f',
+    hillHighColor: '#59665b',
+    hillHeight: 20,
+    hasSea: true,
+    hasCitySkyline: true,
+  },
 };
 
 export function getCircuitVisualTheme(circuitId: string): CircuitVisualTheme {

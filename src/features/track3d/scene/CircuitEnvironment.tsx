@@ -12,7 +12,8 @@ import {
   clampLateralOffset,
   densifyTrackSamples,
 } from '../geometry/trackSamples';
-import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildDynamicRacingLineGeometry, buildOrganicEmbankmentGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
+import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildDynamicRacingLineGeometry, buildOrganicEmbankmentGeometry,
+  buildWallSkirtGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
 import { getRacingGrooveTexture, getRacingLineChevronTexture, getAstroturfTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
@@ -30,11 +31,14 @@ export function CircuitEnvironment({
   samples,
   simClient,
   showRacingLine = true,
+  withScenery = false,
 }: {
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
   simClient: SimWorkerClient;
   showRacingLine?: boolean;
+  /** A real scenery model surrounds the track: skip our generic ground and hillsides. */
+  withScenery?: boolean;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -101,6 +105,8 @@ export function CircuitEnvironment({
         vergeGrassR: null as THREE.BufferGeometry | null,
         wallL: build3DProfiledWallGeometry(meshSamples, -1, -0.06, 1.24, 0.56, 34.0),
         wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.24, 0.56, 34.0),
+        skirtL: buildWallSkirtGeometry(meshSamples, -1),
+        skirtR: buildWallSkirtGeometry(meshSamples, 1),
         embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, true, -0.34),
         embankR: buildOrganicEmbankmentGeometry(meshSamples, 1, true, -0.34),
         archTube,
@@ -189,6 +195,8 @@ export function CircuitEnvironment({
       ),
       wallL: build3DProfiledWallGeometry(meshSamples, -1, -0.06, 1.18, 0.6, 36.0),
       wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.18, 0.6, 36.0),
+      skirtL: buildWallSkirtGeometry(meshSamples, -1),
+      skirtR: buildWallSkirtGeometry(meshSamples, 1),
       embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, false, -0.34),
       embankR: buildOrganicEmbankmentGeometry(meshSamples, 1, false, -0.34),
       archTube,
@@ -456,50 +464,63 @@ export function CircuitEnvironment({
 
   return (
     <group>
+      {withScenery ? (
+        <>
+          <mesh geometry={geometries.skirtL} receiveShadow>
+            <meshStandardMaterial color="#5b5f62" roughness={0.92} metalness={0.02} userData={{ clean: '#9aa0a8' }} />
+          </mesh>
+          <mesh geometry={geometries.skirtR} receiveShadow>
+            <meshStandardMaterial color="#5b5f62" roughness={0.92} metalness={0.02} userData={{ clean: '#9aa0a8' }} />
+          </mesh>
+        </>
+      ) : (
+        <>
       {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
-        <planeGeometry args={[3000, 3000]} />
-        <meshStandardMaterial
-          map={grassDiff}
-          userData={{ clean: '#74b874' }}
-          normalMap={grassNor}
-          normalScale={grassNormalScale}
-          roughness={0.94}
-          metalness={0.01}
-        />
-      </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
+            <planeGeometry args={[3000, 3000]} />
+            <meshStandardMaterial
+              map={grassDiff}
+              userData={{ clean: '#74b874' }}
+              normalMap={grassNor}
+              normalScale={grassNormalScale}
+              roughness={0.94}
+              metalness={0.01}
+            />
+          </mesh>
 
-      {/* 4-Ring Sculpted Undulating Photographic Grass Hillsides (or Mediterranean Limestone Cliffs for Monaco) */}
-      <mesh geometry={geometries.embankL} receiveShadow>
-        {isStreet ? (
-          <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
-        ) : (
-          <meshStandardMaterial
-            map={vergeGrassDiff}
-          userData={{ clean: '#82c37e' }}
-            normalMap={vergeGrassNor}
-            normalScale={grassNormalScale}
-            vertexColors
-            roughness={0.94}
-            metalness={0.01}
-          />
-        )}
-      </mesh>
-      <mesh geometry={geometries.embankR} receiveShadow>
-        {isStreet ? (
-          <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
-        ) : (
-          <meshStandardMaterial
-            map={vergeGrassDiff}
-          userData={{ clean: '#82c37e' }}
-            normalMap={vergeGrassNor}
-            normalScale={grassNormalScale}
-            vertexColors
-            roughness={0.94}
-            metalness={0.01}
-          />
-        )}
-      </mesh>
+          {/* 4-Ring Sculpted Undulating Photographic Grass Hillsides (or Mediterranean Limestone Cliffs for Monaco) */}
+          <mesh geometry={geometries.embankL} receiveShadow>
+            {isStreet ? (
+              <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
+            ) : (
+              <meshStandardMaterial
+                map={vergeGrassDiff}
+              userData={{ clean: '#82c37e' }}
+                normalMap={vergeGrassNor}
+                normalScale={grassNormalScale}
+                vertexColors
+                roughness={0.94}
+                metalness={0.01}
+              />
+            )}
+          </mesh>
+          <mesh geometry={geometries.embankR} receiveShadow>
+            {isStreet ? (
+              <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
+            ) : (
+              <meshStandardMaterial
+                map={vergeGrassDiff}
+              userData={{ clean: '#82c37e' }}
+                normalMap={vergeGrassNor}
+                normalScale={grassNormalScale}
+                vertexColors
+                roughness={0.94}
+                metalness={0.01}
+              />
+            )}
+          </mesh>
+        </>
+      )}
 
       {/* Lush Photographic Trackside Grass Apron with Baked Barrier Contact Shadow AO */}
       {geometries.vergeGrassL && geometries.vergeGrassR && (

@@ -18,6 +18,7 @@ import { CircuitHorizon3D } from './scene/CircuitHorizon3D';
 import { ShaderWarmup } from './scene/ShaderWarmup';
 import { CircuitModularArchitectureGLB } from './scene/CircuitArchitecture';
 import { CleanStyle } from './scene/CleanStyle';
+import { CircuitScenery, hasCircuitScenery } from './scene/CircuitScenery';
 
 interface TrackScene3DProps {
   simClient: SimWorkerClient;
@@ -110,10 +111,15 @@ export function TrackScene3D({
               samples={samples}
               simClient={simClient}
               showRacingLine={showRacingLine}
+              withScenery={hasCircuitScenery(circuit.id)}
             />
             <ShaderWarmup />
           </Suspense>
-          <CircuitHorizon3D circuit={circuit} samples={samples} />
+          {hasCircuitScenery(circuit.id) ? (
+            <CircuitScenery circuitId={circuit.id} />
+          ) : (
+            <CircuitHorizon3D circuit={circuit} samples={samples} />
+          )}
           <SilentPropBoundary>
             <Suspense fallback={null}>
               <CircuitModularArchitectureGLB
@@ -121,6 +127,7 @@ export function TrackScene3D({
                 samples={samples}
                 batterySaver={quality === 'SAVER' || isSoftware}
                 teams={roster.teams}
+                withScenery={hasCircuitScenery(circuit.id)}
               />
               <ShaderWarmup />
             </Suspense>

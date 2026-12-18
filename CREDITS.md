@@ -13,6 +13,12 @@ Los equipos con modelo propio lo usan en pista, en el garaje y como coche protag
 - **Mercedes**: `public/models/f1-2026-mercedes.glb`, `public/models/f1-2026-mercedes-far.glb` — basado en [*"2026 Mercedes W17"*](https://sketchfab.com/3d-models/2026-mercedes-w17-b806f1e70aa343219e7158169549b97b) por **Dave Love SketchFab** ([Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
 - **Ferrari**: `public/models/f1-2026-ferrari.glb`, `public/models/f1-2026-ferrari-far.glb` — basado en [*"2026 Ferrari SF-26"*](https://sketchfab.com/3d-models/2026-ferrari-sf-26-e5ca6cecdc42449283f4bed27360f2a7) por **Dave Love SketchFab** ([Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). La textura de los costados de las llantas se tomó del W17 del mismo autor (la descarga recibida venía incompleta).
 
+
+## Escenarios de Circuito
+Modelos de entorno real colocados alrededor del trazado GPS. La pista, los pianos y los muros son los del juego; del modelo se retiran sus calles y barreras a lo largo del recorrido, se simplifica con meshoptimizer (~250K tris), se pasan las texturas a WebP 512 px y se comprime con Meshopt (`scripts/build-circuit-scenery.mjs`). La versión derivada se publica bajo la misma licencia CC BY 4.0.
+- **Singapur (Marina Bay)**: `public/models/circuit-marina-bay.glb` — basado en [*"Marina Bay Street Circuit"*](https://sketchfab.com/3d-models/marina-bay-street-circuit-e665d831c57546609d4c15287a6107b7) por **Dave Bored SketchFab** ([Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Trazado GPS: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (`sg-2008`, MIT)
+
 ## Texturas PBR Fotográficas de Circuito (Poly Haven)
 - **Asfalto 2K**: `public/textures/asphalt_diff.webp`, `public/textures/asphalt_nor.webp`, `public/textures/asphalt_rough.webp` — [*"Asphalt Track"*](https://polyhaven.com/a/asphalt_track) por **Dimitrios Savva** (Poly Haven)
 - **Césped 1K**: `public/textures/grass_diff.webp`, `public/textures/grass_nor.webp` — [*"Grass Ground"*](https://polyhaven.com/a/grass_ground) (Poly Haven)
@@ -32,5 +38,5 @@ Los equipos con modelo propio lo usan en pista, en el garaje y como coche protag
 
 ## Trazados GPS de Circuitos FIA
 - **Archivo**: `src/domain/circuits/circuitGpsData.ts`
-- **Fuente**: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (`mx-1962`, `gb-1948`, `it-1922`, `be-1925`, `br-1940`, `mc-1929`)
+- **Fuente**: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (`mx-1962`, `gb-1948`, `it-1922`, `be-1925`, `br-1940`, `mc-1929`, `sg-2008`)
 - **Licencia**: [MIT License](https://github.com/bacinger/f1-circuits/blob/master/LICENSE)

@@ -627,3 +627,38 @@ export function buildCurvedArchBannerGeometry(
   geo.computeVertexNormals();
   return geo;
 }
+
+/**
+ * Flat pavement strip just behind the wall, for circuits drawn inside a scenery model: it covers
+ * the seam where the model's own roads and barriers were cut away along the track.
+ */
+export function buildWallSkirtGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  widthM = 2.6
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
+    const inner = clampLateralOffset(s, (wallMag - 0.15) * sideSign);
+    const outer = clampLateralOffset(s, (wallMag + widthM) * sideSign);
+    for (const off of [inner, outer]) {
+      const y = s.y - 0.05 - off * Math.sin(s.bankAngle);
+      positions.push(s.x + s.rx * off, y, s.z + s.rz * off);
+    }
+    if (i < n) {
+      const a = i * 2;
+      // Winding so the strip faces up on either side.
+      if (sideSign > 0) indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      else indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}

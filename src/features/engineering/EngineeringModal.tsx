@@ -11,10 +11,12 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { CIRCUITS } from '../../domain/circuits/circuits';
+import { deriveAeroMetrics, type AeroMetrics } from '../../domain/engineering/aeroMetrics';
 import {
   canAffordUpgrade,
+  createDefaultEngineeringState,
   developUpgrade,
   normalizeEngineeringState,
   simulateCarOnCircuit,
@@ -30,6 +32,9 @@ import type {
   UpgradeDepartmentId,
   WingSetupLevel,
 } from '../../domain/types';
+
+// three.js scene: loaded only when the modal opens.
+const WindTunnel3D = lazy(() => import('./windTunnel/WindTunnel3D'));
 
 interface EngineeringModalProps {
   roster: Roster;
@@ -124,13 +129,35 @@ export function EngineeringModal({
   );
 
   const activeSim = previewTarget ? previewSim : currentSim;
+  const activeEngineering = previewTarget ? simulatedEngineering : engineering;
+
+  // Reference for the metric deltas: the installed car while previewing an upgrade, otherwise
+  // the car with no upgrades and a neutral setup.
+  const baseEngineering = useMemo(() => createDefaultEngineeringState(), []);
+  const baseSim = useMemo(
+    () => simulateCarOnCircuit({ roster, playerTeamId, circuitId, engineering: baseEngineering }),
+    [roster, playerTeamId, circuitId, baseEngineering]
+  );
+  const activeAero = useMemo(() => deriveAeroMetrics(activeEngineering, activeSim), [activeEngineering, activeSim]);
+  const refAero = useMemo(
+    () =>
+      previewTarget ? deriveAeroMetrics(engineering, currentSim) : deriveAeroMetrics(baseEngineering, baseSim),
+    [previewTarget, engineering, currentSim, baseEngineering, baseSim]
+  );
+  const flow = useMemo(
+    () => ({
+      downforce: (activeSim.downforceIndex - 25) / 75,
+      drag: (activeSim.dragIndex - 20) / 75,
+      wing: activeEngineering.setup.wingSetup,
+    }),
+    [activeSim.downforceIndex, activeSim.dragIndex, activeEngineering.setup.wingSetup]
+  );
   const previewGainSec = previewTarget
     ? Number((previewSim.projectedLapTimeSec - currentSim.projectedLapTimeSec).toFixed(3))
     : 0;
 
   const isPreviewing = previewTarget !== null;
   const specVersion = `26.${engineering.totalUpgradesInstalled}`;
-  const flowSpeedSec = Math.max(0.55, 1.45 - activeSim.projectedTopSpeedKmh / 480);
 
   const handleDevelop = (dept: UpgradeDepartmentId, boost: boolean) => {
     const test = developUpgrade(engineering, dept, boost);
@@ -213,97 +240,29 @@ export function EngineeringModal({
                 ))}
               </div>
 
-              {/* Animated Wind Tunnel Airflow SVG */}
-              <div className="wind-tunnel-stage">
-                <svg viewBox="0 0 460 155" className="wind-tunnel-svg" aria-label="Flujo aerodinámico del túnel de viento">
-                  <defs>
-                    <linearGradient id="wtFlowCyan" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.1" />
-                      <stop offset="45%" stopColor="#38bdf8" stopOpacity="0.88" />
-                      <stop offset="100%" stopColor={activeSim.dragIndex > 62 ? '#f59e0b' : '#22c55e'} stopOpacity="0.35" />
-                    </linearGradient>
-                    <linearGradient id="wtFloorGlow" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stopColor="#22c55e" stopOpacity="0" />
-                      <stop offset="50%" stopColor="#22c55e" stopOpacity="0.45" />
-                      <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
-
-                  {/* Tunnel grid lines */}
-                  <line x1="12" y1="132" x2="448" y2="132" stroke="rgba(148,163,184,0.28)" strokeWidth="1.5" />
-                  <rect x="90" y="126" width="245" height="6" fill="url(#wtFloorGlow)" />
-
-                  {/* Animated aerodynamic streamlines reacting to wing setup */}
-                  {[
-                    `M 10 34 Q 145 ${30 - engineering.setup.wingSetup * 2} 245 ${42 - engineering.setup.wingSetup * 2} T 450 ${28 - engineering.setup.wingSetup * 4}`,
-                    `M 10 56 Q 130 50 225 ${54 - engineering.setup.wingSetup * 1.5} T 450 ${44 - engineering.setup.wingSetup * 3}`,
-                    `M 10 78 Q 115 76 198 62 T 345 ${60 - engineering.setup.wingSetup * 2} T 450 ${58 - engineering.setup.wingSetup * 2}`,
-                    `M 10 98 Q 105 96 168 82 T 335 76 T 450 ${76 - engineering.setup.wingSetup * 2}`,
-                    `M 10 116 Q 110 118 210 120 T 355 112 T 450 98`,
-                  ].map((d, idx) => (
-                    <path
-                      key={idx}
-                      d={d}
-                      fill="none"
-                      stroke="url(#wtFlowCyan)"
-                      strokeWidth={idx === 2 || idx === 3 ? 2.2 : 1.5}
-                      strokeDasharray="18 14"
-                      className="wt-streamline"
-                      style={{ animationDuration: `${flowSpeedSec + idx * 0.08}s` }}
-                    />
-                  ))}
-
-                  {/* Sleek F1 2026 side-profile car silhouette tinted in team colors */}
-                  <g transform="translate(86, 56)">
-                    {/* Rear Wing (tilts visually with wingSetup!) */}
-                    <path
-                      d={`M 236 ${14 - engineering.setup.wingSetup * 2} L 266 ${10 - engineering.setup.wingSetup * 3} L 268 38 L 244 40 Z`}
-                      fill={team.accentColor}
-                      opacity="0.95"
-                    />
-                    {/* Main chassis & engine cover */}
-                    <path
-                      d="M 18 58 L 78 44 L 128 32 L 176 22 L 236 32 L 248 56 L 234 66 L 24 66 Z"
-                      fill={team.primaryColor}
-                      stroke="rgba(255,255,255,0.28)"
-                      strokeWidth="1.2"
-                    />
-                    {/* Halo & cockpit */}
-                    <path
-                      d="M 118 35 Q 146 18 172 30"
-                      fill="none"
-                      stroke="#e2e8f0"
-                      strokeWidth="3.2"
-                      strokeLinecap="round"
-                    />
-                    {/* Driver helmet */}
-                    <circle cx="152" cy="34" r="6.5" fill={team.accentColor} />
-                    {/* Accent stripe */}
-                    <path d="M 65 54 L 228 46 L 234 54 L 62 60 Z" fill={team.accentColor} opacity="0.9" />
-                    {/* Front Wing */}
-                    <path d="M 0 62 L 32 56 L 34 67 L 2 69 Z" fill={team.accentColor} />
-                    {/* Floor / Venturi underbody */}
-                    <rect x="44" y="64" width="178" height="5" rx="2" fill="#0f172a" />
-                    {/* Wheels */}
-                    <circle cx="58" cy="60" r="16" fill="#111827" stroke="#475569" strokeWidth="3" />
-                    <circle cx="58" cy="60" r="7" fill="#1e293b" stroke={team.accentColor} strokeWidth="2" />
-                    <circle cx="218" cy="60" r="17" fill="#111827" stroke="#475569" strokeWidth="3" />
-                    <circle cx="218" cy="60" r="7.5" fill="#1e293b" stroke={team.accentColor} strokeWidth="2" />
-                  </g>
-                </svg>
-
-                <div className="wt-hud-pills">
-                  <span>
-                    Carga Aero: <b>{activeSim.downforceIndex}/100</b>
-                  </span>
-                  <span>
-                    Resistencia (Drag): <b>{activeSim.dragIndex}/100</b>
-                  </span>
-                  <span>
-                    Auto vs Parrilla: <b>P{activeSim.projectedTeamRank}/10</b>
-                  </span>
+              {/* 3D wind tunnel: the team's car in a dark studio with streamlines driven by the aero numbers */}
+              <div className="wind-tunnel-stage wt-3d">
+                <Suspense fallback={<div className="wt-3d-loading">Encendiendo túnel…</div>}>
+                  <WindTunnel3D
+                    team={team}
+                    flow={flow}
+                    airSpeedKmh={activeAero.topSpeedKmh}
+                    highlight={previewTarget?.dept ?? null}
+                  />
+                </Suspense>
+                <div className="wt-legend">
+                  <span><i className="wt-dot free" /> Flujo libre</span>
+                  <span><i className="wt-dot fast" /> Aire acelerado (baja presión)</span>
+                  <span><i className="wt-dot high" /> Alta presión</span>
+                  <span><i className="wt-dot wake" /> Estela</span>
                 </div>
               </div>
+
+              <AeroMetricsTable
+                current={activeAero}
+                reference={refAero}
+                referenceLabel={isPreviewing ? 'vs actual' : 'vs coche base'}
+              />
 
               {/* Telemetry Simulation Results */}
               <div className="eng-sim-metrics">
@@ -539,6 +498,61 @@ export function EngineeringModal({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+const fmtDelta = (d: number, digits: number) => `${d > 0 ? '+' : ''}${d.toFixed(digits)}`;
+
+/** The aero department's read-out: each figure now, and its change against the reference car. */
+function AeroMetricsTable({
+  current,
+  reference,
+  referenceLabel,
+}: {
+  current: AeroMetrics;
+  reference: AeroMetrics;
+  referenceLabel: string;
+}) {
+  const [lo, hi] = current.balanceWindow;
+  const balanceOk = current.frontBalancePct >= lo && current.frontBalancePct <= hi;
+  const rows: Array<{
+    label: string;
+    hint: string;
+    value: string;
+    delta: number;
+    digits: number;
+    unit: string;
+    /** +1 if a higher value is better, -1 if lower is better, 0 if neither. */
+    better: 1 | -1 | 0;
+  }> = [
+    { label: 'Carga 250 km/h', hint: 'Agarre en curva rápida', value: `${current.downforceKg250} kg`, delta: current.downforceKg250 - reference.downforceKg250, digits: 0, unit: ' kg', better: 1 },
+    { label: 'Resist. 300 km/h', hint: 'Freno del aire en recta', value: `${current.dragKg300} kg`, delta: current.dragKg300 - reference.dragKg300, digits: 0, unit: ' kg', better: -1 },
+    { label: 'Eficiencia L/D', hint: 'Carga por cada kg de resistencia', value: current.efficiency.toFixed(2), delta: current.efficiency - reference.efficiency, digits: 2, unit: '', better: 1 },
+    { label: 'Balance delantero', hint: `Ventana ${lo}–${hi} %`, value: `${current.frontBalancePct.toFixed(1)} %`, delta: current.frontBalancePct - reference.frontBalancePct, digits: 1, unit: ' pts', better: 0 },
+    { label: 'ClA / CdA', hint: 'Coeficientes × área frontal', value: `${current.clA.toFixed(2)} / ${current.cdA.toFixed(2)} m²`, delta: current.clA - reference.clA, digits: 2, unit: ' ClA', better: 1 },
+    { label: 'Potencia contra el aire', hint: 'A 300 km/h', value: `${current.dragPowerKw300} kW`, delta: current.dragPowerKw300 - reference.dragPowerKw300, digits: 0, unit: ' kW', better: -1 },
+  ];
+  return (
+    <div className="wt-metrics" aria-label="Métricas aerodinámicas">
+      {rows.map((r) => {
+        const tone =
+          Math.abs(r.delta) < 10 ** -r.digits / 2 || r.better === 0
+            ? 'delta-neutral'
+            : r.delta * r.better > 0
+              ? 'delta-good'
+              : 'delta-bad';
+        return (
+          <div key={r.label} className="wt-metric">
+            <small title={r.hint}>{r.label}</small>
+            <strong className={r.label === 'Balance delantero' && !balanceOk ? 'delta-bad' : undefined}>{r.value}</strong>
+            <em className={tone}>
+              {fmtDelta(r.delta, r.digits)}
+              {r.unit} {referenceLabel}
+            </em>
+          </div>
+        );
+      })}
     </div>
   );
 }

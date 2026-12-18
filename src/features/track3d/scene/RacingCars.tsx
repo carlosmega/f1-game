@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { findTeam } from '../../../domain/roster/roster';
 import type { CircuitDefinition, Roster, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
-import { RB22CarModel, useRB22FarGLTF, useRB22LodGLTF } from '../../../shared/models/RB22CarModel';
+import { RB22CarModel, useRB22FarGLTF, useRB22LodGLTFWhenReady } from '../../../shared/models/RB22CarModel';
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
@@ -140,7 +140,8 @@ export function RacingCarsRB22Instanced({
     () => shadowsEnabled && !isSoftwareWebGL(gl),
     [shadowsEnabled, gl]
   );
-  const lodGltf = useRB22LodGLTF();
+  // Null until loaded: meanwhile every car is drawn with the far LOD (see the hook).
+  const lodGltf = useRB22LodGLTFWhenReady();
   const farGltf = useRB22FarGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
@@ -156,8 +157,8 @@ export function RacingCarsRB22Instanced({
   }, [samples]);
 
   const lodEntries = useMemo(
-    () => buildRB22Entries(lodGltf.scene, maxAniso, 'near_'),
-    [lodGltf.scene, maxAniso]
+    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_') : []),
+    [lodGltf, maxAniso]
   );
   const farEntries = useMemo(
     () => buildRB22Entries(farGltf.scene, maxAniso, 'far_'),
@@ -619,7 +620,7 @@ export function RacingCarsRB22Instanced({
       const dx = cx - camPos.x;
       const dy = cy - camPos.y;
       const dz = cz - camPos.z;
-      const useFar = dx * dx + dy * dy + dz * dz > farSq;
+      const useFar = lodEntries.length === 0 || dx * dx + dy * dy + dz * dz > farSq;
       const entries = useFar ? farEntries : lodEntries;
       const refs = useFar ? farInstRefs.current : instRefs.current;
       const slot = useFar ? farCount++ : nearCount++;

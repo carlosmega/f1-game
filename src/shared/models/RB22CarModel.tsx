@@ -1,10 +1,31 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type { TeamDefinition, TyreCompound } from '../../domain/types';
+
+/**
+ * Car models the track suspends on, most important first: the light far LOD (shown for every
+ * car until the detailed one arrives) and the selected car's hero model. The near LOD is loaded
+ * without suspending by `useRB22LodGLTFWhenReady`.
+ */
+const TRACK_CAR_MODELS = ['/models/f1-2026-rb22-far.glb', '/models/f1-2026-rb22-hero.glb'] as const;
+
+/**
+ * Starts downloading and parsing the on-track car models right away, instead of when the 3D
+ * scene first mounts its cars: the track used to appear several seconds before any car did.
+ * index.html also `<link rel="preload">`s the far LOD so its download starts before this
+ * bundle has even been parsed. Safe to call repeatedly (useLoader caches by URL).
+ */
+export function preloadTrackCarModels(): void {
+  for (const url of TRACK_CAR_MODELS) {
+    useLoader.preload(GLTFLoader, url, (loader) => {
+      loader.setMeshoptDecoder(MeshoptDecoder);
+    });
+  }
+}
 
 /**
  * Shared loader hook for the real 280K-triangle Sketchfab F1 2026 model (`f1-2026-rb22.glb`).
@@ -36,6 +57,30 @@ export function useRB22LodGLTF() {
   return useLoader(GLTFLoader, '/models/f1-2026-rb22-lod.glb', (loader) => {
     loader.setMeshoptDecoder(MeshoptDecoder);
   });
+}
+
+/**
+ * Non-suspending variant of `useRB22LodGLTF`: returns null until the near LOD has loaded.
+ * Lets the track show every car with the light far LOD (~0.5 MB) straight away and swap in the
+ * detailed model when its ~1.2 MB download finishes, instead of showing no cars meanwhile.
+ */
+export function useRB22LodGLTFWhenReady() {
+  const [gltf, setGltf] = useState<ReturnType<typeof useRB22LodGLTF> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    loader.loadAsync('/models/f1-2026-rb22-lod.glb').then(
+      (g) => {
+        if (alive) setGltf(g as ReturnType<typeof useRB22LodGLTF>);
+      },
+      () => undefined // offline / failed: keep the far LOD for everyone
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return gltf;
 }
 
 /**

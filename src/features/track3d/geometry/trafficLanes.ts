@@ -115,3 +115,85 @@ export function solveTrafficLanes(
   }
   return { lanes, sides };
 }
+
+export interface HoldBackCar {
+  /** Distance along the lap, metres (0..trackLength), before any hold-back. */
+  s: number;
+  /** Actual lateral position on screen this frame, metres from the centreline. */
+  lane: number;
+  /** Excluded (pit lane, retired, spinning…). */
+  ignore?: boolean;
+  /** Arc-length factor at the car's lane (1 − lane × curvature): < 1 on the inside of a bend. */
+  arc?: number;
+}
+
+export interface HoldBackParams {
+  trackLength: number;
+  /** Nose-to-tail distance two cars in the same lane must keep (car length + margin). */
+  lengthM: number;
+  /** Lateral distance below which two cars would touch (car width + margin). */
+  widthM: number;
+  /** Most a hold-back may shrink this frame (release speed × dt), so cars ease back to sync. */
+  releaseM: number;
+  /**
+   * Largest hold-back allowed. Past it the cars may touch rather than drift away from where the
+   * race actually has them (which would also jam everyone behind).
+   */
+  maxHoldM: number;
+}
+
+/**
+ * Last line of defence against cars drawn inside each other. The lateral solver only says where
+ * cars *want* to be; their real sideways motion is rate-limited, so a faster car can reach the
+ * one ahead before it has finished moving aside. Real cars cannot drive through each other: while
+ * two cars are not yet clear sideways, the one behind is held back along the track (render only)
+ * so its nose stays behind the other's gearbox. The hold eases off at `releaseM` per frame once
+ * the way is clear.
+ *
+ * @param prevHold metres each car was held back last frame (same order as `cars`).
+ * @returns metres to hold each car back this frame.
+ */
+export function holdBackOverlaps(cars: HoldBackCar[], prevHold: number[], p: HoldBackParams): number[] {
+  const n = cars.length;
+  const half = p.trackLength / 2;
+  const wrap = (d: number) => (d > half ? d - p.trackLength : d < -half ? d + p.trackLength : d);
+  // Start from last frame's hold, eased off: cars only ever slide back into sync gradually.
+  // Bigger holds ease off faster (up to 3× at 10 m) so a car never lingers far from its race position.
+  const drawn = cars.map((c, i) => {
+    const h = prevHold[i] ?? 0;
+    return c.s - Math.min(p.maxHoldM, Math.max(0, h - p.releaseM * (1 + Math.min(2, h / 5))));
+  });
+  const active = cars.map((_, i) => i).filter((i) => !cars[i].ignore);
+
+  // Whoever is drawn behind yields, by the least distance that clears the car ahead. A few
+  // passes settle chains (pushing one car back can bring it up against the one behind it).
+  for (let pass = 0; pass < 4; pass++) {
+    const order = [...active].sort((a, b) => drawn[b] - drawn[a]);
+    let moved = false;
+    for (let oi = 0; oi < order.length; oi++) {
+      const b = order[oi];
+      for (let oj = 0; oj < order.length; oj++) {
+        if (oj === oi) continue;
+        const a = order[oj];
+        if (Math.abs(cars[a].lane - cars[b].lane) >= p.widthM) continue;
+        const ds = wrap(drawn[a] - drawn[b]);
+        // On the inside of a bend the same centreline gap is a shorter real gap.
+        const arc = Math.min(1, Math.max(0.5, Math.min(cars[a].arc ?? 1, cars[b].arc ?? 1)));
+        const needM = p.lengthM / arc;
+        // Pair handled from the car behind (ties: the later index yields).
+        if (ds < 0 || (ds === 0 && b < a) || ds >= needM) continue;
+        const limit = cars[b].s - p.maxHoldM;
+        const next = Math.max(drawn[a] - needM, limit);
+        if (next < drawn[b] - 1e-6) {
+          drawn[b] = next;
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+
+  const hold = new Array<number>(n).fill(0);
+  for (const i of active) hold[i] = Math.max(0, wrap(cars[i].s - drawn[i]));
+  return hold;
+}

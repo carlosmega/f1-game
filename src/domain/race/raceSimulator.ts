@@ -30,6 +30,31 @@ const MIN_FOLLOW_M = 13;
 const MIN_FOLLOW_M_START = 8;
 /** A move that hasn't completed in this many seconds is abandoned (the car drops back). */
 const PASS_MAX_SEC = 8.5;
+/**
+ * A real overtake starts with the attacker pulling out of the slipstream. For this long after
+ * committing it cannot close to less than PULL_OUT_GAP_M on the car ahead, so the 3D view has
+ * time to move it aside before the cars are nose to tail (otherwise they are drawn inside each
+ * other).
+ */
+const PULL_OUT_SEC = 1.1;
+const PULL_OUT_GAP_M = 7;
+
+/** Within this many metres an attacker and its target count as side by side. */
+const ALONGSIDE_M = 12;
+
+/** True while `car` is attacking, or being attacked by, a car right alongside it. */
+function isInWheelToWheelFight(ordered: CarState[], car: CarState, worldLenM: number): boolean {
+  const near = (other: CarState) =>
+    Math.abs(other.totalProgress - car.totalProgress) * worldLenM < ALONGSIDE_M && !other.inPitLane && !other.dnf;
+  if (car.passTargetId) {
+    const target = ordered.find((c) => c.driverId === car.passTargetId);
+    if (target && near(target)) return true;
+  }
+  for (const other of ordered) {
+    if (other.passTargetId === car.driverId && near(other)) return true;
+  }
+  return false;
+}
 
 /** Active runners always classify ahead of DNF retirements (which order by distance covered). */
 function compareCarsClassification(a: CarState, b: CarState): number {
@@ -742,6 +767,11 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           progressDelta *= towFactor;
         }
 
+        if (committed && (car.passTimer ?? 0) < PULL_OUT_SEC) {
+          const pullOutLimit = ahead.totalProgress - PULL_OUT_GAP_M / worldLenM - car.totalProgress;
+          if (progressDelta > pullOutLimit) progressDelta = Math.max(progressDelta * 0.9, Math.min(progressDelta, pullOutLimit));
+        }
+
         const nextProg = car.totalProgress + progressDelta;
         if (!committed && nextProg > ahead.totalProgress - minFollowProgress) {
           const paceAdv = (car.speedKmh - ahead.speedKmh) / 35;
@@ -754,7 +784,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             Math.min(0.95, circuit.overtakingFactor * 0.55 + paceAdv * 0.25 + overtakeBonus)
           );
           const stepPassChance = 1 - Math.pow(1 - basePassRate, Math.max(0.02, dtSec) / 0.05);
-          if (paceAdv <= 0 || rng.next() > stepPassChance) {
+          // Never a third car into a fight already wheel to wheel: wait until the pair is clear.
+          if (paceAdv <= 0 || isInWheelToWheelFight(ordered, ahead, worldLenM) || rng.next() > stepPassChance) {
             progressDelta = Math.max(
               progressDelta * 0.8,
               Math.min(progressDelta, ahead.totalProgress - minFollowProgress - car.totalProgress)

@@ -8,6 +8,7 @@ import type { SimWorkerClient } from '../../../sim/simClient';
 import { isSoftwareWebGL } from '../webgl';
 import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
+import { renderHoldMetres } from '../geometry/renderHold';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 import { AtmosphericSkyFallback } from './AtmosphericSkyFallback';
@@ -126,7 +127,10 @@ export function BroadcastCameraAndAtmosphere({
     const activeSpeed = speedRef.current;
     const speedBoost = Math.max(1, Math.min(4.2, activeSpeed * 0.9));
     // Same interpolated progress the car itself is drawn with, so camera and car never drift apart
-    const camProg = simClient.renderLapProgress(selected.driverId) ?? selected.lapProgress;
+    // …minus any render-only hold-back keeping it from being drawn inside the car ahead.
+    const rawProg = simClient.renderLapProgress(selected.driverId) ?? selected.lapProgress;
+    const held = (renderHoldMetres.get(selected.driverId) ?? 0) / Math.max(1, trackLength);
+    const camProg = rawProg - held < 0 ? rawProg - held + 1 : rawProg - held;
 
     const pose = sampleHighResPose(samples, camProg);
     // Look-ahead sample ~40 m down the road so the camera anticipates sweeping curves like Slow Roads

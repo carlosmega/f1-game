@@ -23,6 +23,8 @@ export interface LateralStepInput {
   simSpeed: number;
   /** Optional track centerline signed curvature (1/R, >0 right turn) for true curved-arc heading & apex bite. */
   signedCurvature?: number;
+  /** >1 when the car must get out of the way quickly (it is being held behind another car). */
+  urgency?: number;
 }
 
 export interface LateralStepOutput {
@@ -56,14 +58,15 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
     dtSec,
     simSpeed,
     signedCurvature = 0,
+    urgency = 1,
   } = input;
   const dt = Math.max(0.001, Math.min(0.05, dtSec));
   const speedScale = Math.max(1, Math.min(2.8, simSpeed * 0.72));
 
   // Critically damped spring (zeta = 1.0): zero overshoot, calm human S-curve onset & settle
-  const omega = 1.95 * speedScale;
+  const omega = 1.95 * speedScale * urgency;
   const rawAccel = omega * omega * (targetLane - currentLane) - 2 * omega * currentVel;
-  const maxAccel = 6.2 * speedScale * speedScale;
+  const maxAccel = 6.2 * speedScale * speedScale * urgency * urgency;
   const accel = Math.max(-maxAccel, Math.min(maxAccel, rawAccel));
 
   let vel = currentVel + accel * dt;

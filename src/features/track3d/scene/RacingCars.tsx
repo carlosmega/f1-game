@@ -13,22 +13,14 @@ import {
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
-import {
-  evaluateIncidentPose,
-  lerpAngle,
-  stepLateralKinematics,
-} from '../geometry/carKinematics';
+import { evaluateIncidentPose, lerpAngle } from '../geometry/carKinematics';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
-import { solveTrafficLanes, type TrafficCar } from '../geometry/trafficLanes';
+import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
+import { renderHoldMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
-/** Visual car footprint (RB22 model × CAR_SCALE), used to keep cars from overlapping. */
-const CAR_LENGTH_M = 5.5 * CAR_SCALE;
-const CAR_WIDTH_M = 2.0 * CAR_SCALE;
-/** Distance after the start line over which cars leave their grid column for the racing line. */
-const START_MERGE_M = 140;
 
 interface RB22LodMeshEntry {
   key: string;
@@ -259,24 +251,16 @@ export function RacingCarsRB22Instanced({
   const speedRef = useRef<SimSpeed>(simSpeed);
   speedRef.current = simSpeed;
 
-  const laneMapRef = useRef(new Map<string, number>());
-  const devMapRef = useRef(new Map<string, number>());
-  const devVelMapRef = useRef(new Map<string, number>());
   const prevSpeedMapRef = useRef(new Map<string, number>());
   const rollMapRef = useRef(new Map<string, number>());
   const pitchMapRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
-  const sideMapRef = useRef(new Map<string, number>());
-  /** Tracks committed overtaking moves through pull-out, parallel pass, and post-pass clear merge-back. */
-  const activePassRef = useRef(new Map<string, { targetId: string; side: number }>());
-  const indexByIdRef = useRef(new Map<string, number>());
   /** Tracks last emitted incident timestamp per car so initial spark/smoke burst fires once. */
   const incidentBurstRef = useRef(new Map<string, number>());
   const smokeEmitAccumRef = useRef(0);
   const lastRaceIdRef = useRef<string | null>(null);
   const fxHandleRef = useRef<IncidentEffectsHandle | null>(null);
-  const progsRef = useRef<number[]>([]);
-  const trafficRef = useRef<TrafficCar[]>([]);
+  const rawInRef = useRef<number[]>([]);
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
@@ -341,6 +325,18 @@ export function RacingCarsRB22Instanced({
     return map;
   }, [roster.drivers]);
 
+  const layout = useMemo(
+    () =>
+      new CarLayout({
+        samples,
+        trackLength,
+        isStreet,
+        circuitLengthKm: circuit.lengthKm,
+        driverLineBias,
+      }),
+    [samples, trackLength, isStreet, circuit.lengthKm, driverLineBias]
+  );
+
   useFrame(({ clock, camera }, delta) => {
     const state = simClient.latestFrame;
     if (!state || !shadowsRef.current || samples.length === 0) return;
@@ -348,16 +344,13 @@ export function RacingCarsRB22Instanced({
     // Reset per-car kinematics cleanly when a new race loads
     if (lastRaceIdRef.current !== state.raceId) {
       lastRaceIdRef.current = state.raceId;
-      laneMapRef.current.clear();
-      devMapRef.current.clear();
-      devVelMapRef.current.clear();
       prevSpeedMapRef.current.clear();
       rollMapRef.current.clear();
       pitchMapRef.current.clear();
       yawMapRef.current.clear();
-      sideMapRef.current.clear();
-      activePassRef.current.clear();
       incidentBurstRef.current.clear();
+      layout.reset();
+      renderHoldMetres.clear();
     }
 
     // Real culling: only visible rivals are written (compacted into slots 0..k-1) and
@@ -382,150 +375,23 @@ export function RacingCarsRB22Instanced({
     const emitPeriodicSmoke = smokeEmitAccumRef.current >= 0.085;
     if (emitPeriodicSmoke) smokeEmitAccumRef.current = 0;
 
-    const pitLane = isStreet ? 4.85 : 6.4;
-    const gridLane = isStreet ? 1.5 : 1.75;
-    // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
-    const maxPassLane = isStreet ? 3.3 : 4.1;
-    const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
-
-    // Pass 1: interpolated progress + minimum-curvature Outside-Inside-Outside racing line + 3-phase F1 overtakes.
-    const progs = progsRef.current;
-    const traffic = trafficRef.current;
-    const idxById = indexByIdRef.current;
-    idxById.clear();
-    progs.length = cars.length;
-    traffic.length = cars.length;
+    // Where each car sits: racing line, overtakes, spacing, sideways inertia, hold-back.
+    const rawIn = rawInRef.current;
+    rawIn.length = cars.length;
     for (let i = 0; i < cars.length; i++) {
-      const car = cars[i];
-      idxById.set(car.driverId, i);
-      progs[i] = simClient.renderLapProgress(car.driverId) ?? car.lapProgress;
+      rawIn[i] = simClient.renderLapProgress(cars[i].driverId) ?? cars[i].lapProgress;
     }
+    const { rawProgs, holds, lanes: actualLanes, steerYaws } = layout.step(cars, rawIn, clampedDt, activeSpeed);
+    for (let i = 0; i < cars.length; i++) renderHoldMetres.set(cars[i].driverId, holds[i]);
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
-      const prog = progs[i];
-      let want = 0;
-      if (car.inPitLane) {
-        want = pitLane;
-        activePassRef.current.delete(car.driverId);
-      } else {
-        const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
-        const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
-        const ease = merge * merge * (3 - 2 * merge);
-        const basePose = sampleHighResPose(samples, prog);
-        // Subtle personal line bias on straights/approach, faded near apexes so everyone hits the apex cleanly
-        const cornerFade = Math.max(0.12, 1 - Math.abs(basePose.signedCurvature) * 32);
-        const personalBias = (driverLineBias.get(car.driverId) ?? 0) * cornerFade;
-        const racingLine = Math.max(
-          -maxPassLane + 0.45,
-          Math.min(maxPassLane - 0.45, basePose.racingLineLane + personalBias)
-        );
-        want = gridSide + (racingLine - gridSide) * ease;
-
-        // 3-phase F1 overtaking choreography:
-        // 1) Pull smoothly out of slipstream (~24 m behind) onto the open side of the track
-        // 2) Hold clean parallel wheel-to-wheel lane while surging past
-        // 3) Stay clear until >10 m ahead of the overtaken car before gliding gracefully back to racing line
-        if (car.passTargetId && !car.dnf && !car.incident) {
-          const existing = activePassRef.current.get(car.driverId);
-          if (!existing || existing.targetId !== car.passTargetId) {
-            const targetIdx = idxById.get(car.passTargetId);
-            const targetLane =
-              targetIdx !== undefined
-                ? (laneMapRef.current.get(car.passTargetId) ??
-                    sampleHighResPose(samples, progs[targetIdx]).racingLineLane)
-                : racingLine;
-            const prevSide = sideMapRef.current.get(car.driverId);
-            // Choose the side with more clear asphalt width relative to the defender
-            const openSide =
-              prevSide ||
-              (targetLane > 0.35 ? -1 : targetLane < -0.35 ? 1 : i % 2 === 0 ? -1 : 1);
-            activePassRef.current.set(car.driverId, { targetId: car.passTargetId, side: openSide });
-          }
-        }
-
-        const passState = activePassRef.current.get(car.driverId);
-        if (passState) {
-          const targetIdx = idxById.get(passState.targetId);
-          if (
-            car.dnf ||
-            car.incident ||
-            targetIdx === undefined ||
-            cars[targetIdx].inPitLane ||
-            cars[targetIdx].dnf
-          ) {
-            activePassRef.current.delete(car.driverId);
-          } else {
-            let dsAhead = (progs[targetIdx] - prog) * trackLength;
-            if (dsAhead > trackLength / 2) dsAhead -= trackLength;
-            if (dsAhead < -trackLength / 2) dsAhead += trackLength;
-
-            // Clear pass state once well ahead (>11 m), out of range (>25 m behind), or aborted before pulling alongside
-            if (dsAhead > 25 || dsAhead < -11 || (!car.passTargetId && dsAhead > 2.5)) {
-              activePassRef.current.delete(car.driverId);
-            } else {
-              let passEnv = 0;
-              if (dsAhead > 5) {
-                // Phase 1: smooth S-curve pull-out from slipstream (25 m -> 5 m behind)
-                const u = Math.max(0, Math.min(1, (25 - dsAhead) / 20));
-                passEnv = u * u * (3 - 2 * u);
-              } else if (dsAhead >= -1.5) {
-                // Phase 2: wheel-to-wheel parallel pass
-                passEnv = 1.0;
-              } else {
-                // Phase 3: hold lane until clear of rival's nose, then glide smoothly back (-1.5 m -> -11 m)
-                const u = Math.max(0, Math.min(1, (11 + dsAhead) / 9.5));
-                passEnv = u * u * (3 - 2 * u);
-              }
-
-              const defenderLane =
-                laneMapRef.current.get(passState.targetId) ??
-                sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
-              const passLane = Math.max(
-                -maxPassLane,
-                Math.min(maxPassLane, defenderLane + passState.side * (CAR_WIDTH_M + 0.92))
-              );
-              want = want + (passLane - want) * passEnv;
-              sideMapRef.current.set(car.driverId, passState.side);
-            }
-          }
-        }
-      }
-
-      const ignoreTraffic =
-        car.inPitLane || car.dnf || car.incident?.kind === 'SPIN' || car.incident?.kind === 'CRASH';
-      traffic[i] = {
-        s: prog * trackLength,
-        lane: want,
-        currentLane: laneMapRef.current.get(car.driverId),
-        ignore: ignoreTraffic,
-        preferredSide: sideMapRef.current.get(car.driverId),
-      };
-    }
-
-    // Pass 2: smooth C1 wheel-to-wheel separation ONLY when cars are genuinely closing/alongside.
-    // Total influence = overlapM (~6.3m) + rampM (5.2m) = 11.5m < MIN_FOLLOW_M (13m), so cars
-    // running in a normal slipstream train stay cleanly in the draft instead of twitching sideways!
-    const solved = solveTrafficLanes(traffic, {
-      trackLength,
-      overlapM: CAR_LENGTH_M * 1.52,
-      rampM: 5.2,
-      sepM: CAR_WIDTH_M + 0.85,
-      maxLane: maxPassLane,
-    });
-    for (let i = 0; i < cars.length; i++) {
-      const driverId = cars[i].driverId;
-      if (solved.sides[i] !== 0) {
-        sideMapRef.current.set(driverId, solved.sides[i]);
-      } else if (!traffic[i].ignore && !cars[i].passTargetId && !activePassRef.current.has(driverId)) {
-        sideMapRef.current.delete(driverId);
-      }
-    }
-
-    for (let i = 0; i < cars.length; i++) {
-      const car = cars[i];
-      const smoothProg = progs[i];
+      let smoothProg = rawProgs[i] - holds[i] / trackLength;
+      if (smoothProg < 0) smoothProg += 1;
       const pose = sampleHighResPose(samples, smoothProg);
+      const actualLane = actualLanes[i];
+      const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
+      const mergeEase = merge * merge * (3 - 2 * merge);
 
       const targetRoll =
         state.status === 'RACING' && !car.dnf
@@ -546,36 +412,6 @@ export function RacingCarsRB22Instanced({
       const smoothPitch = prevPitch + (targetPitch - prevPitch) * (1 - Math.exp(-clampedDt * 8));
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
-      // Decompose lateral position into zero-lag optimal racing line + smooth 2nd-order deviation:
-      // cars track the C2/C3 Outside-Inside-Outside racing line dead-on (zero apex lag!) while
-      // overtakes, wheel-to-wheel spacing, grid merges & pit entries stay silky S-curves.
-      const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
-      const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
-      const mergeEase = merge * merge * (3 - 2 * merge);
-      const baseLine = car.inPitLane
-        ? pitLane
-        : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
-      const targetLane = car.inPitLane ? pitLane : solved.lanes[i];
-      const targetDev = targetLane - baseLine;
-      const prevDev = devMapRef.current.get(car.driverId) ?? targetDev;
-      const prevDevVel = devVelMapRef.current.get(car.driverId) ?? 0;
-      const forwardSpeedMps = (car.speedKmh / 3.6) * worldScaleRatio;
-
-      const latStep = stepLateralKinematics({
-        currentLane: prevDev,
-        currentVel: prevDevVel,
-        targetLane: targetDev,
-        forwardSpeedMps,
-        dtSec: clampedDt,
-        simSpeed: Math.max(1, activeSpeed),
-        signedCurvature: pose.signedCurvature,
-      });
-      devMapRef.current.set(car.driverId, latStep.lane);
-      devVelMapRef.current.set(car.driverId, latStep.vel);
-
-      const actualLane = baseLine + latStep.lane;
-      laneMapRef.current.set(car.driverId, actualLane);
-
       // Apply physical incident trajectory overlay (contact wobble, lockup wide, spin, or crash slide-off)
       const incOverlay = evaluateIncidentPose(state.elapsedTime, car.incident, actualLane);
       const renderLane =
@@ -594,7 +430,7 @@ export function RacingCarsRB22Instanced({
       const lineTangentYaw = -Math.atan2(lineSlope, arcScale);
       const totalSteerYaw = Math.max(
         -0.34,
-        Math.min(0.34, lineTangentYaw + latStep.steerYawOffset)
+        Math.min(0.34, lineTangentYaw + steerYaws[i])
       );
       const desiredHeading =
         pose.heading + (incOverlay.isSpinning ? 0 : totalSteerYaw) + incOverlay.yawOffset;

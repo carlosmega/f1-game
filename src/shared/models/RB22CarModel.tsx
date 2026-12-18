@@ -5,6 +5,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type { TeamDefinition, TyreCompound } from '../../domain/types';
+import { isDecalMaterial, teamCarModel } from './teamCarModels';
 
 /**
  * Car models the track suspends on, most important first: the light far LOD (shown for every
@@ -124,7 +125,12 @@ function applyCrispTextureFiltering(mat: THREE.Material, maxAniso: number) {
  * - Dynamic FIA Rear Rain / 350kW Override LED glow
  * - Optional driver helmet & mirrored visor inside the cockpit for on-track realism
  */
-export function RB22CarModel({
+export function RB22CarModel(props: RB22CarInstanceProps) {
+  // Teams with their own model show their real livery; the rest get the RB22 in team colours.
+  return teamCarModel(props.team.id) ? <TeamCarModel {...props} /> : <RB22PaintedCarModel {...props} />;
+}
+
+function RB22PaintedCarModel({
   team,
   compound,
   aeroMode = 'Z',
@@ -276,38 +282,102 @@ export function RB22CarModel({
   return (
     <group scale={[scale, scale, scale]} position={[0, 0.032 * scale, 0]}>
       <primitive object={cloned} />
-      {showDriver && (
-        <group position={[0, 0.68, 0.08]}>
-          {/* Glossy F1 Driver Helmet */}
-          <mesh scale={[0.92, 0.96, 1.1]} castShadow={castShadow}>
-            <sphereGeometry args={[0.155, 20, 16]} />
-            <meshPhysicalMaterial
-              color={team.accentColor}
-              roughness={0.14}
-              metalness={0.35}
-              clearcoat={1}
-              clearcoatRoughness={0.05}
-              envMapIntensity={1.6}
-            />
-          </mesh>
-          {/* Mirrored Dark Iridescent Visor */}
-          <mesh position={[0, 0.015, 0.075]} scale={[0.94, 0.42, 0.85]}>
-            <sphereGeometry args={[0.145, 16, 12, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
-            <meshPhysicalMaterial
-              color="#0b1220"
-              roughness={0.06}
-              metalness={0.92}
-              clearcoat={1}
-              envMapIntensity={2.0}
-            />
-          </mesh>
-          {/* Fireproof Racing Suit Shoulders & HANS Collar */}
-          <mesh position={[0, -0.17, 0.03]} scale={[1.3, 0.7, 0.85]}>
-            <sphereGeometry args={[0.16, 12, 10]} />
-            <meshStandardMaterial color={team.secondaryColor} roughness={0.85} />
-          </mesh>
-        </group>
-      )}
+      {showDriver && <DriverFigure team={team} castShadow={castShadow} />}
+    </group>
+  );
+}
+
+/** Helmet, visor and shoulders placed in the cockpit (the GLBs have no driver). */
+function DriverFigure({ team, castShadow }: { team: TeamDefinition; castShadow: boolean }) {
+  return (
+    <group position={[0, 0.68, 0.08]}>
+      {/* Glossy F1 Driver Helmet */}
+      <mesh scale={[0.92, 0.96, 1.1]} castShadow={castShadow}>
+        <sphereGeometry args={[0.155, 20, 16]} />
+        <meshPhysicalMaterial
+          color={team.accentColor}
+          roughness={0.14}
+          metalness={0.35}
+          clearcoat={1}
+          clearcoatRoughness={0.05}
+          envMapIntensity={1.6}
+        />
+      </mesh>
+      {/* Mirrored Dark Iridescent Visor */}
+      <mesh position={[0, 0.015, 0.075]} scale={[0.94, 0.42, 0.85]}>
+        <sphereGeometry args={[0.145, 16, 12, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
+        <meshPhysicalMaterial
+          color="#0b1220"
+          roughness={0.06}
+          metalness={0.92}
+          clearcoat={1}
+          envMapIntensity={2.0}
+        />
+      </mesh>
+      {/* Fireproof Racing Suit Shoulders & HANS Collar */}
+      <mesh position={[0, -0.17, 0.03]} scale={[1.3, 0.7, 0.85]}>
+        <sphereGeometry args={[0.16, 12, 10]} />
+        <meshStandardMaterial color={team.secondaryColor} roughness={0.85} />
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * A team's own car model (see teamCarModels.ts) with its real livery, sponsors and rear light
+ * as authored. Same position, scale and driver as the RB22, so it is a drop-in replacement.
+ */
+function TeamCarModel({
+  team,
+  scale = 1,
+  showDriver = false,
+  castShadow = false,
+}: RB22CarInstanceProps) {
+  const { gl, invalidate } = useThree();
+  const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
+  const gltf = useLoader(GLTFLoader, teamCarModel(team.id)!.near, (loader) => {
+    loader.setMeshoptDecoder(MeshoptDecoder);
+  });
+  const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+
+  useEffect(() => {
+    const disposedMats: THREE.Material[] = [];
+
+    cloned.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (!obj.userData.origMaterial) {
+        const firstMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        obj.userData.origMaterial = firstMat;
+        obj.userData.origMatName = firstMat?.name ?? '';
+      }
+      const origMat = obj.userData.origMaterial as THREE.Material | undefined;
+      const matName = (obj.userData.origMatName as string) ?? '';
+      obj.castShadow = castShadow;
+      obj.receiveShadow = castShadow;
+      if (!origMat || !('envMapIntensity' in origMat)) return;
+      const mat = (origMat as THREE.MeshStandardMaterial).clone();
+      mat.envMapIntensity = 1.35;
+      if (isDecalMaterial(matName)) {
+        mat.polygonOffset = true;
+        mat.polygonOffsetFactor = -2;
+        mat.polygonOffsetUnits = -2;
+        mat.depthWrite = false;
+      }
+      applyCrispTextureFiltering(mat, maxAniso);
+      obj.material = mat;
+      disposedMats.push(mat);
+    });
+
+    invalidate();
+    return () => {
+      disposedMats.forEach((m) => m.dispose());
+    };
+  }, [cloned, castShadow, maxAniso, invalidate]);
+
+  return (
+    <group scale={[scale, scale, scale]} position={[0, 0.032 * scale, 0]}>
+      <primitive object={cloned} />
+      {showDriver && <DriverFigure team={team} castShadow={castShadow} />}
     </group>
   );
 }

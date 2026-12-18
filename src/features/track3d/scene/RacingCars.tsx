@@ -5,6 +5,11 @@ import { findTeam } from '../../../domain/roster/roster';
 import type { CircuitDefinition, Roster, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
 import { RB22CarModel, useRB22FarGLTF, useRB22LodGLTFWhenReady } from '../../../shared/models/RB22CarModel';
+import {
+  isDecalMaterial,
+  TEAM_CAR_MODELS,
+  useTeamCarModelsWhenReady,
+} from '../../../shared/models/teamCarModels';
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
@@ -33,11 +38,27 @@ interface RB22LodMeshEntry {
   colorRole: 'paint' | 'accent' | 'led' | 'static';
 }
 
+/** One family of instanced car meshes: a model (near + far LOD) shared by one or more teams. */
+interface CarModelGroup {
+  key: string;
+  near: RB22LodMeshEntry[];
+  far: RB22LodMeshEntry[];
+}
+
 /**
- * Flattens an RB22 GLB into per-mesh instancing entries, replacing the paint/accent/LED
- * materials with team-tintable versions (colour comes from the per-instance colour attribute).
+ * Flattens a car GLB into per-mesh instancing entries.
+ * - `tint`: the RB22 paint/accent materials become team-tintable (colour comes from the
+ *   per-instance colour attribute), for teams without a model of their own.
+ * - `livery`: every material is kept as authored (real livery and sponsors); only the rear
+ *   light is recoloured, and decals get a depth offset.
  */
-function buildRB22Entries(scene: THREE.Object3D, maxAniso: number, keyPrefix: string): RB22LodMeshEntry[] {
+function buildRB22Entries(
+  scene: THREE.Object3D,
+  maxAniso: number,
+  keyPrefix: string,
+  mode: 'tint' | 'livery' = 'tint'
+): RB22LodMeshEntry[] {
+  const tint = mode === 'tint';
   scene.updateMatrixWorld(true);
   const entries: RB22LodMeshEntry[] = [];
 
@@ -50,7 +71,7 @@ function buildRB22Entries(scene: THREE.Object3D, maxAniso: number, keyPrefix: st
     let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
     let material: THREE.Material;
 
-    if (matName === 'redbull_paint.007') {
+    if (tint && matName === 'redbull_paint.007') {
       colorRole = 'paint';
       if (srcStd?.normalMap) {
         srcStd.normalMap.anisotropy = maxAniso;
@@ -65,7 +86,7 @@ function buildRB22Entries(scene: THREE.Object3D, maxAniso: number, keyPrefix: st
         normalMap: srcStd?.normalMap ?? null,
         envMapIntensity: 1.55,
       });
-    } else if (matName === 'redbull_color.005') {
+    } else if (tint && matName === 'redbull_color.005') {
       colorRole = 'accent';
       material = new THREE.MeshPhysicalMaterial({
         color: '#ffffff',
@@ -93,6 +114,12 @@ function buildRB22Entries(scene: THREE.Object3D, maxAniso: number, keyPrefix: st
         tex.anisotropy = maxAniso;
         tex.minFilter = THREE.LinearMipmapLinearFilter;
         tex.magFilter = THREE.LinearFilter;
+      }
+      if (!tint && isDecalMaterial(matName)) {
+        clonedMat.polygonOffset = true;
+        clonedMat.polygonOffsetFactor = -2;
+        clonedMat.polygonOffsetUnits = -2;
+        clonedMat.depthWrite = false;
       }
       material = clonedMat;
     }
@@ -165,20 +192,62 @@ export function RacingCarsRB22Instanced({
     [farGltf.scene, maxAniso]
   );
 
+  // Red Bull rivals keep the RB22's own livery instead of a flat team tint.
+  const lodLiveryEntries = useMemo(
+    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery') : []),
+    [lodGltf, maxAniso]
+  );
+  const farLiveryEntries = useMemo(
+    () => buildRB22Entries(farGltf.scene, maxAniso, 'rbfar_', 'livery'),
+    [farGltf.scene, maxAniso]
+  );
+  // Teams with their own model (real livery); each appears once its far LOD has loaded.
+  const teamModels = useTeamCarModelsWhenReady();
+  const teamGroups = useMemo(() => {
+    const list: CarModelGroup[] = [];
+    for (const teamId of Object.keys(TEAM_CAR_MODELS)) {
+      const loaded = teamModels[teamId];
+      if (!loaded?.far) continue;
+      list.push({
+        key: teamId,
+        near: loaded.near ? buildRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery') : [],
+        far: buildRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
+      });
+    }
+    return list;
+  }, [teamModels, maxAniso]);
+
+  /** Group 0 is the team-tinted RB22 (fallback for every team); group 1 is Red Bull's livery. */
+  const groups = useMemo<CarModelGroup[]>(
+    () => [
+      { key: 'rb22', near: lodEntries, far: farEntries },
+      { key: 'redbull', near: lodLiveryEntries, far: farLiveryEntries },
+      ...teamGroups,
+    ],
+    [lodEntries, farEntries, lodLiveryEntries, farLiveryEntries, teamGroups]
+  );
+  const groupIndexByTeam = useMemo(() => {
+    const m = new Map<string, number>();
+    groups.forEach((g, i) => {
+      if (i > 0) m.set(g.key, i);
+    });
+    return m;
+  }, [groups]);
+
   useEffect(() => {
     return () => {
-      lodEntries.forEach((e) => e.material.dispose());
+      for (const g of groups) {
+        g.near.forEach((e) => e.material.dispose());
+        g.far.forEach((e) => e.material.dispose());
+      }
     };
-  }, [lodEntries]);
-  useEffect(() => {
-    return () => {
-      farEntries.forEach((e) => e.material.dispose());
-    };
-  }, [farEntries]);
+  }, [groups]);
 
   const heroGroupRef = useRef<THREE.Group | null>(null);
-  const instRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
-  const farInstRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
+  /** Per model group: instanced meshes of its near and far LOD. */
+  const groupRefs = useRef<Array<{ near: Array<THREE.InstancedMesh | null>; far: Array<THREE.InstancedMesh | null> }>>([]);
+  const nearCountsRef = useRef<number[]>([]);
+  const farCountsRef = useRef<number[]>([]);
   const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
   const visorsRef = useRef<THREE.InstancedMesh | null>(null);
   const shadowsRef = useRef<THREE.InstancedMesh | null>(null);
@@ -298,8 +367,12 @@ export function RacingCarsRB22Instanced({
     frustum.setFromProjectionMatrix(projScreen);
     const camPos = camera.position;
     const farSq = farLodSqRef.current;
-    let nearCount = 0;
-    let farCount = 0;
+    const nearCounts = nearCountsRef.current;
+    const farCounts = farCountsRef.current;
+    nearCounts.length = groups.length;
+    farCounts.length = groups.length;
+    nearCounts.fill(0);
+    farCounts.fill(0);
     let riderCount = 0;
 
     const cars = state.cars;
@@ -620,10 +693,15 @@ export function RacingCarsRB22Instanced({
       const dx = cx - camPos.x;
       const dy = cy - camPos.y;
       const dz = cz - camPos.z;
-      const useFar = lodEntries.length === 0 || dx * dx + dy * dy + dz * dz > farSq;
-      const entries = useFar ? farEntries : lodEntries;
-      const refs = useFar ? farInstRefs.current : instRefs.current;
-      const slot = useFar ? farCount++ : nearCount++;
+      // Own model when loaded, else the RB22 in team colours (group 0).
+      const gi = groupIndexByTeam.get(car.teamId) ?? 0;
+      const group = groups[gi];
+      const useFar = group.near.length === 0 || dx * dx + dy * dy + dz * dz > farSq;
+      const entries = useFar ? group.far : group.near;
+      const groupMeshes = groupRefs.current[gi];
+      if (!groupMeshes) continue;
+      const refs = useFar ? groupMeshes.far : groupMeshes.near;
+      const slot = useFar ? farCounts[gi]++ : nearCounts[gi]++;
 
       for (let m = 0; m < entries.length; m++) {
         const inst = refs[m];
@@ -669,8 +747,12 @@ export function RacingCarsRB22Instanced({
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       }
     };
-    flush(instRefs.current, lodEntries.length, nearCount);
-    flush(farInstRefs.current, farEntries.length, farCount);
+    for (let gi = 0; gi < groups.length; gi++) {
+      const groupMeshes = groupRefs.current[gi];
+      if (!groupMeshes) continue;
+      flush(groupMeshes.near, groups[gi].near.length, nearCounts[gi]);
+      flush(groupMeshes.far, groups[gi].far.length, farCounts[gi]);
+    }
 
     // 3D Pit Exit Projection beacon
     const proj = state.pitProjections[selectedRef.current];
@@ -731,31 +813,39 @@ export function RacingCarsRB22Instanced({
         <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} envMapIntensity={1.9} />
       </instancedMesh>
 
-      {/* 19 Rival Cars via Smooth-Normal RB22 LOD InstancedMeshes with Clearcoat Physical Paint */}
-      {lodEntries.map((entry, idx) => (
-        <instancedMesh
-          key={entry.key}
-          castShadow={effectiveShadows}
-          receiveShadow={effectiveShadows}
-          frustumCulled={false}
-          ref={(el) => {
-            instRefs.current[idx] = el;
-          }}
-          args={[entry.geometry, entry.material, 20]}
-        />
-      ))}
-
-      {/* Distant rivals: ~21K-tri simplified RB22 (shadow casters only; receiving is invisible at range) */}
-      {farEntries.map((entry, idx) => (
-        <instancedMesh
-          key={entry.key}
-          castShadow={effectiveShadows}
-          frustumCulled={false}
-          ref={(el) => {
-            farInstRefs.current[idx] = el;
-          }}
-          args={[entry.geometry, entry.material, 20]}
-        />
+      {/* Rival cars: one set of instanced meshes per model group (near LOD close to the camera, far LOD beyond) */}
+      {groups.map((group, gi) => (
+        // cleanSkip: cars keep their real paint and sponsors in the "Limpio" style too.
+        <group key={group.key} userData={{ cleanSkip: true }}>
+          {group.near.map((entry, idx) => (
+            <instancedMesh
+              key={entry.key}
+              castShadow={effectiveShadows}
+              receiveShadow={effectiveShadows}
+              frustumCulled={false}
+              visible={false}
+              ref={(el) => {
+                const slots = (groupRefs.current[gi] ??= { near: [], far: [] });
+                slots.near[idx] = el;
+              }}
+              args={[entry.geometry, entry.material, 20]}
+            />
+          ))}
+          {/* Distant rivals: shadow casters only (receiving is invisible at range) */}
+          {group.far.map((entry, idx) => (
+            <instancedMesh
+              key={entry.key}
+              castShadow={effectiveShadows}
+              frustumCulled={false}
+              visible={false}
+              ref={(el) => {
+                const slots = (groupRefs.current[gi] ??= { near: [], far: [] });
+                slots.far[idx] = el;
+              }}
+              args={[entry.geometry, entry.material, 20]}
+            />
+          ))}
+        </group>
       ))}
 
       {/* Subtle Selection Halo */}

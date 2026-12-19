@@ -2,7 +2,7 @@ import Dexie, { type EntityTable } from 'dexie';
 import { normalizeEngineeringState } from '../domain/engineering/engineering';
 import { createDefaultLeague, LEAGUE_ID } from '../domain/league/league';
 import { createDefaultSeason, SEASON_ID } from '../domain/season/season';
-import { DEFAULT_SETTINGS } from '../domain/settings';
+import { normalizeSettings } from '../domain/settings';
 import type {
   AppSettings,
   CustomLeagueConfig,
@@ -53,9 +53,9 @@ export const db = new F1StrategyDB();
 export async function loadSettings(): Promise<AppSettings> {
   try {
     const rec = await db.settings.get('default');
-    return rec ? { ...DEFAULT_SETTINGS, ...rec.settings } : DEFAULT_SETTINGS;
+    return normalizeSettings(rec?.settings);
   } catch {
-    return DEFAULT_SETTINGS;
+    return normalizeSettings();
   }
 }
 
@@ -201,7 +201,7 @@ export async function importBackupJSON(rawJson: string): Promise<{
     if (parsed.settings) {
       await db.settings.put({
         id: 'default',
-        settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+        settings: normalizeSettings(parsed.settings),
       });
     }
   });

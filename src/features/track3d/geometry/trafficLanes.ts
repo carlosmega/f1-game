@@ -20,6 +20,10 @@ export interface TrafficCar {
   ignore?: boolean;
   /** Side (−1 left / +1 right) this car took last time it had to make room, if any. */
   preferredSide?: number;
+  /** Arc-length factor at the car's lane (1 − lane × curvature): < 1 on the inside of a bend. */
+  arc?: number;
+  /** True for stationary/spinning on-track hazards: other cars steer around them without pushing them. */
+  pinned?: boolean;
 }
 
 export interface TrafficParams {
@@ -68,25 +72,45 @@ export function solveTrafficLanes(
         const ds = wrap(cars[a].s - cars[b].s);
         // Handle each pair once, from the car that is (marginally) ahead.
         if (ds < 0 || (ds === 0 && oi > oj)) continue;
-        if (ds >= influenceM) continue;
+        const minArc = Math.min(1, Math.max(0.5, Math.min(cars[a].arc ?? 1, cars[b].arc ?? 1)));
+        const effDs = ds * minArc;
+        if (effDs >= influenceM) continue;
 
         let reqSep = p.sepM;
-        if (ds > p.overlapM && rampM > 0) {
-          const u = 1 - (ds - p.overlapM) / rampM;
+        if (effDs > p.overlapM && rampM > 0) {
+          const u = 1 - (effDs - p.overlapM) / rampM;
           reqSep = p.sepM * (u * u * (3 - 2 * u));
         }
         if (reqSep < 1e-4) continue;
+
+        const aPinned = Boolean(cars[a].pinned);
+        const bPinned = Boolean(cars[b].pinned);
+        if (aPinned && bPinned) continue;
 
         const gap = lanes[b] - lanes[a];
         if (Math.abs(gap) >= reqSep) continue;
 
         const hasPhys = cars[b].currentLane !== undefined && cars[a].currentLane !== undefined;
         const physGap = hasPhys ? cars[b].currentLane! - cars[a].currentLane! : gap;
-        const committedAlongside = hasPhys && ds < p.overlapM + 1.5 && Math.abs(physGap) >= 0.72;
+        const committedAlongside = hasPhys && effDs < p.overlapM + 1.5 && Math.abs(physGap) >= 0.72;
 
         if (committedAlongside) {
           // FIA racing-room lock: never command a side-flip across a rival's chassis while alongside.
           const lockedSide = Math.sign(physGap);
+          if (aPinned) {
+            let target = lanes[a] + lockedSide * reqSep;
+            if (Math.abs(target) > p.maxLane) target = clamp(lanes[a] - lockedSide * reqSep, -p.maxLane, p.maxLane);
+            lanes[b] = target;
+            sides[b] = Math.sign(target - lanes[a]) || lockedSide;
+            continue;
+          }
+          if (bPinned) {
+            let target = lanes[b] - lockedSide * reqSep;
+            if (Math.abs(target) > p.maxLane) target = clamp(lanes[b] + lockedSide * reqSep, -p.maxLane, p.maxLane);
+            lanes[a] = target;
+            sides[a] = Math.sign(target - lanes[b]) || -lockedSide;
+            continue;
+          }
           const target = lanes[a] + lockedSide * reqSep;
           if (Math.abs(target) > p.maxLane) {
             lanes[b] = clamp(target, -p.maxLane, p.maxLane);
@@ -101,6 +125,39 @@ export function solveTrafficLanes(
         // Stable side commitment: honour current side/preferred side/actual physical lane first
         // so cars never snap across each other's nose mid-pass.
         const physSign = Math.abs(physGap) > 0.25 ? Math.sign(physGap) : 0;
+
+        if (aPinned) {
+          let side =
+            sides[b] ||
+            cars[b].preferredSide ||
+            physSign ||
+            Math.sign(gap) ||
+            (b % 2 === 0 ? 1 : -1);
+          let target = lanes[a] + side * reqSep;
+          if (Math.abs(target) > p.maxLane) {
+            side = -side;
+            target = lanes[a] + side * reqSep;
+          }
+          lanes[b] = clamp(target, -p.maxLane, p.maxLane);
+          if (reqSep >= p.sepM * 0.2) sides[b] = side;
+          continue;
+        }
+        if (bPinned) {
+          let side =
+            sides[a] ||
+            cars[a].preferredSide ||
+            (physSign !== 0 ? -physSign : 0) ||
+            (gap !== 0 ? -Math.sign(gap) : 0) ||
+            (a % 2 === 0 ? 1 : -1);
+          let target = lanes[b] + side * reqSep;
+          if (Math.abs(target) > p.maxLane) {
+            side = -side;
+            target = lanes[b] + side * reqSep;
+          }
+          lanes[a] = clamp(target, -p.maxLane, p.maxLane);
+          if (reqSep >= p.sepM * 0.2) sides[a] = side;
+          continue;
+        }
 
         let side =
           sides[b] ||

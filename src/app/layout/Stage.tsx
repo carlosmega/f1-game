@@ -6,6 +6,7 @@ import { EngineerCoachBanner } from '../../features/race-hud/EngineerCoachBanner
 import { PitStopOverlay } from '../../features/race-hud/PitStopOverlay';
 import { TimingTower } from '../../features/race-hud/TimingTower';
 import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
+import { TrackStatusBanner } from '../../features/race-hud/TrackStatusBanner';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
 import { TrackScene3D } from '../../features/track3d/TrackScene3D';
 import {
@@ -23,20 +24,20 @@ import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { ui, useUiStore } from '../stores/uiStore';
 
-const CAM_ORDER = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD', 'OVERVIEW'] as const;
+const CAM_ORDER = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
 const CAM_SHORT: Record<(typeof CAM_ORDER)[number], string> = {
   TV_HELI: 'TV Heli',
   TV_TRACKSIDE: 'F1 TV',
   CHASE: 'Chase',
   ONBOARD: 'T-Cam',
-  OVERVIEW: 'Aérea',
 };
 
 function MobileCameraChip() {
   const renderMode = useCampaignStore((s) => s.settings.renderMode);
   const cameraMode = useCampaignStore((s) => s.settings.cameraMode);
   if (renderMode !== '3D') return null;
-  const nextCam = CAM_ORDER[(CAM_ORDER.indexOf(cameraMode) + 1) % CAM_ORDER.length];
+  const idx = CAM_ORDER.indexOf(cameraMode);
+  const nextCam = CAM_ORDER[((idx >= 0 ? idx : 0) + 1) % CAM_ORDER.length];
   return (
     <button
       type="button"
@@ -45,7 +46,7 @@ function MobileCameraChip() {
       title="Cambiar cámara 3D"
     >
       <Camera size={13} />
-      <span>{CAM_SHORT[cameraMode]}</span>
+      <span>{CAM_SHORT[cameraMode] ?? CAM_SHORT.TV_HELI}</span>
     </button>
   );
 }
@@ -257,6 +258,11 @@ function PitStopStatus() {
   );
 }
 
+function TrackStatusOverlay() {
+  const raceState = useRaceStore((s) => s.raceState!);
+  return <TrackStatusBanner raceState={raceState} />;
+}
+
 /** Full-bleed race stage: track viewport with floating broadcast HUD. */
 export function Stage() {
   const status = useRaceStore((s) => s.raceState!.status);
@@ -265,6 +271,7 @@ export function Stage() {
       <section className="stage-viewport" aria-label="Visualización de Carrera a Pantalla Completa">
         <Viewport />
       </section>
+      <TrackStatusOverlay />
       <TowerOverlay />
       <MobileCameraChip />
       <CoachOverlay />

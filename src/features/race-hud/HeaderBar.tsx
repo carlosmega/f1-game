@@ -92,39 +92,6 @@ export function HeaderBar({
         ? CloudDrizzle
         : Sun;
 
-  const flagClass =
-    raceState.flag === 'SC'
-      ? 'flag-sc'
-      : raceState.flag === 'VSC'
-        ? 'flag-vsc'
-        : raceState.flag === 'YELLOW'
-          ? 'flag-yellow'
-          : 'flag-green';
-
-  const flagLabel =
-    raceState.flag === 'SC'
-      ? `SAFETY CAR (${raceState.scLapsRemaining}V)`
-      : raceState.flag === 'VSC'
-        ? `VSC (${raceState.scLapsRemaining}V)`
-        : raceState.flag === 'YELLOW'
-          ? 'AMARILLA'
-          : raceState.status === 'FINISHED'
-            ? 'FINALIZADA'
-            : raceState.status === 'PRE_RACE'
-              ? 'PARRILLA'
-              : 'BANDERA VERDE';
-
-  const flagShort =
-    raceState.flag === 'SC'
-      ? 'SC'
-      : raceState.flag === 'VSC'
-        ? 'VSC'
-        : raceState.flag === 'YELLOW'
-          ? 'AMA'
-          : raceState.status === 'FINISHED'
-            ? 'FIN'
-            : 'VER';
-
   const runAndClose = (fn: () => void) => {
     setMobileMenuOpen(false);
     fn();
@@ -147,11 +114,6 @@ export function HeaderBar({
             V{raceState.currentLap}
             <small>/{raceState.totalLaps}</small>
           </span>
-        </div>
-
-        <div className={`flag-pill ${flagClass}`}>
-          <span className="hide-sm">{flagLabel}</span>
-          <span className="show-sm-inline">{flagShort}</span>
         </div>
 
         <div className="weather-chip hide-sm" title="Temperatura de pista y humedad">
@@ -232,7 +194,6 @@ export function HeaderBar({
                 <option value="TV_TRACKSIDE">F1 TV (Pista)</option>
                 <option value="CHASE">Chase</option>
                 <option value="ONBOARD">T-Cam</option>
-                <option value="OVERVIEW">Aérea</option>
               </select>
             </label>
           </>
@@ -387,7 +348,6 @@ export function HeaderBar({
                 <option value="TV_TRACKSIDE">F1 TV (Pista)</option>
                     <option value="CHASE">Chase</option>
                     <option value="ONBOARD">T-Cam</option>
-                    <option value="OVERVIEW">Aérea</option>
                   </select>
                 </label>
               </>

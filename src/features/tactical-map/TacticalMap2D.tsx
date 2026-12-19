@@ -96,7 +96,7 @@ export function TacticalMap2D({
 
     const project = (x: number, z: number) => {
       const padX = 40;
-      const padTop = 44;
+      const padTop = 76;
       const padBottom = 88;
       const availW = Math.max(120, width - padX * 2);
       const availH = Math.max(120, height - padTop - padBottom);
@@ -347,53 +347,53 @@ export function TacticalMap2D({
         hitBoxesRef.current = nextHitBoxes;
       }
 
-      // Legend badge top-right (clear of the floating top-left Tiempos toggle chip)
+      // Legend badge top-right (clear of the top status banner and floating Tiempos toggle chip)
       if (drawRacingLine) {
         const boxW = 312;
         const bx = Math.max(12, width - boxW - 14);
         ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-        ctx.fillRect(bx, 12, boxW, 26);
+        ctx.fillRect(bx, 44, boxW, 26);
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(bx, 12, boxW, 26);
+        ctx.strokeRect(bx, 44, boxW, 26);
         ctx.font = '600 10px "Inter", sans-serif';
         ctx.fillStyle = '#22c55e';
-        ctx.fillRect(bx + 10, 22, 12, 4);
+        ctx.fillRect(bx + 10, 54, 12, 4);
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText('GAS', bx + 26, 28);
+        ctx.fillText('GAS', bx + 26, 60);
         ctx.fillStyle = '#facc15';
-        ctx.fillRect(bx + 58, 22, 12, 4);
+        ctx.fillRect(bx + 58, 54, 12, 4);
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText('VÉRTICE', bx + 74, 28);
+        ctx.fillText('VÉRTICE', bx + 74, 60);
         ctx.fillStyle = '#ff3b3b';
-        ctx.fillRect(bx + 128, 22, 12, 4);
+        ctx.fillRect(bx + 128, 54, 12, 4);
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText('FRENADA', bx + 144, 28);
+        ctx.fillText('FRENADA', bx + 144, 60);
         ctx.fillStyle = '#22c55e';
         ctx.beginPath();
-        ctx.arc(bx + 212, 24, 4, 0, Math.PI * 2);
+        ctx.arc(bx + 212, 56, 4, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText('SALIDA BOX', bx + 222, 28);
+        ctx.fillText('SALIDA BOX', bx + 222, 60);
       } else {
         const boxW = 224;
         const bx = Math.max(12, width - boxW - 14);
         ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-        ctx.fillRect(bx, 12, boxW, 26);
+        ctx.fillRect(bx, 44, boxW, 26);
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(bx, 12, boxW, 26);
+        ctx.strokeRect(bx, 44, boxW, 26);
         ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(bx + 10, 22, 14, 4);
+        ctx.fillRect(bx + 10, 54, 14, 4);
         ctx.fillStyle = '#cbd5e1';
         ctx.font = '600 10px "Inter", sans-serif';
-        ctx.fillText('ZONA MODO X', bx + 30, 28);
+        ctx.fillText('ZONA MODO X', bx + 30, 60);
         ctx.fillStyle = '#22c55e';
         ctx.beginPath();
-        ctx.arc(bx + 114, 24, 4, 0, Math.PI * 2);
+        ctx.arc(bx + 114, 56, 4, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText('SALIDA BOX', bx + 124, 28);
+        ctx.fillText('SALIDA BOX', bx + 124, 60);
       }
 
       animId = requestAnimationFrame(renderFrame);

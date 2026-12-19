@@ -7,6 +7,8 @@ function detectDefaultQuality(): 'ULTRA' | 'STANDARD' {
   return narrow || coarse ? 'STANDARD' : 'ULTRA';
 }
 
+export const VALID_CAMERA_MODES = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
+
 export const DEFAULT_SETTINGS: AppSettings = {
   renderMode: '3D',
   cameraMode: 'TV_HELI',
@@ -20,3 +22,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   raceFormat: 'GP',
   monteCarloIterations: 240,
 };
+
+export function normalizeSettings(raw?: Partial<AppSettings>): AppSettings {
+  const merged = { ...DEFAULT_SETTINGS, ...raw };
+  const cam = merged.cameraMode as string;
+  if (!(VALID_CAMERA_MODES as readonly string[]).includes(cam)) {
+    merged.cameraMode = 'TV_HELI';
+  }
+  return merged;
+}

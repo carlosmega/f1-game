@@ -2,7 +2,7 @@ import type { DifficultyLevel, RaceFormat } from './primitives';
 
 export interface AppSettings {
   renderMode: '3D' | '2D';
-  cameraMode: 'TV_HELI' | 'TV_TRACKSIDE' | 'CHASE' | 'ONBOARD' | 'OVERVIEW';
+  cameraMode: 'TV_HELI' | 'TV_TRACKSIDE' | 'CHASE' | 'ONBOARD';
   soundEnabled: boolean;
   batterySaver: boolean;
   graphicsQuality?: 'ULTRA' | 'STANDARD' | 'SAVER';

@@ -598,7 +598,7 @@
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  top: 12px;
+  top: 44px;
   z-index: 14;
   width: min(680px, calc(100% - 260px));
   display: flex;
@@ -1226,7 +1226,7 @@
 
   .engineer-coach-bar {
     width: calc(100% - 20px);
-    top: 46px;
+    top: 78px;
     flex-wrap: wrap;
   }
 

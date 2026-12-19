@@ -1,6 +1,6 @@
 import type { PassStyle } from '../../../domain/types';
 import type { CarFrame } from '../../../sim/protocol';
-import { stepLateralKinematics } from './carKinematics';
+import { evaluateDnfRecovery, evaluateIncidentPose, stepLateralKinematics } from './carKinematics';
 import { type HighResTrackSample, sampleHighResPose } from './trackSamples';
 import { holdBackOverlaps, solveTrafficLanes, type HoldBackCar, type TrafficCar } from './trafficLanes';
 
@@ -127,7 +127,11 @@ export class CarLayout {
   private readonly actualLanes: number[] = [];
   private readonly steerYaws: number[] = [];
   private readonly arcs: number[] = [];
+  private readonly drawnS: number[] = [];
+  private readonly pinnedFlags: boolean[] = [];
+  private readonly removedFlags: boolean[] = [];
   private readonly holdCars: HoldBackCar[] = [];
+  private readonly pitHoldCars: HoldBackCar[] = [];
   private readonly prevHoldList: number[] = [];
 
   private readonly opts: CarLayoutOptions;
@@ -158,16 +162,23 @@ export class CarLayout {
    * @param rawInput interpolated sim progress (0..1) per car, same order as `cars`.
    * @param clampedDt frame time in seconds (already clamped).
    * @param activeSpeed simulation speed multiplier.
+   * @param elapsedTime optional simulation elapsed time (s) for incident/DNF obstacle avoidance.
    */
-  step(cars: readonly LayoutCar[], rawInput: readonly number[], clampedDt: number, activeSpeed: number): CarLayoutResult {
+  step(
+    cars: readonly LayoutCar[],
+    rawInput: readonly number[],
+    clampedDt: number,
+    activeSpeed: number,
+    elapsedTime?: number
+  ): CarLayoutResult {
     const { samples, trackLength, isStreet, driverLineBias } = this.opts;
     const circuit = { lengthKm: this.opts.circuitLengthKm };
-    // Keep pit lane cleanly inside the right pit apron instead of clipping through outer barriers
-    const pitEntryApron = isStreet ? 3.55 : 4.35;
-    const pitLane = isStreet ? 4.35 : 5.45;
+    // Keep pit lane cleanly outside racing asphalt and inside outer wallR (street: 6.12m, perm: 9.8m)
+    const pitEntryApron = isStreet ? 4.6 : 6.35;
+    const pitLane = isStreet ? 5.18 : 7.85;
     const gridLane = isStreet ? 1.5 : 1.75;
     // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
-    const maxPassLane = isStreet ? 3.3 : 4.1;
+    const maxPassLane = isStreet ? 3.15 : 4.1;
     const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
     const halfTrack = trackLength / 2;
     const wrap = (d: number) => (d > halfTrack ? d - trackLength : d < -halfTrack ? d + trackLength : d);
@@ -177,9 +188,13 @@ export class CarLayout {
     const rawProgs = this.rawProgs;
     const rawAdvances = this.rawAdvances;
     const hasPrevRaw = this.hasPrevRaw;
+    const pinnedFlags = this.pinnedFlags;
+    const removedFlags = this.removedFlags;
     rawProgs.length = cars.length;
     rawAdvances.length = cars.length;
     hasPrevRaw.length = cars.length;
+    pinnedFlags.length = cars.length;
+    removedFlags.length = cars.length;
     const traffic = this.traffic;
     const idxById = this.idxById;
     idxById.clear();
@@ -498,15 +513,51 @@ export class CarLayout {
         }
       }
 
-      const ignoreTraffic =
+      const poseForArc = sampleHighResPose(samples, prog);
+      const prevLaneForArc = this.laneMap.get(car.driverId) ?? want;
+      let trafficLane = want;
+      let ignoreTraffic =
         car.inPitLane || car.dnf || car.incident?.kind === 'SPIN' || car.incident?.kind === 'CRASH';
+      let isPinned = false;
+      let isRemoved = false;
+
+      if (elapsedTime !== undefined && (car.dnf || car.incident)) {
+        const recovery = evaluateDnfRecovery(elapsedTime, car.incident, car.dnf);
+        if (recovery.removed) {
+          isRemoved = true;
+          ignoreTraffic = true;
+        } else if (car.dnf || car.incident?.kind === 'SPIN' || car.incident?.kind === 'CRASH') {
+          const incPose = evaluateIncidentPose(elapsedTime, car.incident, prevLaneForArc);
+          const incLane =
+            (incPose.overrideLane !== null ? incPose.overrideLane : prevLaneForArc + incPose.laneOffset) +
+            recovery.pullOutOffset;
+          if (Math.abs(incLane) <= maxPassLane + 1.5) {
+            // Keep on-track spinning/crashed car as a pinned obstacle so active cars steer around it.
+            trafficLane = incLane;
+            ignoreTraffic = false;
+            isPinned = true;
+          } else {
+            ignoreTraffic = true;
+          }
+        } else if (car.incident?.kind === 'LOCKUP') {
+          const incPose = evaluateIncidentPose(elapsedTime, car.incident, prevLaneForArc);
+          if (incPose.overrideLane !== null) {
+            trafficLane = incPose.overrideLane;
+          }
+        }
+      }
+
+      pinnedFlags[i] = isPinned;
+      removedFlags[i] = isRemoved;
       traffic[i] = {
         s: prog * trackLength,
         totalS: car.totalProgress * trackLength,
-        lane: want,
-        currentLane: this.laneMap.get(car.driverId),
+        lane: trafficLane,
+        currentLane: isPinned ? trafficLane : this.laneMap.get(car.driverId),
         ignore: ignoreTraffic,
-        preferredSide: this.sideMap.get(car.driverId),
+        preferredSide: isPinned ? undefined : this.sideMap.get(car.driverId),
+        arc: Math.max(0.5, Math.min(1.5, 1 - prevLaneForArc * poseForArc.signedCurvature)),
+        pinned: isPinned,
       };
     }
 
@@ -522,6 +573,7 @@ export class CarLayout {
     });
     for (let i = 0; i < cars.length; i++) {
       const driverId = cars[i].driverId;
+      if (pinnedFlags[i]) continue;
       if (solved.sides[i] !== 0) {
         this.sideMap.set(driverId, solved.sides[i]);
       } else if (!traffic[i].ignore && !cars[i].passTargetId && !this.activePass.has(driverId)) {
@@ -541,6 +593,15 @@ export class CarLayout {
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
       const pose = sampleHighResPose(samples, progs[i]);
+      curvatures[i] = pose.signedCurvature;
+      if (pinnedFlags[i]) {
+        const obsLane = traffic[i].lane;
+        baseLines[i] = pose.racingLineLane;
+        actualLanes[i] = obsLane;
+        steerYaws[i] = 0;
+        this.arcs[i] = 1 - obsLane * pose.signedCurvature;
+        continue;
+      }
       // Decompose lateral position into zero-lag optimal racing line + smooth 2nd-order deviation:
       // cars track the C2/C3 Outside-Inside-Outside racing line dead-on (zero apex lag!) while
       // overtakes, wheel-to-wheel spacing, grid merges & pit entries stay silky S-curves.
@@ -549,7 +610,6 @@ export class CarLayout {
       const mergeEase = merge * merge * (3 - 2 * merge);
       const baseLine = gridSide + (pose.racingLineLane - gridSide) * mergeEase;
       baseLines[i] = baseLine;
-      curvatures[i] = pose.signedCurvature;
       const targetLane = car.inPitLane ? traffic[i].lane : solved.lanes[i];
       const targetDev = targetLane - baseLine;
       const prevDev = this.devMap.get(car.driverId) ?? targetDev;
@@ -577,18 +637,22 @@ export class CarLayout {
       this.arcs[i] = 1 - actualLane * pose.signedCurvature;
     }
 
-    // Pass 3.5: physical wheel-to-wheel lateral cushion so cars passing side-by-side always
+    // Pass 3.5: curve-aware wheel-to-wheel lateral cushion so cars passing side-by-side always
     // leave racing room (> holdBackOverlaps.widthM) instead of snapping backward via hold-back.
-    const cushionBound = maxPassLane + 0.25;
+    const cushionBound = maxPassLane + 0.45;
     let cushionAdjusted = false;
     for (let pass = 0; pass < 3; pass++) {
       for (let a = 0; a < cars.length; a++) {
         if (traffic[a].ignore) continue;
         for (let b = a + 1; b < cars.length; b++) {
           if (traffic[b].ignore) continue;
-          const ds = Math.abs(wrap((progs[a] - progs[b]) * trackLength));
-          if (ds >= CAR_LENGTH_M + 1.9) continue;
-          const u = ds <= CAR_LENGTH_M + 0.9 ? 1 : 1 - (ds - (CAR_LENGTH_M + 0.9)) / 1.0;
+          const aPinned = pinnedFlags[a];
+          const bPinned = pinnedFlags[b];
+          if (aPinned && bPinned) continue;
+          const minArc = Math.min(1, Math.max(0.5, Math.min(this.arcs[a], this.arcs[b])));
+          const effDs = Math.abs(wrap((progs[a] - progs[b]) * trackLength)) * minArc;
+          if (effDs >= CAR_LENGTH_M + 1.9) continue;
+          const u = effDs <= CAR_LENGTH_M + 0.9 ? 1 : 1 - (effDs - (CAR_LENGTH_M + 0.9)) / 1.0;
           const env = u * u * (3 - 2 * u);
           const reqLat = (CAR_WIDTH_M + 0.62) * env;
           const gap = actualLanes[b] - actualLanes[a];
@@ -597,19 +661,29 @@ export class CarLayout {
             Math.abs(gap) > 0.05
               ? Math.sign(gap)
               : this.sideMap.get(cars[b].driverId) || (b % 2 === 0 ? 1 : -1);
-          const mid = Math.max(
-            -cushionBound + reqLat / 2,
-            Math.min(cushionBound - reqLat / 2, (actualLanes[a] + actualLanes[b]) / 2)
-          );
-          actualLanes[a] = mid - (side * reqLat) / 2;
-          actualLanes[b] = mid + (side * reqLat) / 2;
+          if (aPinned) {
+            let nextB = actualLanes[a] + side * reqLat;
+            if (Math.abs(nextB) > cushionBound) nextB = actualLanes[a] - side * reqLat;
+            actualLanes[b] = Math.max(-cushionBound, Math.min(cushionBound, nextB));
+          } else if (bPinned) {
+            let nextA = actualLanes[b] - side * reqLat;
+            if (Math.abs(nextA) > cushionBound) nextA = actualLanes[b] + side * reqLat;
+            actualLanes[a] = Math.max(-cushionBound, Math.min(cushionBound, nextA));
+          } else {
+            const mid = Math.max(
+              -cushionBound + reqLat / 2,
+              Math.min(cushionBound - reqLat / 2, (actualLanes[a] + actualLanes[b]) / 2)
+            );
+            actualLanes[a] = mid - (side * reqLat) / 2;
+            actualLanes[b] = mid + (side * reqLat) / 2;
+          }
           cushionAdjusted = true;
         }
       }
     }
     if (cushionAdjusted) {
       for (let i = 0; i < cars.length; i++) {
-        if (traffic[i].ignore) continue;
+        if (traffic[i].ignore || pinnedFlags[i]) continue;
         const lane = actualLanes[i];
         this.laneMap.set(cars[i].driverId, lane);
         this.devMap.set(cars[i].driverId, lane - baseLines[i]);
@@ -623,8 +697,10 @@ export class CarLayout {
     const prevHold = this.holdMap;
     const prevHoldList = this.prevHoldList;
     prevHoldList.length = cars.length;
+    let anyPit = false;
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
+      if (car.inPitLane && !removedFlags[i] && !car.dnf) anyPit = true;
       holdCars[i] = {
         s: rawProgs[i] * trackLength,
         totalS: car.totalProgress * trackLength,
@@ -634,13 +710,14 @@ export class CarLayout {
         ignore:
           car.inPitLane ||
           car.dnf ||
+          removedFlags[i] ||
           car.incident?.kind === 'SPIN' ||
           car.incident?.kind === 'CRASH',
         arc: this.arcs[i],
       };
       prevHoldList[i] = prevHold.get(car.driverId) ?? 0;
     }
-    const holds = holdBackOverlaps(holdCars, prevHoldList, {
+    const trackHolds = holdBackOverlaps(holdCars, prevHoldList, {
       trackLength,
       // Margins cover the corners of two cars at slightly different yaw through a bend.
       lengthM: CAR_LENGTH_M + 1.0,
@@ -648,10 +725,105 @@ export class CarLayout {
       maxHoldM: 20,
       releaseM: 4.2 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
     });
+
+    // Dedicated pit-lane queue pass: cars in pit lane hold behind other pitting cars so double-stacks
+    // and SC/VSC multi-car pit stops queue cleanly nose-to-tail instead of overlapping.
+    let holds = trackHolds;
+    if (anyPit) {
+      const pitHoldCars = this.pitHoldCars;
+      pitHoldCars.length = cars.length;
+      for (let i = 0; i < cars.length; i++) {
+        const car = cars[i];
+        pitHoldCars[i] = {
+          s: rawProgs[i] * trackLength,
+          totalS: car.totalProgress * trackLength,
+          rawAdvanceM: hasPrevRaw[i] ? rawAdvances[i] : undefined,
+          lane: actualLanes[i],
+          ignore: !car.inPitLane || car.dnf || removedFlags[i],
+          arc: 1,
+        };
+      }
+      const pitHolds = holdBackOverlaps(pitHoldCars, prevHoldList, {
+        trackLength,
+        lengthM: CAR_LENGTH_M + 1.25,
+        widthM: CAR_WIDTH_M + 0.35,
+        maxHoldM: 30,
+        releaseM: 3.5 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
+      });
+      holds = trackHolds.map((h, i) => (cars[i].inPitLane && !cars[i].dnf && !removedFlags[i] ? pitHolds[i] : h));
+    }
+
     for (let i = 0; i < cars.length; i++) {
       prevHold.set(cars[i].driverId, holds[i]);
     }
 
+    // Pass 4.5: post-hold physical footprint guarantee using THIS frame's actual drawn positions
+    // (handles non-reversing hold caps, tight hairpin curve compression, and on-track incident obstacles).
+    const drawnS = this.drawnS;
+    drawnS.length = cars.length;
+    for (let i = 0; i < cars.length; i++) {
+      drawnS[i] = rawProgs[i] * trackLength - holds[i];
+    }
+    let postAdjusted = false;
+    for (let pass = 0; pass < 6; pass++) {
+      let moved = false;
+      for (let a = 0; a < cars.length; a++) {
+        if (cars[a].inPitLane || removedFlags[a] || traffic[a].ignore) continue;
+        for (let b = a + 1; b < cars.length; b++) {
+          if (cars[b].inPitLane || removedFlags[b] || traffic[b].ignore) continue;
+          const aPinned = pinnedFlags[a];
+          const bPinned = pinnedFlags[b];
+          if (aPinned && bPinned) continue;
+          const minArc = Math.min(1, Math.max(0.5, Math.min(this.arcs[a], this.arcs[b])));
+          const effDs = Math.abs(wrap(drawnS[a] - drawnS[b])) * minArc;
+          if (effDs >= CAR_LENGTH_M + 1.05) continue;
+          const u = effDs <= CAR_LENGTH_M + 0.55 ? 1 : 1 - (effDs - (CAR_LENGTH_M + 0.55)) / 0.5;
+          const env = u * u * (3 - 2 * u);
+          const reqLat = (CAR_WIDTH_M + 0.42) * env;
+          const gap = actualLanes[b] - actualLanes[a];
+          if (Math.abs(gap) >= reqLat) continue;
+          const side =
+            Math.abs(gap) > 0.04
+              ? Math.sign(gap)
+              : this.sideMap.get(cars[b].driverId) || (b % 2 === 0 ? 1 : -1);
+          if (aPinned) {
+            let nextB = actualLanes[a] + side * reqLat;
+            if (Math.abs(nextB) > cushionBound) nextB = actualLanes[a] - side * reqLat;
+            actualLanes[b] = Math.max(-cushionBound, Math.min(cushionBound, nextB));
+          } else if (bPinned) {
+            let nextA = actualLanes[b] - side * reqLat;
+            if (Math.abs(nextA) > cushionBound) nextA = actualLanes[b] + side * reqLat;
+            actualLanes[a] = Math.max(-cushionBound, Math.min(cushionBound, nextA));
+          } else if (Math.abs(actualLanes[a]) > cushionBound && Math.abs(actualLanes[b]) <= cushionBound) {
+            // Do not snap a car just leaving pit lane inward into track traffic; push the on-track car aside.
+            const nextB = actualLanes[a] + side * reqLat;
+            actualLanes[b] = Math.max(-cushionBound, Math.min(cushionBound, nextB));
+          } else if (Math.abs(actualLanes[b]) > cushionBound && Math.abs(actualLanes[a]) <= cushionBound) {
+            const nextA = actualLanes[b] - side * reqLat;
+            actualLanes[a] = Math.max(-cushionBound, Math.min(cushionBound, nextA));
+          } else {
+            const mid = Math.max(
+              -cushionBound + reqLat / 2,
+              Math.min(cushionBound - reqLat / 2, (actualLanes[a] + actualLanes[b]) / 2)
+            );
+            actualLanes[a] = mid - (side * reqLat) / 2;
+            actualLanes[b] = mid + (side * reqLat) / 2;
+          }
+          moved = true;
+          postAdjusted = true;
+        }
+      }
+      if (!moved) break;
+    }
+    if (postAdjusted) {
+      for (let i = 0; i < cars.length; i++) {
+        if (cars[i].inPitLane || removedFlags[i] || traffic[i].ignore || pinnedFlags[i]) continue;
+        const lane = actualLanes[i];
+        this.laneMap.set(cars[i].driverId, lane);
+        this.devMap.set(cars[i].driverId, lane - baseLines[i]);
+        this.arcs[i] = 1 - lane * curvatures[i];
+      }
+    }
 
     return { rawProgs, holds, lanes: actualLanes, steerYaws };
   }

@@ -396,7 +396,13 @@ export function RacingCarsRB22Instanced({
     for (let i = 0; i < cars.length; i++) {
       rawIn[i] = simClient.renderLapProgress(cars[i].driverId) ?? cars[i].lapProgress;
     }
-    const { rawProgs, holds, lanes: actualLanes, steerYaws } = layout.step(cars, rawIn, clampedDt, activeSpeed);
+    const { rawProgs, holds, lanes: actualLanes, steerYaws } = layout.step(
+      cars,
+      rawIn,
+      clampedDt,
+      activeSpeed,
+      state.elapsedTime
+    );
     for (let i = 0; i < cars.length; i++) renderHoldMetres.set(cars[i].driverId, holds[i]);
 
     for (let i = 0; i < cars.length; i++) {

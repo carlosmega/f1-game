@@ -30,7 +30,20 @@ function overlapDepth(a: Box, b: Box): number {
   return min;
 }
 
-function runRace(circuitId: string, speed: number, seconds: number, seed: number) {
+function runRace(
+  circuitId: string,
+  speed: number,
+  seconds: number,
+  seed: number,
+  opts: {
+    skipInitialSec?: number;
+    checkPitLane?: boolean;
+    setup?: (state: ReturnType<typeof createInitialRaceState>) => void;
+    onTick?: (state: ReturnType<typeof createInitialRaceState>) => void;
+  } = {}
+) {
+  const skipInitialSec = opts.skipInitialSec ?? 6;
+  const checkPitLane = opts.checkPitLane ?? false;
   const circuit = CIRCUITS.find((c) => c.id === circuitId)!;
   const samples = buildHighResTrackSamples(circuit);
   const n = samples.length;
@@ -39,6 +52,7 @@ function runRace(circuitId: string, speed: number, seconds: number, seed: number
   const state = createInitialRaceState({ circuitId, playerTeamId: 'redbull', seed, forceWeather: 'DRY' });
   state.status = 'RACING';
   state.cars.forEach((c, i) => bias.set(c.driverId, ((i * 37) % 11) / 10 * 0.5 - 0.25));
+  opts.setup?.(state);
   const layout = new CarLayout({
     samples,
     trackLength,
@@ -59,6 +73,7 @@ function runRace(circuitId: string, speed: number, seconds: number, seed: number
       const total = (TICK_MS / 1000) * speed;
       const sub = speed >= 4 ? 2 : 1;
       for (let k = 0; k < sub; k++) stepRaceSimulation(state, total / sub, rng);
+      opts.onTick?.(state);
       frame = toRaceFrame(state);
       interp.push(frame, nextTick);
       nextTick += TICK_MS;
@@ -67,17 +82,18 @@ function runRace(circuitId: string, speed: number, seconds: number, seed: number
     const cars = frame.cars;
     raw.length = cars.length;
     for (let i = 0; i < cars.length; i++) raw[i] = interp.lapProgressOf(cars[i].driverId) ?? cars[i].lapProgress;
-    const res = layout.step(cars, raw, renderDtMs / 1000, speed);
+    const res = layout.step(cars, raw, renderDtMs / 1000, speed, frame.elapsedTime);
     const L = trackLength;
     const boxes: (Box | null)[] = cars.map((c, i) => {
-      if (c.inPitLane || c.dnf || c.incident) return null;
+      if (c.dnf || c.incident) return null;
+      if (!checkPitLane && c.inPitLane) return null;
       let p = res.rawProgs[i] - res.holds[i] / L;
       if (p < 0) p += 1;
       const pose = sampleHighResPose(samples, p);
       const lane = res.lanes[i];
       return { x: pose.x + pose.rx * lane, z: pose.z + pose.rz * lane, h: pose.heading + res.steerYaws[i] };
     });
-    if (frame.elapsedTime < 6) continue;
+    if (frame.elapsedTime < skipInitialSec) continue;
     frames++;
     let any = false;
     let deep = false;
@@ -134,4 +150,94 @@ describe('car layout keeps cars apart', () => {
       expect(r.meanHold).toBeLessThan(3);
     });
   }
+
+  it('keeps cars clear from lights out through Turn 1 (0-60s)', () => {
+    const r = runRace('mexico', 1, 60, 101, { skipInitialSec: 0 });
+    expect(r.deepShare).toBe(0);
+    expect(r.overlapShare).toBeLessThan(0.02);
+  });
+
+  it('queues simultaneous multi-car pit stops without overlap', () => {
+    const r = runRace('silverstone', 1, 45, 7, {
+      skipInitialSec: 0,
+      checkPitLane: true,
+      setup: (state) => {
+        state.lightsOutAt = 0;
+        for (let i = 0; i < 4; i++) {
+          const car = state.cars[i];
+          car.inPitLane = true;
+          car.pitTimer = 18;
+          car.lapProgress = 0.96 + i * 0.0005;
+          car.totalProgress = 1 + car.lapProgress;
+          car.speedKmh = 80;
+        }
+      },
+    });
+    expect(r.deepShare).toBe(0);
+  });
+
+  it('prevents overlaps under Safety Car and Virtual Safety Car', () => {
+    const sc = runRace('monza', 1, 45, 101, {
+      skipInitialSec: 2,
+      setup: (state) => {
+        state.lightsOutAt = 0;
+        state.flag = 'SC';
+        state.scLapsRemaining = 3;
+        state.cars.forEach((c, i) => {
+          c.lapProgress = 0.25 - i * 0.005;
+          c.totalProgress = 2 + c.lapProgress;
+          c.speedKmh = 140 + (i % 3) * 35;
+        });
+      },
+      onTick: (state) => {
+        state.flag = 'SC';
+        state.scLapsRemaining = 3;
+      },
+    });
+    const vsc = runRace('spa', 1, 45, 101, {
+      skipInitialSec: 2,
+      setup: (state) => {
+        state.lightsOutAt = 0;
+        state.flag = 'VSC';
+        state.scLapsRemaining = 2;
+        state.cars.forEach((c, i) => {
+          c.lapProgress = 0.35 - i * 0.005;
+          c.totalProgress = 2 + c.lapProgress;
+          c.speedKmh = 160 + (i % 4) * 40;
+        });
+      },
+      onTick: (state) => {
+        state.flag = 'VSC';
+        state.scLapsRemaining = 2;
+      },
+    });
+    expect(sc.deepShare).toBe(0);
+    expect(vsc.deepShare).toBe(0);
+  });
+
+  it('handles lapped traffic overtaking without deep overlaps', () => {
+    const r = runRace('interlagos', 1, 45, 42, {
+      skipInitialSec: 1,
+      setup: (state) => {
+        state.lightsOutAt = 0;
+        // Put leaders right behind slow lapped backmarkers at the same lapProgress
+        state.cars.forEach((c, i) => {
+          if (i < 6) {
+            c.lapProgress = 0.48 - i * 0.004;
+            c.totalProgress = 5 + c.lapProgress;
+            c.speedKmh = 290;
+          } else if (i >= 14) {
+            c.lapProgress = 0.495 - (i - 14) * 0.004;
+            c.totalProgress = 4 + c.lapProgress;
+            c.speedKmh = 210;
+          } else {
+            c.lapProgress = 0.1 + i * 0.02;
+            c.totalProgress = 4.5 + c.lapProgress;
+            c.speedKmh = 250;
+          }
+        });
+      },
+    });
+    expect(r.deepShare).toBe(0);
+  });
 });

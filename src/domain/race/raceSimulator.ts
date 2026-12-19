@@ -66,6 +66,17 @@ function isInWheelToWheelFight(ordered: CarState[], car: CarState, worldLenM: nu
   return false;
 }
 
+/** Finds the closest active on-track car immediately ahead of `car` (skipping pit-lane, DNF, and finished cars). */
+function findNearestOnTrackAhead(ordered: CarState[], car: CarState): CarState | null {
+  for (let idx = car.position - 2; idx >= 0; idx--) {
+    const cand = ordered[idx];
+    if (cand && !cand.inPitLane && !cand.dnf && !cand.finished) {
+      return cand;
+    }
+  }
+  return null;
+}
+
 /** Active runners always classify ahead of DNF retirements (which order by distance covered). */
 function compareCarsClassification(a: CarState, b: CarState): number {
   if (a.dnf !== b.dnf) return a.dnf ? 1 : -1;
@@ -796,13 +807,40 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
 
     // Safety Car bunching logic: trailing cars close smoothly while keeping realistic ~1.1s spacing
     if (state.flag === 'SC' && car.position > 1) {
-      const ahead = ordered[car.position - 2];
-      if (!ahead.dnf) {
+      const ahead = findNearestOnTrackAhead(ordered, car);
+      if (ahead) {
         const gap = (ahead.totalProgress - car.totalProgress) * refLap;
         if (gap > 1.6) {
           progressDelta *= 1.12;
         } else if (gap < 0.95) {
           progressDelta *= 0.86;
+        }
+      }
+    }
+
+    // Neutralized flags (SC / VSC / YELLOW): prevent faster cars from ghosting through slower cars ahead.
+    if (state.flag !== 'GREEN' && car.position > 1 && !car.inPitLane && !car.dnf && !car.incident) {
+      const ahead = findNearestOnTrackAhead(ordered, car);
+      if (ahead) {
+        const followM = state.flag === 'SC' ? 14 : MIN_FOLLOW_M;
+        const minFollowProgress = followM / worldLenM;
+        const nextProg = car.totalProgress + progressDelta;
+        if (nextProg > ahead.totalProgress - minFollowProgress) {
+          const aheadDelta = tickProgressDelta.get(ahead.driverId) ?? progressDelta * 0.85;
+          const allowedDelta = ahead.totalProgress - minFollowProgress - car.totalProgress;
+          if (allowedDelta >= 0) {
+            progressDelta = Math.min(progressDelta, allowedDelta);
+          } else {
+            const hardFloor = Math.max(0, ahead.totalProgress - 6.5 / worldLenM - car.totalProgress);
+            progressDelta = Math.min(progressDelta, hardFloor, aheadDelta * 0.94);
+          }
+          if (unblockedDelta > 1e-7 && progressDelta < unblockedDelta * 0.97) {
+            const checkedPace = Math.max(0.45, cornerSpeedCurve * (progressDelta / unblockedDelta));
+            car.longitudinalPace =
+              car.longitudinalPace !== undefined
+                ? car.longitudinalPace + (checkedPace - car.longitudinalPace) * 0.45
+                : checkedPace;
+          }
         }
       }
     }

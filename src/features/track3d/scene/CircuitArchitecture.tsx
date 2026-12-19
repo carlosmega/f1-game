@@ -384,176 +384,7 @@ export function CircuitModularArchitectureGLB({
       return true;
     };
 
-    // 1. Mixed Real 3D Photogrammetry Trees (strictly outside 21.5m of EVERY point of the circuit!)
-    const treeMinClear = isStreet ? 14.5 : 21.5;
-    const primaryTreeCount = isStreet ? (batterySaver ? 6 : 12) : batterySaver ? 16 : 32;
-    const trees: PropTransform[] = [];
-    for (let i = 0; i < primaryTreeCount; i++) {
-      const prog = (i + 0.35) / primaryTreeCount;
-      if (prog < 0.07 || prog > 0.93) continue;
-      if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
-      const side = i % 2 === 0 ? 1 : -1;
-      const s = sampleAt(prog);
-      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
-      const dist = baseWall + (isStreet ? 11 + (i % 3) * 6 : 12 + (i % 4) * 5.5);
-      const w = toWorld(prog, dist * side, -0.25);
-      if (!isClearOfTrack(w.x, w.z, treeMinClear)) continue;
-      const sc = (useJacaranda ? 0.58 : 0.66) + (i % 3) * 0.16;
-      trees.push({ x: w.x, y: w.y, z: w.z, rotY: i * 1.37, scale: sc });
-    }
-
-    const broadleafCount = isStreet ? (batterySaver ? 5 : 10) : batterySaver ? 10 : 22;
-    const broadleafTrees: PropTransform[] = [];
-    for (let i = 0; i < broadleafCount; i++) {
-      const prog = (i + 0.68) / broadleafCount;
-      if (prog < 0.08 || prog > 0.92) continue;
-      if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
-      const side = i % 2 === 0 ? -1 : 1;
-      const s = sampleAt(prog);
-      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
-      const dist = baseWall + (isStreet ? 15 + (i % 3) * 6 : 16 + (i % 4) * 6.5);
-      const w = toWorld(prog, dist * side, -0.3);
-      if (!isClearOfTrack(w.x, w.z, treeMinClear + 1.0)) continue;
-      const sc = 1.35 + (i % 4) * 0.22;
-      broadleafTrees.push({ x: w.x, y: w.y, z: w.z, rotY: i * 2.13, scale: sc });
-    }
-
-    // 2. Real 3D Photogrammetry Roadside Bushes / Shrubs (strictly outside 17.5m of ANY track segment!)
-    const shrubMinClear = isStreet ? 11.0 : 17.5;
-    const shrubCount = isStreet ? (batterySaver ? 8 : 16) : batterySaver ? 16 : 36;
-    const shrubs: PropTransform[] = [];
-    for (let i = 0; i < shrubCount; i++) {
-      const prog = (i + 0.21) / shrubCount;
-      if (prog < 0.06 || prog > 0.94) continue;
-      if (circuit.id === 'mexico' && prog > 0.78 && prog < 0.88) continue;
-      const side = i % 2 === 0 ? 1 : -1;
-      const s = sampleAt(prog);
-      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
-      const dist = baseWall + (isStreet ? 6.5 + (i % 3) * 3.5 : 6.2 + (i % 4) * 3.8);
-      const w = toWorld(prog, dist * side, -0.15);
-      if (!isClearOfTrack(w.x, w.z, shrubMinClear)) continue;
-      const sc = 1.05 + (i % 3) * 0.35;
-      shrubs.push({ x: w.x, y: w.y, z: w.z, rotY: i * 1.91, scale: sc });
-    }
-
-    // 3. Real 3D Photogrammetry Rock Cliff Outcrops (strictly outside 22m of ANY track segment!)
-    const rockMinClear = isStreet ? 13.5 : 22.0;
-    const rockCount =
-      circuit.id === 'spa' || circuit.id === 'monaco'
-        ? batterySaver
-          ? 10
-          : 20
-        : batterySaver
-          ? 8
-          : 14;
-    const rocks: PropTransform[] = [];
-    for (let i = 0; i < rockCount; i++) {
-      const prog = 0.08 + (i / rockCount) * 0.84;
-      if (circuit.id === 'mexico' && prog > 0.78 && prog < 0.88) continue;
-      const side = i % 2 === 0 ? -1 : 1;
-      const s = sampleAt(prog);
-      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
-      const dist = baseWall + (isStreet ? 9.5 + (i % 3) * 4.0 : 12.5 + (i % 4) * 5.0);
-      const w = toWorld(prog, dist * side, -0.65);
-      if (!isClearOfTrack(w.x, w.z, rockMinClear)) continue;
-      const sc = (isStreet ? 1.8 : 2.1) + (i % 3) * 0.65;
-      rocks.push({
-        x: w.x,
-        y: w.y,
-        z: w.z,
-        rotY: w.heading + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + ((i % 3) - 1) * 0.35,
-        scaleX: sc * 1.35,
-        scaleY: sc * 0.92,
-        scaleZ: sc,
-      });
-    }
-
-    // 4. Real 3D Stadium Floodlights mounted outside the dynamic 3D barrier wall
-    const lightCount = batterySaver ? 14 : 24;
-    const floodlights: PropTransform[] = [];
-    const lightPoles: Array<{ x: number; y: number; z: number; heading: number }> = [];
-    for (let i = 0; i < lightCount; i++) {
-      const prog = i / lightCount;
-      const side = i % 2 === 0 ? 1 : -1;
-      const s = sampleAt(prog);
-      const dist = (side > 0 ? s.wallOffR : s.wallOffL) + 2.1;
-      const w = toWorld(prog, dist * side, 0);
-      if (!isClearOfTrack(w.x, w.z, isStreet ? 7.6 : 11.0)) continue;
-      lightPoles.push({ x: w.x, y: w.y, z: w.z, heading: w.heading });
-      floodlights.push({
-        x: w.x,
-        y: w.y + 9.4,
-        z: w.z,
-        rotX: 0.25,
-        rotY: w.heading + (side > 0 ? Math.PI / 2 : -Math.PI / 2),
-        scale: 0.78,
-      });
-    }
-
-    // 5. Real 3D FIA Concrete Jersey Road Barriers (pit divider along +rx pit lane + corner outside barriers)
-    const barriers: PropTransform[] = [];
-    const pitWallOff = isStreet ? 5.15 : 6.75;
-    for (let b = 0; b < 22; b++) {
-      const prog = (((1 - 0.08 + b * 0.0065) % 1) + 1) % 1;
-      const w = toWorld(prog, pitWallOff, 0.02);
-      if (!isClearOfTrack(w.x, w.z, isStreet ? 4.8 : 6.2)) continue;
-      barriers.push({ x: w.x, y: w.y, z: w.z, rotY: w.heading + Math.PI / 2, scale: 1.15 });
-    }
-    const cornerBarrierCount = isStreet ? 38 : 16;
-    for (let b = 0; b < cornerBarrierCount; b++) {
-      const prog = 0.08 + (b / cornerBarrierCount) * 0.84;
-      const side = b % 2 === 0 ? -1 : 1;
-      const s = sampleAt(prog);
-      const dist = (side > 0 ? s.wallOffR : s.wallOffL) - 0.15;
-      const w = toWorld(prog, dist * side, 0.02);
-      if (!isClearOfTrack(w.x, w.z, isStreet ? 5.5 : 9.0)) continue;
-      barriers.push({
-        x: w.x,
-        y: w.y,
-        z: w.z,
-        rotY: w.heading + Math.PI / 2,
-        scale: isStreet ? 1.15 : 1.2,
-      });
-    }
-
-    // 6. Real 3D Tire Wall Stacks tucked neatly against the outer dynamic barrier on braking zones
-    const tyres: PropTransform[] = [];
-    const stackSpots = batterySaver ? 10 : 18;
-    for (let sIdx = 0; sIdx < stackSpots; sIdx++) {
-      const prog = 0.09 + (sIdx / stackSpots) * 0.82;
-      const s = sampleAt(prog);
-      const side: -1 | 1 = s.outsideWeightL >= s.outsideWeightR ? -1 : 1;
-      const dist = (side > 0 ? s.wallOffR : s.wallOffL) - 0.65;
-      for (let pair = -1; pair <= 1; pair++) {
-        const w = toWorld((((prog + pair * 0.0018) % 1) + 1) % 1, dist * side, 0.03);
-        if (!isClearOfTrack(w.x, w.z, isStreet ? 5.2 : 8.5)) continue;
-        for (let h = 0; h < 3; h++) {
-          tyres.push({
-            x: w.x,
-            y: w.y + 0.14 + h * 0.28,
-            z: w.z,
-            rotX: Math.PI / 2,
-            rotY: (sIdx + h) * 0.8,
-            scale: 1.45,
-          });
-        }
-      }
-    }
-
-    // 7. Real 3D FIA Chainlink Debris Catch Fencing directly atop/behind the main straight wall
-    const fences: PropTransform[] = [];
-    const fenceCount = isStreet ? (batterySaver ? 10 : 18) : batterySaver ? 6 : 12;
-    for (let f = 0; f < fenceCount; f++) {
-      const prog = isStreet
-        ? (f / fenceCount) * 0.92
-        : (((1 - 0.065 + f * 0.0115) % 1) + 1) % 1;
-      const s = sampleAt(prog);
-      const w = toWorld(prog, -(s.wallOffL + 0.35), 0.02);
-      if (!isClearOfTrack(w.x, w.z, isStreet ? 5.6 : 9.2)) continue;
-      fences.push({ x: w.x, y: w.y, z: w.z, rotY: w.heading + Math.PI / 2, scale: 1.25 });
-    }
-
-    // 8. Sculpted Curved Grandstands — EVERY stand footprint verified clear of ALL track segments!
+    // 1. Sculpted Curved Grandstands FIRST — so foliage/rocks never spawn inside a stand!
     const stands: Array<{
       x: number;
       y: number;
@@ -593,6 +424,220 @@ export function CircuitModularArchitectureGLB({
       tryAddStand(0.855, 1, 8.8, 34, true);
     } else if (circuit.id === 'spa') {
       tryAddStand(0.115, -1, 9.5, 50, false);
+    }
+
+    const isClearOfStands = (wx: number, wz: number, pad: number): boolean => {
+      for (const st of stands) {
+        const dx = wx - st.x;
+        const dz = wz - st.z;
+        const cos = Math.cos(st.rotationY);
+        const sin = Math.sin(st.rotationY);
+        // Project into grandstand local space: localX = depth (~±5.2m), localZ = length/2
+        const localX = dx * cos - dz * sin;
+        const localZ = dx * sin + dz * cos;
+        if (Math.abs(localX) < 6.0 + pad && Math.abs(localZ) < st.length * 0.5 + pad) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const isClearOfExisting = (list: PropTransform[], wx: number, wz: number, minDist: number): boolean => {
+      const minSq = minDist * minDist;
+      for (let j = 0; j < list.length; j++) {
+        const dx = list[j].x - wx;
+        const dz = list[j].z - wz;
+        if (dx * dx + dz * dz < minSq) return false;
+      }
+      return true;
+    };
+
+    // 2. Mixed Real 3D Photogrammetry Trees (strictly outside 21.5m of track, clear of stands & each other!)
+    const treeMinClear = isStreet ? 14.5 : 21.5;
+    const primaryTreeCount = isStreet ? (batterySaver ? 6 : 12) : batterySaver ? 16 : 32;
+    const trees: PropTransform[] = [];
+    for (let i = 0; i < primaryTreeCount; i++) {
+      const prog = (i + 0.35) / primaryTreeCount;
+      if (prog < 0.07 || prog > 0.93) continue;
+      if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
+      const side = i % 2 === 0 ? 1 : -1;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 11 + (i % 3) * 6 : 12 + (i % 4) * 5.5);
+      const w = toWorld(prog, dist * side, -0.25);
+      if (!isClearOfTrack(w.x, w.z, treeMinClear)) continue;
+      if (!isClearOfStands(w.x, w.z, 5.5)) continue;
+      if (!isClearOfExisting(trees, w.x, w.z, 6.5)) continue;
+      const sc = (useJacaranda ? 0.58 : 0.66) + (i % 3) * 0.16;
+      trees.push({ x: w.x, y: w.y, z: w.z, rotY: i * 1.37, scale: sc });
+    }
+
+    const broadleafCount = isStreet ? (batterySaver ? 5 : 10) : batterySaver ? 10 : 22;
+    const broadleafTrees: PropTransform[] = [];
+    for (let i = 0; i < broadleafCount; i++) {
+      const prog = (i + 0.68) / broadleafCount;
+      if (prog < 0.08 || prog > 0.92) continue;
+      if (circuit.id === 'mexico' && prog > 0.77 && prog < 0.89) continue;
+      const side = i % 2 === 0 ? -1 : 1;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 15 + (i % 3) * 6 : 16 + (i % 4) * 6.5);
+      const w = toWorld(prog, dist * side, -0.3);
+      if (!isClearOfTrack(w.x, w.z, treeMinClear + 1.0)) continue;
+      if (!isClearOfStands(w.x, w.z, 6.0)) continue;
+      if (!isClearOfExisting(trees, w.x, w.z, 6.5)) continue;
+      if (!isClearOfExisting(broadleafTrees, w.x, w.z, 7.0)) continue;
+      const sc = 1.35 + (i % 4) * 0.22;
+      broadleafTrees.push({ x: w.x, y: w.y, z: w.z, rotY: i * 2.13, scale: sc });
+    }
+
+    // 3. Real 3D Photogrammetry Roadside Bushes / Shrubs (clear of track, stands & existing props!)
+    const shrubMinClear = isStreet ? 11.0 : 17.5;
+    const shrubCount = isStreet ? (batterySaver ? 8 : 16) : batterySaver ? 16 : 36;
+    const shrubs: PropTransform[] = [];
+    for (let i = 0; i < shrubCount; i++) {
+      const prog = (i + 0.21) / shrubCount;
+      if (prog < 0.06 || prog > 0.94) continue;
+      if (circuit.id === 'mexico' && prog > 0.78 && prog < 0.88) continue;
+      const side = i % 2 === 0 ? 1 : -1;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 6.5 + (i % 3) * 3.5 : 6.2 + (i % 4) * 3.8);
+      const w = toWorld(prog, dist * side, -0.15);
+      if (!isClearOfTrack(w.x, w.z, shrubMinClear)) continue;
+      if (!isClearOfStands(w.x, w.z, 3.0)) continue;
+      if (!isClearOfExisting(shrubs, w.x, w.z, 4.0)) continue;
+      if (!isClearOfExisting(trees, w.x, w.z, 2.8)) continue;
+      if (!isClearOfExisting(broadleafTrees, w.x, w.z, 2.8)) continue;
+      const sc = 1.05 + (i % 3) * 0.35;
+      shrubs.push({ x: w.x, y: w.y, z: w.z, rotY: i * 1.91, scale: sc });
+    }
+
+    // 4. Real 3D Photogrammetry Rock Cliff Outcrops (clear of track, stands & existing rocks/trees!)
+    const rockMinClear = isStreet ? 13.5 : 22.0;
+    const rockCount =
+      circuit.id === 'spa' || circuit.id === 'monaco'
+        ? batterySaver
+          ? 10
+          : 20
+        : batterySaver
+          ? 8
+          : 14;
+    const rocks: PropTransform[] = [];
+    for (let i = 0; i < rockCount; i++) {
+      const prog = 0.08 + (i / rockCount) * 0.84;
+      if (circuit.id === 'mexico' && prog > 0.78 && prog < 0.88) continue;
+      const side = i % 2 === 0 ? -1 : 1;
+      const s = sampleAt(prog);
+      const baseWall = side > 0 ? s.wallOffR : s.wallOffL;
+      const dist = baseWall + (isStreet ? 9.5 + (i % 3) * 4.0 : 12.5 + (i % 4) * 5.0);
+      const w = toWorld(prog, dist * side, -0.65);
+      if (!isClearOfTrack(w.x, w.z, rockMinClear)) continue;
+      if (!isClearOfStands(w.x, w.z, 5.0)) continue;
+      if (!isClearOfExisting(rocks, w.x, w.z, 8.0)) continue;
+      if (!isClearOfExisting(trees, w.x, w.z, 4.5)) continue;
+      if (!isClearOfExisting(broadleafTrees, w.x, w.z, 4.5)) continue;
+      const sc = (isStreet ? 1.8 : 2.1) + (i % 3) * 0.65;
+      rocks.push({
+        x: w.x,
+        y: w.y,
+        z: w.z,
+        rotY: w.heading + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + ((i % 3) - 1) * 0.35,
+        scaleX: sc * 1.35,
+        scaleY: sc * 0.92,
+        scaleZ: sc,
+      });
+    }
+
+    // 5. Real 3D Stadium Floodlights mounted outside the dynamic 3D barrier wall
+    const lightCount = batterySaver ? 14 : 24;
+    const floodlights: PropTransform[] = [];
+    const lightPoles: Array<{ x: number; y: number; z: number; heading: number }> = [];
+    for (let i = 0; i < lightCount; i++) {
+      const prog = i / lightCount;
+      const side = i % 2 === 0 ? 1 : -1;
+      const s = sampleAt(prog);
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) + 2.1;
+      const w = toWorld(prog, dist * side, 0);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 7.6 : 11.0)) continue;
+      lightPoles.push({ x: w.x, y: w.y, z: w.z, heading: w.heading });
+      floodlights.push({
+        x: w.x,
+        y: w.y + 9.4,
+        z: w.z,
+        rotX: 0.25,
+        rotY: w.heading + (side > 0 ? Math.PI / 2 : -Math.PI / 2),
+        scale: 0.78,
+      });
+    }
+
+    // 6. Real 3D FIA Concrete Jersey Road Barriers (permanent pit-wall divider with open entry/exit + outer corners)
+    const barriers: PropTransform[] = [];
+    if (!isStreet) {
+      // Sits cleanly between track edge (5.0m) and pit fast lane (6.35 - 0.76 = 5.59m),
+      // ONLY along the central pit straight (0.965 -> 0.032) so entry & exit stay wide open.
+      const pitWallOff = 5.32;
+      const span = 0.067; // 0.965 -> 1.032 (wraps through 0.00)
+      const pitBarrierCount = 24;
+      for (let b = 0; b < pitBarrierCount; b++) {
+        const prog = (((0.965 + (b / (pitBarrierCount - 1)) * span) % 1) + 1) % 1;
+        const w = toWorld(prog, pitWallOff, 0.02);
+        if (!isClearOfTrack(w.x, w.z, 4.9)) continue;
+        barriers.push({ x: w.x, y: w.y, z: w.z, rotY: w.heading + Math.PI / 2, scale: 1.15 });
+      }
+    }
+    const cornerBarrierCount = isStreet ? 38 : 16;
+    for (let b = 0; b < cornerBarrierCount; b++) {
+      const prog = 0.08 + (b / cornerBarrierCount) * 0.84;
+      const side = b % 2 === 0 ? -1 : 1;
+      const s = sampleAt(prog);
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) - 0.15;
+      const w = toWorld(prog, dist * side, 0.02);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 5.5 : 9.0)) continue;
+      barriers.push({
+        x: w.x,
+        y: w.y,
+        z: w.z,
+        rotY: w.heading + Math.PI / 2,
+        scale: isStreet ? 1.15 : 1.2,
+      });
+    }
+
+    // 7. Real 3D Tire Wall Stacks tucked neatly against the outer dynamic barrier on braking zones
+    const tyres: PropTransform[] = [];
+    const stackSpots = batterySaver ? 10 : 18;
+    for (let sIdx = 0; sIdx < stackSpots; sIdx++) {
+      const prog = 0.09 + (sIdx / stackSpots) * 0.82;
+      const s = sampleAt(prog);
+      const side: -1 | 1 = s.outsideWeightL >= s.outsideWeightR ? -1 : 1;
+      const dist = (side > 0 ? s.wallOffR : s.wallOffL) - 0.65;
+      for (let pair = -1; pair <= 1; pair++) {
+        const w = toWorld((((prog + pair * 0.0018) % 1) + 1) % 1, dist * side, 0.03);
+        if (!isClearOfTrack(w.x, w.z, isStreet ? 5.2 : 8.5)) continue;
+        for (let h = 0; h < 3; h++) {
+          tyres.push({
+            x: w.x,
+            y: w.y + 0.14 + h * 0.28,
+            z: w.z,
+            rotX: Math.PI / 2,
+            rotY: (sIdx + h) * 0.8,
+            scale: 1.45,
+          });
+        }
+      }
+    }
+
+    // 8. Real 3D FIA Chainlink Debris Catch Fencing directly atop/behind the main straight wall
+    const fences: PropTransform[] = [];
+    const fenceCount = isStreet ? (batterySaver ? 10 : 18) : batterySaver ? 6 : 12;
+    for (let f = 0; f < fenceCount; f++) {
+      const prog = isStreet
+        ? (f / fenceCount) * 0.92
+        : (((1 - 0.065 + f * 0.0115) % 1) + 1) % 1;
+      const s = sampleAt(prog);
+      const w = toWorld(prog, -(s.wallOffL + 0.35), 0.02);
+      if (!isClearOfTrack(w.x, w.z, isStreet ? 5.6 : 9.2)) continue;
+      fences.push({ x: w.x, y: w.y, z: w.z, rotY: w.heading + Math.PI / 2, scale: 1.25 });
     }
 
     const sf = sampleAt(0);

@@ -318,9 +318,6 @@ export function BroadcastCameraAndAtmosphere({
           lookAtPos.y += Math.sin(clock.elapsedTime * 42) * tremor;
         }
       }
-    } else if (mode === 'OVERVIEW') {
-      targetPos.set(Math.sin(rigVal.sweepAngle) * 95, 360 + rigVal.heightBoost, 300 * zoom);
-      lookAtPos.set(0, 0, 0);
     } else if (mode === 'CHASE') {
       // Keep distance steady so car acceleration and braking feel 100% natural and uniform
       const dist = 7.8 * zoom;
@@ -389,10 +386,6 @@ export function BroadcastCameraAndAtmosphere({
         const panK = 1 - Math.exp(-Math.min(delta, 0.1) * 16 * Math.min(2.5, speedBoost));
         smoothLookAt.lerp(lookAtPos, panK);
       }
-    } else if (mode === 'OVERVIEW') {
-      followingMode.current = null;
-      camera.position.lerp(targetPos, k);
-      smoothLookAt.lerp(lookAtPos, k);
     } else {
       if (followingMode.current !== mode) {
         followingMode.current = mode;

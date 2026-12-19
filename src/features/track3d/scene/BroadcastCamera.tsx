@@ -67,6 +67,8 @@ export function BroadcastCameraAndAtmosphere({
   const smoothCamRoll = useRef(0);
   const smoothCamLane = useRef<number | null>(null);
   const activeStationIdxRef = useRef<number | null>(null);
+  const duelBlendRef = useRef(0);
+  const duelMidOffset = useMemo(() => new THREE.Vector3(), []);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
   const isStreet = useMemo(
@@ -220,6 +222,66 @@ export function BroadcastCameraAndAtmosphere({
     let tracksideFov: number | null = null;
     let didTracksideCut = false;
 
+    // Detect an active wheel-to-wheel duel around the focused car so TV cameras frame both cars
+    let duelSepM = 0;
+    let hasLiveDuel = false;
+    if ((mode === 'TV_TRACKSIDE' || mode === 'TV_HELI') && !selected.inPitLane && !selected.dnf) {
+      const explicitId =
+        selected.passTargetId ?? selected.defendingAgainstId ?? selected.peekTargetId;
+      let battleRival = explicitId
+        ? state.cars.find((c) => c.driverId === explicitId && !c.inPitLane && !c.dnf)
+        : state.cars.find(
+            (c) =>
+              c.passTargetId === selected.driverId && !c.inPitLane && !c.dnf
+          );
+
+      let bestDistM = 22;
+      if (battleRival) {
+        const rp = simClient.renderLapProgress(battleRival.driverId) ?? battleRival.lapProgress;
+        let ds = Math.abs(rp - camProg) * trackLength;
+        if (ds > trackLength / 2) ds = trackLength - ds;
+        if (ds > 22) {
+          battleRival = undefined;
+        } else {
+          bestDistM = ds;
+        }
+      }
+
+      if (!battleRival) {
+        bestDistM = 16;
+        for (let i = 0; i < state.cars.length; i++) {
+          const c = state.cars[i];
+          if (c.driverId === selected.driverId || c.inPitLane || c.dnf) continue;
+          const rp = simClient.renderLapProgress(c.driverId) ?? c.lapProgress;
+          let ds = Math.abs(rp - camProg) * trackLength;
+          if (ds > trackLength / 2) ds = trackLength - ds;
+          if (ds < bestDistM) {
+            bestDistM = ds;
+            battleRival = c;
+          }
+        }
+      }
+
+      if (battleRival) {
+        const rawRp = simClient.renderLapProgress(battleRival.driverId) ?? battleRival.lapProgress;
+        const rHeld = (renderHoldMetres.get(battleRival.driverId) ?? 0) / Math.max(1, trackLength);
+        const rProg = rawRp - rHeld < 0 ? rawRp - rHeld + 1 : rawRp - rHeld;
+        const rPose = sampleHighResPose(samples, rProg);
+        const rLane = rPose.racingLineLane * laneWeight;
+        const rx = rPose.x + rPose.rx * rLane;
+        const ry = rPose.y - rLane * Math.sin(rPose.bankAngle);
+        const rz = rPose.z + rPose.rz * rLane;
+        duelMidOffset.set((rx - sx) * 0.42, (ry - sy) * 0.42, (rz - sz) * 0.42);
+        duelSepM = bestDistM;
+        hasLiveDuel = true;
+      }
+    }
+
+    const duelBlendTarget = hasLiveDuel ? 1 : 0;
+    const duelK = 1 - Math.exp(-clampedDt * (hasLiveDuel ? 3.8 : 2.2));
+    duelBlendRef.current += (duelBlendTarget - duelBlendRef.current) * duelK;
+    const duelBlend = duelBlendRef.current;
+
     if (mode === 'TV_TRACKSIDE' && tracksideStations.length > 0) {
       const station = selectTracksideCamera(
         tracksideStations,
@@ -230,11 +292,21 @@ export function BroadcastCameraAndAtmosphere({
         didTracksideCut = activeStationIdxRef.current !== station.index;
         activeStationIdxRef.current = station.index;
         targetPos.set(station.x, station.y, station.z);
-        lookAtPos.set(sx, sy + 0.72, sz);
-        // Gentle broadcast telephoto lens: tight on approach, opens smoothly as car sweeps close past the tripod
+        lookAtPos.set(
+          sx + duelMidOffset.x * duelBlend,
+          sy + 0.72 + duelMidOffset.y * duelBlend,
+          sz + duelMidOffset.z * duelBlend
+        );
+        // Gentle broadcast telephoto lens: tight on approach, opens smoothly as car sweeps past or frames a duel
         const distToCar = Math.hypot(station.x - sx, station.y - sy, station.z - sz);
         const closeOpen = Math.min(11, 240 / Math.max(18, distToCar));
-        tracksideFov = Math.max(22, Math.min(42, station.baseFov + closeOpen));
+        const duelOpen = duelBlend * Math.min(4.5, 1.5 + duelSepM * 0.16);
+        tracksideFov = Math.max(22, Math.min(45, station.baseFov + closeOpen + duelOpen));
+        // Subtle tripod vibration when an F1 car blasts past at > 280 km/h within 35 m
+        if (selected.speedKmh > 280 && distToCar < 35) {
+          const tremor = ((selected.speedKmh - 280) / 80) * (1 - distToCar / 35) * 0.045;
+          lookAtPos.y += Math.sin(clock.elapsedTime * 42) * tremor;
+        }
       }
     } else if (mode === 'OVERVIEW') {
       targetPos.set(Math.sin(rigVal.sweepAngle) * 95, 360 + rigVal.heightBoost, 300 * zoom);
@@ -277,17 +349,19 @@ export function BroadcastCameraAndAtmosphere({
       );
       targetRoll = Math.max(-0.075, Math.min(0.075, pose.bankAngle * 0.7));
     } else {
+      // TV_HELI: drops slightly closer and lower during a live duel to showcase wheel-to-wheel action
       const angle = clock.elapsedTime * 0.055 + rigVal.sweepAngle * 0.6;
-      const dist = 17.5 * zoom;
+      const dist = (17.5 - 2.6 * duelBlend) * zoom;
+      const heliHeight = (12.2 - 2.2 * duelBlend) * zoom;
       targetPos.set(
-        sx + Math.sin(angle) * dist,
-        sy + 12.2 * zoom + rigVal.heightBoost * 0.5,
-        sz + Math.cos(angle) * dist
+        sx + duelMidOffset.x * duelBlend * 0.5 + Math.sin(angle) * dist,
+        sy + heliHeight + rigVal.heightBoost * 0.5,
+        sz + duelMidOffset.z * duelBlend * 0.5 + Math.cos(angle) * dist
       );
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 6.0,
-        sy + 0.65,
-        sz + Math.cos(pose.heading) * 6.0
+        sx + duelMidOffset.x * duelBlend + Math.sin(pose.heading) * (6.0 * (1 - duelBlend * 0.55)),
+        sy + 0.65 + duelMidOffset.y * duelBlend,
+        sz + duelMidOffset.z * duelBlend + Math.cos(pose.heading) * (6.0 * (1 - duelBlend * 0.55))
       );
     }
 

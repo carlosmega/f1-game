@@ -11,8 +11,8 @@ import * as THREE from 'three';
  * Zero per-frame heap allocations; trims `count` to active particles so idle cost is zero.
  */
 
-const MAX_SPARKS = 140;
-const MAX_SMOKE = 120;
+const MAX_SPARKS = 220;
+const MAX_SMOKE = 150;
 
 interface Particle {
   active: boolean;
@@ -29,7 +29,18 @@ interface Particle {
 
 export interface IncidentEffectsHandle {
   emitSparks: (x: number, y: number, z: number, count: number) => void;
+  /** Low, fast, backward-streaming titanium plank sparks off the rear floor/diffuser. */
+  emitPlankSparks: (
+    x: number,
+    y: number,
+    z: number,
+    backX: number,
+    backZ: number,
+    count: number
+  ) => void;
   emitSmoke: (x: number, y: number, z: number, count: number, dark?: boolean) => void;
+  /** Brief white tyre-smoke puff from a front-wheel lock-up under heavy braking. */
+  emitLockupPuff: (x: number, y: number, z: number, backX: number, backZ: number) => void;
 }
 
 function makePool(size: number): Particle[] {
@@ -86,6 +97,27 @@ export function IncidentEffects({
         p.size = 0.08 + nextRand() * 0.08;
       }
     },
+    emitPlankSparks(x, y, z, backX, backZ, count) {
+      const pool = sparksRef.current;
+      const sideX = -backZ;
+      const sideZ = backX;
+      for (let i = 0; i < count; i++) {
+        const p = pool[sparkCursor.current % MAX_SPARKS];
+        sparkCursor.current++;
+        const streamSpd = 9.5 + nextRand() * 9.5;
+        const spread = (nextRand() - 0.5) * 2.2;
+        p.active = true;
+        p.x = x + sideX * (nextRand() - 0.5) * 0.48;
+        p.y = y + 0.06 + nextRand() * 0.09;
+        p.z = z + sideZ * (nextRand() - 0.5) * 0.48;
+        p.vx = backX * streamSpd + sideX * spread;
+        p.vy = 0.35 + nextRand() * 1.25;
+        p.vz = backZ * streamSpd + sideZ * spread;
+        p.age = 0;
+        p.life = 0.16 + nextRand() * 0.18;
+        p.size = 0.055 + nextRand() * 0.045;
+      }
+    },
     emitSmoke(x, y, z, count, dark = false) {
       const pool = smokeRef.current;
       for (let i = 0; i < count; i++) {
@@ -103,6 +135,27 @@ export function IncidentEffects({
         p.age = 0;
         p.life = (dark ? 1.5 : 0.95) + nextRand() * 0.9;
         p.size = (dark ? 0.42 : 0.34) + nextRand() * 0.35;
+      }
+    },
+    emitLockupPuff(x, y, z, backX, backZ) {
+      const pool = smokeRef.current;
+      const sideX = -backZ;
+      const sideZ = backX;
+      for (let i = 0; i < 4; i++) {
+        const p = pool[smokeCursor.current % MAX_SMOKE];
+        smokeCursor.current++;
+        const driftSpd = 2.6 + nextRand() * 3.2;
+        const spread = (nextRand() - 0.5) * 0.9;
+        p.active = true;
+        p.x = x + (nextRand() - 0.5) * 0.25;
+        p.y = y + 0.12 + nextRand() * 0.14;
+        p.z = z + (nextRand() - 0.5) * 0.25;
+        p.vx = backX * driftSpd + sideX * spread;
+        p.vy = 0.45 + nextRand() * 0.65;
+        p.vz = backZ * driftSpd + sideZ * spread;
+        p.age = 0;
+        p.life = 0.42 + nextRand() * 0.3;
+        p.size = 0.2 + nextRand() * 0.14;
       }
     },
   };

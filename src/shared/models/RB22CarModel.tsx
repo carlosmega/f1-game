@@ -5,6 +5,10 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type { TeamDefinition, TyreCompound } from '../../domain/types';
+import {
+  extractSteerableFrontWheels,
+  type SteerableFrontWheels,
+} from '../../features/track3d/geometry/frontWheelSteer';
 import { isDecalMaterial, teamCarModel } from './teamCarModels';
 
 /**
@@ -104,6 +108,8 @@ export interface RB22CarInstanceProps {
   showDriver?: boolean;
   castShadow?: boolean;
   modelVariant?: 'showroom' | 'hero';
+  /** Live Ackermann front-wheel steering angles (rad) mutated per frame by RacingCars. */
+  steerAnglesRef?: React.MutableRefObject<{ flAngle: number; frAngle: number }>;
 }
 
 function applyCrispTextureFiltering(mat: THREE.Material, maxAniso: number) {
@@ -139,6 +145,7 @@ function RB22PaintedCarModel({
   showDriver = false,
   castShadow = false,
   modelVariant = 'showroom',
+  steerAnglesRef,
 }: RB22CarInstanceProps) {
   const { gl, invalidate } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -151,6 +158,7 @@ function RB22PaintedCarModel({
   );
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
   const rearLedMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const frontWheelsRef = useRef<SteerableFrontWheels | null>(null);
 
   useEffect(() => {
     const isRedBull = team.id === 'redbull';
@@ -255,13 +263,23 @@ function RB22PaintedCarModel({
       }
     });
 
+    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned) : null;
+    frontWheelsRef.current = wheels;
+
     invalidate();
     return () => {
+      wheels?.dispose();
+      frontWheelsRef.current = null;
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, team, compound, aeroMode, wetMode, castShadow, maxAniso, invalidate]);
+  }, [cloned, team, compound, aeroMode, wetMode, castShadow, maxAniso, invalidate, steerAnglesRef]);
 
   useFrame(({ clock }) => {
+    const wheels = frontWheelsRef.current;
+    if (wheels && steerAnglesRef) {
+      wheels.flPivot.rotation.y = steerAnglesRef.current.flAngle;
+      wheels.frPivot.rotation.y = steerAnglesRef.current.frAngle;
+    }
     if (!rearLedMatRef.current) return;
     if (aeroMode === 'X') {
       rearLedMatRef.current.color.set('#38bdf8');
@@ -332,6 +350,7 @@ function TeamCarModel({
   scale = 1,
   showDriver = false,
   castShadow = false,
+  steerAnglesRef,
 }: RB22CarInstanceProps) {
   const { gl, invalidate } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -339,6 +358,7 @@ function TeamCarModel({
     loader.setMeshoptDecoder(MeshoptDecoder);
   });
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const frontWheelsRef = useRef<SteerableFrontWheels | null>(null);
 
   useEffect(() => {
     const disposedMats: THREE.Material[] = [];
@@ -368,11 +388,24 @@ function TeamCarModel({
       disposedMats.push(mat);
     });
 
+    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned) : null;
+    frontWheelsRef.current = wheels;
+
     invalidate();
     return () => {
+      wheels?.dispose();
+      frontWheelsRef.current = null;
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, castShadow, maxAniso, invalidate]);
+  }, [cloned, castShadow, maxAniso, invalidate, steerAnglesRef]);
+
+  useFrame(() => {
+    const wheels = frontWheelsRef.current;
+    if (wheels && steerAnglesRef) {
+      wheels.flPivot.rotation.y = steerAnglesRef.current.flAngle;
+      wheels.frPivot.rotation.y = steerAnglesRef.current.frAngle;
+    }
+  });
 
   return (
     <group scale={[scale, scale, scale]} position={[0, 0.032 * scale, 0]}>

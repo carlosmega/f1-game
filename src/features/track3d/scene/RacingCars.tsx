@@ -14,6 +14,7 @@ import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { evaluateDnfRecovery, evaluateIncidentPose, lerpAngle } from '../geometry/carKinematics';
+import { computeFrontWheelSteerAngles } from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
 import { renderHoldMetres } from '../geometry/renderHold';
@@ -257,6 +258,9 @@ export function RacingCarsRB22Instanced({
   const yawMapRef = useRef(new Map<string, number>());
   /** Tracks last emitted incident timestamp per car so initial spark/smoke burst fires once. */
   const incidentBurstRef = useRef(new Map<string, number>());
+  const sparkCooldownRef = useRef(new Map<string, number>());
+  const lockupCooldownRef = useRef(new Map<string, number>());
+  const heroSteerAnglesRef = useRef({ flAngle: 0, frAngle: 0 });
   const smokeEmitAccumRef = useRef(0);
   const lastRaceIdRef = useRef<string | null>(null);
   const fxHandleRef = useRef<IncidentEffectsHandle | null>(null);
@@ -355,6 +359,8 @@ export function RacingCarsRB22Instanced({
       pitchMapRef.current.clear();
       yawMapRef.current.clear();
       incidentBurstRef.current.clear();
+      sparkCooldownRef.current.clear();
+      lockupCooldownRef.current.clear();
       layout.reset();
       renderHoldMetres.clear();
     }
@@ -492,6 +498,47 @@ export function RacingCarsRB22Instanced({
             fx.emitSmoke(cx, cy + 0.1, cz, 2, false);
           }
         }
+      } else if (fx && state.status === 'RACING' && !car.inPitLane && !car.dnf) {
+        const dxCam = cx - camPos.x;
+        const dzCam = cz - camPos.z;
+        const nearCam = isSelected || dxCam * dxCam + dzCam * dzCam < 65 * 65;
+        if (nearCam) {
+          const backX = -Math.sin(carHeading);
+          const backZ = -Math.cos(carHeading);
+          const nowT = clock.elapsedTime;
+
+          // Titanium plank sparks under high-speed aero compression, duels, or Override bursts
+          const highLoad =
+            Math.abs(pose.signedCurvature) > 0.006 ||
+            car.overrideActive ||
+            Boolean(car.passTargetId) ||
+            Math.abs(pose.slopePitch) > 0.025;
+          if (car.speedKmh > 255 && highLoad && nowT >= (sparkCooldownRef.current.get(car.driverId) ?? 0)) {
+            fx.emitPlankSparks(
+              cx + backX * 1.65,
+              surfaceY + 0.06,
+              cz + backZ * 1.65,
+              backX,
+              backZ,
+              car.overrideActive ? 4 : 2
+            );
+            sparkCooldownRef.current.set(car.driverId, nowT + (car.overrideActive ? 0.065 : 0.11));
+          }
+
+          // Brief white tyre-smoke puff on hard braking into corners (especially divebombs or worn tyres)
+          const hardBraking = pose.racingLineSignal < -0.55 && accel < -115;
+          const lockupProne = car.passStyle === 'DIVEBOMB' || car.tyreWear > 42 || isSelected;
+          if (hardBraking && lockupProne && nowT >= (lockupCooldownRef.current.get(car.driverId) ?? 0)) {
+            const innerSign = pose.signedCurvature >= 0 ? 1 : -1;
+            const wheelOffX = -backX * 1.28 + pose.rx * (innerSign * 0.55);
+            const wheelOffZ = -backZ * 1.28 + pose.rz * (innerSign * 0.55);
+            fx.emitLockupPuff(cx + wheelOffX, surfaceY + 0.08, cz + wheelOffZ, backX, backZ);
+            lockupCooldownRef.current.set(
+              car.driverId,
+              nowT + (car.passStyle === 'DIVEBOMB' ? 3.2 : 5.5)
+            );
+          }
+        }
       }
 
       const carPitch = -pose.slopePitch + smoothPitch;
@@ -532,6 +579,16 @@ export function RacingCarsRB22Instanced({
         heroGroupRef.current.position.set(cx, surfaceY + 0.082, cz);
         heroGroupRef.current.quaternion.copy(quat);
         heroGroupRef.current.scale.setScalar(visScale);
+
+        const targetWheels = computeFrontWheelSteerAngles(
+          state.status === 'RACING' && !car.dnf ? pose.signedCurvature : 0,
+          state.status === 'RACING' && !car.dnf ? steerYaws[i] : 0
+        );
+        const steerSmooth = 1 - Math.exp(-clampedDt * 14);
+        heroSteerAnglesRef.current.flAngle +=
+          (targetWheels.flAngle - heroSteerAnglesRef.current.flAngle) * steerSmooth;
+        heroSteerAnglesRef.current.frAngle +=
+          (targetWheels.frAngle - heroSteerAnglesRef.current.frAngle) * steerSmooth;
       }
 
       if (useHeroMesh) continue;
@@ -657,6 +714,7 @@ export function RacingCarsRB22Instanced({
               showDriver
               castShadow={effectiveShadows}
               modelVariant="hero"
+              steerAnglesRef={heroSteerAnglesRef}
             />
           </group>
         </Suspense>

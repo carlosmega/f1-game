@@ -150,6 +150,10 @@ export function toggleVisualStyle(): void {
   updateSettings({ visualStyle: campaign().settings.visualStyle === 'CLEAN' ? 'REALISTIC' : 'CLEAN' });
 }
 
+export function toggleSound(): void {
+  updateSettings({ soundEnabled: !campaign().settings.soundEnabled });
+}
+
 export function toggleRacingLine(): void {
   const current = campaign().settings.showRacingLine ?? true;
   updateSettings({ showRacingLine: !current });

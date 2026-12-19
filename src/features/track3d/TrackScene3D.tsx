@@ -10,6 +10,7 @@ import { WebGLErrorBoundary, SilentPropBoundary } from './scene/boundaries';
 import { buildHighResTrackSamples } from './geometry/trackSamples';
 import { CircuitEnvironment } from './scene/CircuitEnvironment';
 import { RacingCarsRB22Instanced } from './scene/RacingCars';
+import { EngineSound } from './scene/EngineSound';
 import { BroadcastCameraAndAtmosphere } from './scene/BroadcastCamera';
 import { detectSoftwareWebGLSync } from './webgl';
 import { PostEffects } from './scene/PostEffects';
@@ -31,6 +32,8 @@ interface TrackScene3DProps {
   visualStyle?: AppSettings['visualStyle'];
   showRacingLine?: boolean;
   paused?: boolean;
+  /** Procedural engine sound of the nearby cars. */
+  soundEnabled?: boolean;
   /** Teams & drivers of the current race (hero car livery, pit garages). */
   roster: Roster;
   onFallback2D: () => void;
@@ -47,6 +50,7 @@ export function TrackScene3D({
   visualStyle = 'REALISTIC',
   showRacingLine = true,
   paused = false,
+  soundEnabled = true,
   roster,
   onFallback2D,
 }: TrackScene3DProps) {
@@ -145,6 +149,12 @@ export function TrackScene3D({
             />
             <ShaderWarmup />
           </Suspense>
+          <EngineSound
+            enabled={soundEnabled}
+            simSpeed={simSpeed}
+            selectedDriverId={selectedDriverId}
+            paused={paused}
+          />
           {withComposer && <PostEffects mode={profile.postFx === 'full' ? 'full' : 'lite'} clean={clean} />}
           {!isSoftware && !paused && (
             <PerformanceMonitor

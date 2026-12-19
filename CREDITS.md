@@ -49,3 +49,8 @@ Técnicas reimplementadas a partir de estos proyectos (ninguno de sus archivos s
 - **racing-game** — © 2021 pmndrs y colaboradores, licencia MIT (https://github.com/pmndrs/racing-game) y su fork **jp-racing** (https://github.com/Jewgah/jp-racing): vibración de cámara según velocidad, marcas de neumático instanciadas en anillo.
 - **REDLINE** — © 2026 Victor Galvez, licencia MIT (https://github.com/victorgalvez56/racing-game): reproducción con retardo fijo de los fotogramas de red.
 - **HexGL** — © 2015 Thibaut Despoulain (https://github.com/BKcore/HexGL): solo la idea de que las chispas conserven parte de la velocidad del vehículo.
+
+## Sonido de Motor Procedural
+
+- **slop-newyork** — © 2026 Mr.doob, licencia MIT (https://github.com/mrdoob/slop-newyork): la síntesis de combustión del motor (dos bancos de escape mezclados con potencia constante, ruido mecánico, silbido del turbo y ruido de rodadura) está adaptada de su motor de audio a un V6 híbrido de F1 con caja de 8 marchas, efecto Doppler y paneo estéreo. Aviso de licencia MIT: "Permission is hereby granted, free of charge, to any person obtaining a copy of this software… The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."
+- **racing-game** (pmndrs, MIT): la idea de girar cada rueda según la distancia recorrida dividida entre su radio.

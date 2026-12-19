@@ -7,6 +7,7 @@ import {
   startRace,
   toggleRacingLine,
   toggleRenderMode,
+  toggleSound,
   toggleVisualStyle,
   updateSettings,
 } from '../actions';
@@ -36,6 +37,7 @@ export function Header() {
       onToggleRacingLine={toggleRacingLine}
       onCycleQuality={cycleGraphicsQuality}
       onToggleStyle={toggleVisualStyle}
+      onToggleSound={toggleSound}
       onChangeCamera={(cameraMode) => updateSettings({ cameraMode })}
       onQuickSave={() => void quickSave()}
       onOpenSetup={() => ui.set({ showSetup: true })}

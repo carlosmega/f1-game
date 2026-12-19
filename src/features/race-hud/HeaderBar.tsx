@@ -15,6 +15,8 @@ import {
   Sparkles,
   Sun,
   Trophy,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -32,6 +34,7 @@ interface HeaderBarProps {
   onToggleRacingLine: () => void;
   onCycleQuality: () => void;
   onToggleStyle: () => void;
+  onToggleSound: () => void;
   onChangeCamera: (mode: AppSettings['cameraMode']) => void;
   onQuickSave: () => void;
   onOpenSetup: () => void;
@@ -69,6 +72,7 @@ export function HeaderBar({
   onToggleRacingLine,
   onCycleQuality,
   onToggleStyle,
+  onToggleSound,
   onChangeCamera,
   onQuickSave,
   onOpenSetup,
@@ -183,6 +187,16 @@ export function HeaderBar({
               title="Estilo visual: Limpio (colores planos tipo maqueta) / Realista (texturas fotográficas)"
             >
               <span>{settings.visualStyle === 'CLEAN' ? 'Limpio' : 'Real'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-toolbar"
+              onClick={onToggleSound}
+              title={settings.soundEnabled ? 'Silenciar motores' : 'Activar sonido de motores'}
+              aria-label={settings.soundEnabled ? 'Silenciar motores' : 'Activar sonido de motores'}
+              aria-pressed={settings.soundEnabled}
+            >
+              {settings.soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
             </button>
             <label className="cam-select-wrap" title="Cámara 3D">
               <Camera size={13} />
@@ -336,6 +350,10 @@ export function HeaderBar({
                 </button>
                 <button type="button" className="btn-toolbar" onClick={onToggleStyle}>
                   Estilo: {settings.visualStyle === 'CLEAN' ? 'Limpio' : 'Real'}
+                </button>
+                <button type="button" className="btn-toolbar" onClick={onToggleSound}>
+                  {settings.soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />} Sonido:{' '}
+                  {settings.soundEnabled ? 'ON' : 'OFF'}
                 </button>
                 <label className="cam-select-wrap mhd-full">
                   <Camera size={13} />

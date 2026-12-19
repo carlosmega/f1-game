@@ -64,16 +64,16 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
   const speedScale = Math.max(1, Math.min(2.8, simSpeed * 0.72));
 
   // Critically damped spring (zeta = 1.0): zero overshoot, calm human S-curve onset & settle
-  const omega = 1.95 * speedScale * urgency;
+  const omega = 1.82 * speedScale * urgency;
   const rawAccel = omega * omega * (targetLane - currentLane) - 2 * omega * currentVel;
-  const maxAccel = 6.2 * speedScale * speedScale * urgency * urgency;
+  const maxAccel = 4.5 * speedScale * speedScale * urgency * urgency;
   const accel = Math.max(-maxAccel, Math.min(maxAccel, rawAccel));
 
   let vel = currentVel + accel * dt;
 
-  // Physical Ackermann coupling: lateral speed cannot exceed ~14% of forward speed
+  // Physical Ackermann coupling: lateral speed cannot exceed ~12.5% of forward speed
   // (plus a tiny crawl tolerance so grid alignment settles cleanly).
-  const maxLatVel = Math.min(3.2 * speedScale, Math.max(0.15, forwardSpeedMps * 0.14));
+  const maxLatVel = Math.min(2.65 * speedScale, Math.max(0.15, forwardSpeedMps * 0.125));
   vel = Math.max(-maxLatVel, Math.min(maxLatVel, vel));
 
   let lane = currentLane + vel * dt;
@@ -86,15 +86,15 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
   // Right vector R = (-cos h, sin h) is -90° from forward F = (sin h, cos h),
   // so moving toward +lane (+R) subtracts atan2(vel, arcForwardSpeed) from heading.
   // On a curve of curvature k, a lane at offset l travels at arc speed v * (1 - l * k).
-  const MAX_STEER_RAD = 0.145; // ~8.3° max natural steering/drift angle
+  const MAX_STEER_RAD = 0.122; // ~7.0° max natural steering/drift angle
   let steerYawOffset = 0;
   if (forwardSpeedMps > 0.5) {
     const arcScale = Math.max(0.45, Math.min(1.55, 1 - lane * signedCurvature));
     const arcFwd = Math.max(forwardSpeedMps * arcScale, 4.5);
     const rawSteer = -Math.atan2(vel, arcFwd);
-    // Subtle F1 front-end turn-in bite into sweeping corners (max ±1.35°)
+    // Subtle F1 front-end turn-in bite into sweeping corners (max ±1.25°)
     const speedFactor = Math.min(1, forwardSpeedMps / 22);
-    const cornerBite = Math.max(-0.0235, Math.min(0.0235, -signedCurvature * 0.72 * speedFactor));
+    const cornerBite = Math.max(-0.022, Math.min(0.022, -signedCurvature * 0.68 * speedFactor));
     steerYawOffset = Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, rawSteer + cornerBite));
   }
 
@@ -141,13 +141,13 @@ export function evaluateIncidentPose(
   }
 
   if (incident.kind === 'CONTACT') {
-    // Sharp wheel-to-wheel jolt + quick counter-steer wobble
+    // Controlled wheel-to-wheel nudge + damped counter-steer recovery
     const env = Math.sin(u * Math.PI);
-    const wobble = Math.sin(u * Math.PI * 2.5) * (1 - u);
+    const wobble = Math.sin(u * Math.PI * 2.0) * (1 - u);
     return {
       overrideLane: null,
-      laneOffset: incident.side * 0.78 * env,
-      yawOffset: incident.spinRad * wobble,
+      laneOffset: incident.side * 0.52 * env,
+      yawOffset: incident.spinRad * 0.72 * wobble,
       isSpinning: false,
     };
   }

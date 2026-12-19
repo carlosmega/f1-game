@@ -14,7 +14,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 14px;
-  padding-top: max(8px, env(safe-area-inset-top));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 8px);
   background: linear-gradient(180deg, #141a27 0%, #0e131d 100%);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;

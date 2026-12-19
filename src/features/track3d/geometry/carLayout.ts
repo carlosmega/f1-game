@@ -173,21 +173,21 @@ export class CarLayout {
             if (dsAhead > trackLength / 2) dsAhead -= trackLength;
             if (dsAhead < -trackLength / 2) dsAhead += trackLength;
 
-            // Clear pass state once well ahead (>11 m), out of range (>25 m behind), or aborted before pulling alongside
-            if (dsAhead > 25 || dsAhead < -11 || (!car.passTargetId && dsAhead > 2.5)) {
+            // Clear pass state once comfortably ahead (>15.5 m), out of range (>29 m behind), or aborted before pulling alongside
+            if (dsAhead > 29 || dsAhead < -15.5 || (!car.passTargetId && dsAhead > 3.5)) {
               this.activePass.delete(car.driverId);
             } else {
               let passEnv = 0;
-              if (dsAhead > 5) {
-                // Phase 1: smooth S-curve pull-out from slipstream (25 m -> 5 m behind)
-                const u = Math.max(0, Math.min(1, (25 - dsAhead) / 20));
+              if (dsAhead > 6.5) {
+                // Phase 1: unhurried S-curve pull-out from slipstream (29 m -> 6.5 m behind)
+                const u = Math.max(0, Math.min(1, (29 - dsAhead) / 22.5));
                 passEnv = u * u * (3 - 2 * u);
-              } else if (dsAhead >= -1.5) {
-                // Phase 2: wheel-to-wheel parallel pass
+              } else if (dsAhead >= -2.5) {
+                // Phase 2: clean parallel wheel-to-wheel pass with realistic racing room
                 passEnv = 1.0;
               } else {
-                // Phase 3: hold lane until clear of rival's nose, then glide smoothly back (-1.5 m -> -11 m)
-                const u = Math.max(0, Math.min(1, (11 + dsAhead) / 9.5));
+                // Phase 3: hold passing lane well clear of rival's nose before gliding gently back (-2.5 m -> -15.5 m)
+                const u = Math.max(0, Math.min(1, (15.5 + dsAhead) / 13.0));
                 passEnv = u * u * (3 - 2 * u);
               }
 
@@ -196,7 +196,7 @@ export class CarLayout {
                 sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
               const passLane = Math.max(
                 -maxPassLane,
-                Math.min(maxPassLane, defenderLane + passState.side * (CAR_WIDTH_M + 0.92))
+                Math.min(maxPassLane, defenderLane + passState.side * (CAR_WIDTH_M + 1.05))
               );
               want = want + (passLane - want) * passEnv;
               this.sideMap.set(car.driverId, passState.side);
@@ -217,13 +217,13 @@ export class CarLayout {
     }
 
     // Pass 2: smooth C1 wheel-to-wheel separation ONLY when cars are genuinely closing/alongside.
-    // Total influence = overlapM (~6.3m) + rampM (5.2m) = 11.5m < MIN_FOLLOW_M (13m), so cars
+    // Total influence = overlapM (~6.69m) + rampM (6.0m) = 12.69m < MIN_FOLLOW_M (13m), so cars
     // running in a normal slipstream train stay cleanly in the draft instead of twitching sideways!
     const solved = solveTrafficLanes(traffic, {
       trackLength,
-      overlapM: CAR_LENGTH_M * 1.52,
-      rampM: 5.2,
-      sepM: CAR_WIDTH_M + 0.85,
+      overlapM: CAR_LENGTH_M * 1.6,
+      rampM: 6.0,
+      sepM: CAR_WIDTH_M + 0.96,
       maxLane: maxPassLane,
     });
     for (let i = 0; i < cars.length; i++) {
@@ -266,9 +266,8 @@ export class CarLayout {
         dtSec: clampedDt,
         simSpeed: Math.max(1, activeSpeed),
         signedCurvature: pose.signedCurvature,
-        // A car held behind another gets out of the way briskly, like a driver lifting and
-        // switching lanes, so the hold-back melts away instead of piling up.
-        urgency: 1 + Math.min(1.5, (this.holdMap.get(car.driverId) ?? 0) / 2),
+        // Gentle urgency boost when held behind another car: steers cleanly aside without 8G snapping.
+        urgency: 1 + Math.min(0.45, (this.holdMap.get(car.driverId) ?? 0) / 5.5),
       });
       this.devMap.set(car.driverId, latStep.lane);
       this.devVelMap.set(car.driverId, latStep.vel);
@@ -303,7 +302,7 @@ export class CarLayout {
       lengthM: CAR_LENGTH_M + 1.0,
       widthM: CAR_WIDTH_M + 0.55,
       maxHoldM: 20,
-      releaseM: 8 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
+      releaseM: 5.5 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
     });
     for (let i = 0; i < cars.length; i++) {
       prevHold.set(cars[i].driverId, holds[i]);

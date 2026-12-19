@@ -157,11 +157,14 @@ export function holdBackOverlaps(cars: HoldBackCar[], prevHold: number[], p: Hol
   const n = cars.length;
   const half = p.trackLength / 2;
   const wrap = (d: number) => (d > half ? d - p.trackLength : d < -half ? d + p.trackLength : d);
-  // Start from last frame's hold, eased off: cars only ever slide back into sync gradually.
-  // Bigger holds ease off faster (up to 3× at 10 m) so a car never lingers far from its race position.
+  // Start from last frame's hold, feathered gently toward 0 so cars accelerate smoothly back into
+  // sync instead of rubber-band lunging past the car ahead once clear sideways.
   const drawn = cars.map((c, i) => {
     const h = prevHold[i] ?? 0;
-    return c.s - Math.min(p.maxHoldM, Math.max(0, h - p.releaseM * (1 + Math.min(2, h / 5))));
+    const ease = Math.min(1, h / 2.2);
+    const surge = 1 + Math.min(0.85, h / 7.5);
+    const step = p.releaseM * (0.28 + 0.72 * ease) * surge;
+    return c.s - Math.min(p.maxHoldM, Math.max(0, h - step));
   });
   const active = cars.map((_, i) => i).filter((i) => !cars[i].ignore);
 

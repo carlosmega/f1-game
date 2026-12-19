@@ -402,14 +402,15 @@ export function RacingCarsRB22Instanced({
       rollMapRef.current.set(car.driverId, smoothRoll);
 
       const prevSpd = prevSpeedMapRef.current.get(car.driverId) ?? car.speedKmh;
-      prevSpeedMapRef.current.set(car.driverId, car.speedKmh);
-      const accel = car.speedKmh - prevSpd;
+      const smoothSpd = prevSpd + (car.speedKmh - prevSpd) * (1 - Math.exp(-clampedDt * 6));
+      prevSpeedMapRef.current.set(car.driverId, smoothSpd);
+      const accel = (smoothSpd - prevSpd) / Math.max(0.008, clampedDt);
       const targetPitch =
         state.status === 'RACING' && !car.dnf
-          ? Math.max(-0.028, Math.min(0.028, -accel * 0.0024))
+          ? Math.max(-0.024, Math.min(0.024, -accel * 0.00018))
           : 0;
       const prevPitch = pitchMapRef.current.get(car.driverId) ?? 0;
-      const smoothPitch = prevPitch + (targetPitch - prevPitch) * (1 - Math.exp(-clampedDt * 8));
+      const smoothPitch = prevPitch + (targetPitch - prevPitch) * (1 - Math.exp(-clampedDt * 6.5));
       pitchMapRef.current.set(car.driverId, smoothPitch);
 
       // Apply physical incident trajectory overlay (contact wobble, lockup wide, spin, or crash slide-off)
@@ -429,15 +430,15 @@ export function RacingCarsRB22Instanced({
       const lineSlope = car.inPitLane || car.speedKmh < 1 ? 0 : pose.racingLineSlope * mergeEase;
       const lineTangentYaw = -Math.atan2(lineSlope, arcScale);
       const totalSteerYaw = Math.max(
-        -0.34,
-        Math.min(0.34, lineTangentYaw + steerYaws[i])
+        -0.28,
+        Math.min(0.28, lineTangentYaw + steerYaws[i])
       );
       const desiredHeading =
         pose.heading + (incOverlay.isSpinning ? 0 : totalSteerYaw) + incOverlay.yawOffset;
       const prevYaw = yawMapRef.current.get(car.driverId);
       const yawDampRate = incOverlay.isSpinning
-        ? 1 - Math.exp(-clampedDt * 18)
-        : 1 - Math.exp(-clampedDt * 11.5 * Math.max(1, Math.min(2.8, activeSpeed * 0.8)));
+        ? 1 - Math.exp(-clampedDt * 16)
+        : 1 - Math.exp(-clampedDt * 8.4 * Math.max(1, Math.min(2.4, activeSpeed * 0.72)));
       const carHeading =
         prevYaw === undefined
           ? desiredHeading

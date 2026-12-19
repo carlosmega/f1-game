@@ -1,5 +1,6 @@
 import { Environment } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
+import { chaseRigOffsets, createChaseRig, lateralG, onboardRigOffsets, stepChaseRig } from './chaseCameraRig';
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../../../shared/theatre/theatre';
@@ -68,6 +69,9 @@ export function BroadcastCameraAndAtmosphere({
   /** Camera's own smoothed view of the car's speed (km/h) and acceleration (km/h per sim s). */
   const camSpeedRef = useRef<number | null>(null);
   const camAccelRef = useRef(0);
+  /** Spring that swings the chase/onboard rig with the car's g-forces. */
+  const rig = useMemo(() => createChaseRig(), []);
+  const swayVec = useMemo(() => new THREE.Vector3(), []);
   const smoothCamLane = useRef<number | null>(null);
   const activeStationIdxRef = useRef<number | null>(null);
   const duelBlendRef = useRef(0);
@@ -92,6 +96,7 @@ export function BroadcastCameraAndAtmosphere({
       Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
     );
   }, [samples]);
+  const worldPerReal = trackLength / Math.max(1, circuit.lengthKm * 1000);
 
   const isSoftwareGpu = useMemo(() => isSoftwareWebGL(gl), [gl]);
   const shadowsEnabled = profile.shadows && !isSoftwareGpu;
@@ -229,6 +234,11 @@ export function BroadcastCameraAndAtmosphere({
     const flowNorm = Math.max(0, Math.min(1, (camSpeed - 70) / 260));
     // 150 km/h per second is about 4 g: a full stamp on the brakes.
     const brakeNorm = Math.max(0, Math.min(1, -camAccelRef.current / 150));
+    // g-forces for the rig spring (km/h per sim second → m/s² → g).
+    if (activeSpeed > 0) {
+      const latG = selected.inPitLane ? 0 : lateralG(camSpeed, pose.signedCurvature, worldPerReal);
+      stepChaseRig(rig, latG, camAccelRef.current / 3.6 / 9.81, camDt);
+    }
 
     // Trailing chase yaw: lags gently behind car heading on turn-in to showcase the 3/4 car silhouette carving apexes
     if (smoothChaseYaw.current === null) {
@@ -342,6 +352,14 @@ export function BroadcastCameraAndAtmosphere({
         sy + 2.26 * zoom - slopeLift * dist * 0.45 + rigVal.heightBoost * 0.08,
         sz - Math.cos(chaseYaw) * dist
       );
+      const sway = chaseRigOffsets(rig, zoom);
+      targetPos.add(
+        swayVec.set(
+          pose.rx * sway.side - Math.sin(chaseYaw) * sway.back,
+          sway.lift,
+          pose.rz * sway.side - Math.cos(chaseYaw) * sway.back
+        )
+      );
       // Anticipate the sweeping bend ahead (blend immediate forward + racing line 40 m ahead)
       const fwdX = sx + Math.sin(carLineHeading) * 14;
       const fwdY = sy + 0.78 + slopeLift * 14;
@@ -351,6 +369,7 @@ export function BroadcastCameraAndAtmosphere({
         fwdY * 0.55 + (aheadY + 0.85) * 0.45,
         fwdZ * 0.52 + aheadZ * 0.48
       );
+      lookAtPos.add(swayVec.set(pose.rx * sway.lookSide, sway.lookLift, pose.rz * sway.lookSide));
       // Subtle horizon tilt into the banked corner for physical G-force & camber feel
       targetRoll = Math.max(-0.055, Math.min(0.055, pose.bankAngle * 0.52 - pose.signedCurvature * 1.1));
     } else if (mode === 'ONBOARD') {
@@ -360,6 +379,14 @@ export function BroadcastCameraAndAtmosphere({
         sy + 1.12,
         sz - Math.cos(carLineHeading) * 0.34
       );
+      const lean = onboardRigOffsets(rig);
+      targetPos.add(
+        swayVec.set(
+          pose.rx * lean.side - Math.sin(carLineHeading) * lean.back,
+          lean.lift,
+          pose.rz * lean.side - Math.cos(carLineHeading) * lean.back
+        )
+      );
       const fwdX = sx + Math.sin(carLineHeading) * 26;
       const fwdY = sy + 0.72 + slopeLift * 26;
       const fwdZ = sz + Math.cos(carLineHeading) * 26;
@@ -368,6 +395,7 @@ export function BroadcastCameraAndAtmosphere({
         fwdY * 0.6 + (aheadY + 0.75) * 0.4,
         fwdZ * 0.6 + aheadZ * 0.4
       );
+      lookAtPos.add(swayVec.set(0, lean.lookLift, 0));
       targetRoll = Math.max(-0.075, Math.min(0.075, pose.bankAngle * 0.7));
     } else {
       // TV_HELI: drops slightly closer and lower during a live duel to showcase wheel-to-wheel action

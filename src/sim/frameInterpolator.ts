@@ -15,6 +15,13 @@ const MAX_FRAMES = 10;
 /** A per-tick jump larger than this (in laps) is a teleport, not motion: don't blend it. */
 const TELEPORT_LAPS = 0.2;
 
+/** Tangent at a knot between two segment slopes; zero at a turning point (no overshoot). */
+function monotoneTangent(s0: number, s1: number): number {
+  if (s0 * s1 <= 0) return 0;
+  // Harmonic mean: always within [0, 3·min(s0, s1)], the Fritsch–Carlson bound.
+  return (2 * s0 * s1) / (s0 + s1);
+}
+
 /**
  * Turns the 20 Hz simulation frames into smooth per-render-frame car positions.
  *
@@ -22,7 +29,7 @@ const TELEPORT_LAPS = 0.2;
  * back to stale data makes cars advance in a 20 Hz sawtooth, most visible in corners). Instead
  * this keeps a short history and plays it back slightly in the past: a render clock in
  * simulation time runs `DELAY_TICKS` behind the newest frame and positions are linearly
- * interpolated between the two frames that bracket it. Both end-points are real simulation
+ * interpolated (cubic, monotone) between the two frames that bracket it. Both end-points are real simulation
  * results, so motion is continuous at any display refresh rate and any sim speed.
  */
 export class FrameInterpolator {
@@ -99,8 +106,31 @@ export class FrameInterpolator {
     const a = frames[hi - 1];
     const pa = a.progress.get(driverId);
     if (pa === undefined || Math.abs(pb - pa) > TELEPORT_LAPS) return pb;
-    const u = (t - a.t) / (b.t - a.t);
-    return pa + (pb - pa) * Math.min(1, Math.max(0, u));
+    const h = b.t - a.t;
+    const u = Math.min(1, Math.max(0, (t - a.t) / h));
+
+    // Cubic Hermite with monotone (Fritsch–Carlson) tangents from the neighbouring frames:
+    // speed is continuous across ticks instead of changing in 20 Hz steps, and the curve
+    // never overshoots, so a car never moves backwards between two frames.
+    const slope = (pb - pa) / h;
+    const before = hi >= 2 ? frames[hi - 2] : null;
+    const after = hi + 1 < n ? frames[hi + 1] : null;
+    const p0 = before?.progress.get(driverId);
+    const p3 = after?.progress.get(driverId);
+    const slopePrev =
+      before && p0 !== undefined && Math.abs(pa - p0) <= TELEPORT_LAPS ? (pa - p0) / (a.t - before.t) : slope;
+    const slopeNext =
+      after && p3 !== undefined && Math.abs(p3 - pb) <= TELEPORT_LAPS ? (p3 - pb) / (after.t - b.t) : slope;
+    const ma = monotoneTangent(slopePrev, slope);
+    const mb = monotoneTangent(slope, slopeNext);
+    const u2 = u * u;
+    const u3 = u2 * u;
+    return (
+      (2 * u3 - 3 * u2 + 1) * pa +
+      (u3 - 2 * u2 + u) * h * ma +
+      (-2 * u3 + 3 * u2) * pb +
+      (u3 - u2) * h * mb
+    );
   }
 
   /** Interpolated lap progress in [0, 1). */

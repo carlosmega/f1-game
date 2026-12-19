@@ -28,7 +28,11 @@ interface Particle {
 }
 
 export interface IncidentEffectsHandle {
-  emitSparks: (x: number, y: number, z: number, count: number) => void;
+  /**
+   * `carVx`/`carVz` are the car's drawn velocity: sparks and smoke keep part of it (as in
+   * HexGL), so they streak along with the car instead of being left behind at once.
+   */
+  emitSparks: (x: number, y: number, z: number, count: number, carVx?: number, carVz?: number) => void;
   /** Low, fast, backward-streaming titanium plank sparks off the rear floor/diffuser. */
   emitPlankSparks: (
     x: number,
@@ -36,12 +40,27 @@ export interface IncidentEffectsHandle {
     z: number,
     backX: number,
     backZ: number,
-    count: number
+    count: number,
+    carVx?: number,
+    carVz?: number
   ) => void;
-  emitSmoke: (x: number, y: number, z: number, count: number, dark?: boolean) => void;
+  emitSmoke: (
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    dark?: boolean,
+    carVx?: number,
+    carVz?: number
+  ) => void;
   /** Brief white tyre-smoke puff from a front-wheel lock-up under heavy braking. */
   emitLockupPuff: (x: number, y: number, z: number, backX: number, backZ: number) => void;
 }
+
+/** Share of the car's velocity a spark keeps as it leaves (HexGL keeps 70 %). */
+const SPARK_INHERIT = 0.7;
+/** Smoke is light and is stopped by the air almost at once. */
+const SMOKE_INHERIT = 0.25;
 
 function makePool(size: number): Particle[] {
   return Array.from({ length: size }, () => ({
@@ -78,7 +97,7 @@ export function IncidentEffects({
   };
 
   handleRef.current = {
-    emitSparks(x, y, z, count) {
+    emitSparks(x, y, z, count, carVx = 0, carVz = 0) {
       const pool = sparksRef.current;
       for (let i = 0; i < count; i++) {
         const p = pool[sparkCursor.current % MAX_SPARKS];
@@ -89,15 +108,15 @@ export function IncidentEffects({
         p.x = x + (nextRand() - 0.5) * 0.6;
         p.y = y + 0.12 + nextRand() * 0.25;
         p.z = z + (nextRand() - 0.5) * 0.6;
-        p.vx = Math.cos(ang) * spd;
+        p.vx = Math.cos(ang) * spd + carVx * SPARK_INHERIT;
         p.vy = 1.8 + nextRand() * 4.2;
-        p.vz = Math.sin(ang) * spd;
+        p.vz = Math.sin(ang) * spd + carVz * SPARK_INHERIT;
         p.age = 0;
         p.life = 0.25 + nextRand() * 0.4;
         p.size = 0.08 + nextRand() * 0.08;
       }
     },
-    emitPlankSparks(x, y, z, backX, backZ, count) {
+    emitPlankSparks(x, y, z, backX, backZ, count, carVx = 0, carVz = 0) {
       const pool = sparksRef.current;
       const sideX = -backZ;
       const sideZ = backX;
@@ -110,15 +129,15 @@ export function IncidentEffects({
         p.x = x + sideX * (nextRand() - 0.5) * 0.48;
         p.y = y + 0.06 + nextRand() * 0.09;
         p.z = z + sideZ * (nextRand() - 0.5) * 0.48;
-        p.vx = backX * streamSpd + sideX * spread;
+        p.vx = backX * streamSpd + sideX * spread + carVx * SPARK_INHERIT;
         p.vy = 0.35 + nextRand() * 1.25;
-        p.vz = backZ * streamSpd + sideZ * spread;
+        p.vz = backZ * streamSpd + sideZ * spread + carVz * SPARK_INHERIT;
         p.age = 0;
         p.life = 0.16 + nextRand() * 0.18;
         p.size = 0.055 + nextRand() * 0.045;
       }
     },
-    emitSmoke(x, y, z, count, dark = false) {
+    emitSmoke(x, y, z, count, dark = false, carVx = 0, carVz = 0) {
       const pool = smokeRef.current;
       for (let i = 0; i < count; i++) {
         const p = pool[smokeCursor.current % MAX_SMOKE];
@@ -129,9 +148,9 @@ export function IncidentEffects({
         p.x = x + (nextRand() - 0.5) * 0.8;
         p.y = y + 0.15 + nextRand() * 0.3;
         p.z = z + (nextRand() - 0.5) * 0.8;
-        p.vx = Math.cos(ang) * spd;
+        p.vx = Math.cos(ang) * spd + carVx * SMOKE_INHERIT;
         p.vy = (dark ? 1.4 : 0.9) + nextRand() * 1.3;
-        p.vz = Math.sin(ang) * spd;
+        p.vz = Math.sin(ang) * spd + carVz * SMOKE_INHERIT;
         p.age = 0;
         p.life = (dark ? 1.5 : 0.95) + nextRand() * 0.9;
         p.size = (dark ? 0.42 : 0.34) + nextRand() * 0.35;

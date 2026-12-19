@@ -95,3 +95,37 @@ describe('FrameInterpolator', () => {
     expect(interp.lapProgressOf('missing')).toBeUndefined();
   });
 });
+
+describe('cubic interpolation between ticks', () => {
+  /** Speed the renderer sees (laps per sim second) at 240 samples per tick, across 10 ticks. */
+  function velocities(progressAt: (t: number) => number) {
+    const tick = TICK_MS / 1000;
+    const out: number[] = [];
+    let prev: number | undefined;
+    const dtMs = TICK_MS / 240;
+    // Drive the render clock directly through the buffered window (10 frames: ticks 3..12).
+    const probe = new FrameInterpolator();
+    for (let k = 0; k <= 12; k++) probe.push(frame(k * tick, progressAt(k * tick)), 0);
+    for (let ms = 4 * TICK_MS; ms <= 11 * TICK_MS; ms += dtMs) {
+      (probe as unknown as { renderT: number }).renderT = ms / 1000;
+      const p = probe.totalProgressOf('a')!;
+      if (prev !== undefined) out.push((p - prev) / (dtMs / 1000));
+      prev = p;
+    }
+    return out;
+  }
+
+  it('keeps speed continuous across ticks while braking', () => {
+    // Braking hard: speed falls linearly, so true speed has no steps at all.
+    const v = velocities((t) => 0.02 * t - 0.004 * t * t);
+    let maxJump = 0;
+    for (let i = 1; i < v.length; i++) maxJump = Math.max(maxJump, Math.abs(v[i] - v[i - 1]));
+    // Linear interpolation jumps by 0.008·0.05 = 4e-4 laps/s at every tick boundary.
+    expect(maxJump).toBeLessThan(5e-5);
+  });
+
+  it('never moves a car backwards, even when it stops dead', () => {
+    const v = velocities((t) => Math.min(t, 0.25) * 0.02);
+    for (const s of v) expect(s).toBeGreaterThanOrEqual(-1e-12);
+  });
+});

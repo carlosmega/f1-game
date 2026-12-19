@@ -42,6 +42,25 @@ const PASS_MAX_SEC = 8.5;
 const PULL_OUT_SEC = 0.95;
 const PULL_OUT_GAP_M = 7;
 
+/**
+ * Longitudinal inertia (the slop-newyork / IDM idea): every pace rule above sets a
+ * *desired* speed; the car's real speed then chases it with a short lag and F1-like
+ * limits, so a pass, a tow or a check-up shows as a smooth surge or lift instead of a
+ * jump. Behind another car the desired speed comes from a gap controller
+ * (leader speed + gain × gap error), which starts easing off early rather than
+ * clamping at the follow distance.
+ */
+const LONG_TAU_SEC = 0.35;
+const LONG_TAU_BRAKE_SEC = 0.14;
+const LONG_ACCEL_MAX = 14; // real m/s², about 1.4 g of traction
+const LONG_BRAKE_MAX = 50; // real m/s², about 5 g of braking
+const LONG_BRAKE_INCIDENT = 90;
+const FOLLOW_GAIN = 1.2; // 1/s: how fast a car drops back when inside the follow distance
+const FOLLOW_BRAKE = 22; // real m/s²: the braking a follower plans with when closing in
+const FOLLOW_LOOKAHEAD_M = 70;
+const HARD_GAP_M = 6.2;
+const TOUCH_GAP_M = 4;
+
 /** Within this many metres an attacker and its target count as side by side. */
 const ALONGSIDE_M = 12;
 /** Longitudinal distance within which a defender actively covers the inside line approaching a corner. */
@@ -75,6 +94,82 @@ function findNearestOnTrackAhead(ordered: CarState[], car: CarState): CarState |
     }
   }
   return null;
+}
+
+function applyLongitudinalInertia(
+  car: CarState,
+  ordered: CarState[],
+  desiredDelta: number,
+  o: {
+    dtSec: number;
+    worldLenM: number;
+    realScale: number;
+    followM: number;
+    aheadDelta: Map<string, number>;
+  }
+): number {
+  const { dtSec, worldLenM, realScale } = o;
+  if (dtSec <= 0) return desiredDelta;
+  let vDes = (desiredDelta * worldLenM) / dtSec;
+
+  const ahead = findNearestOnTrackAhead(ordered, car);
+  // Side by side in a committed pass the cars are apart laterally: no following.
+  const alongside =
+    ahead !== null &&
+    car.passTargetId === ahead.driverId &&
+    (car.passTimer ?? 0) >= PULL_OUT_SEC;
+  let gapM = Infinity;
+  if (ahead && !alongside && !ahead.incident) {
+    // `ahead` has already moved this tick (cars are stepped front to back).
+    gapM = (ahead.totalProgress - car.totalProgress) * worldLenM;
+    if (gapM > -1 && gapM < FOLLOW_LOOKAHEAD_M) {
+      const followM = car.passTargetId === ahead.driverId ? PULL_OUT_GAP_M : o.followM;
+      const leadV = ((o.aheadDelta.get(ahead.driverId) ?? desiredDelta) * worldLenM) / dtSec;
+      // Already overlapping (the pair is side by side after a pass): just do not gain.
+      // Spare gap, minus what the speed lag will still eat up while closing.
+      const closing = Math.max(0, (car.longSpeed ?? vDes) - leadV);
+      const spare = gapM - followM - closing * LONG_TAU_BRAKE_SEC;
+      // Close no faster than a firm brake can cancel within the spare gap (IDM-like
+      // braking distance), and fall back gently when inside the follow distance.
+      const brake = FOLLOW_BRAKE * o.realScale;
+      const vFollow =
+        gapM < HARD_GAP_M
+          ? leadV
+          : Math.max(
+              0,
+              spare > 0 ? leadV + Math.sqrt(2 * brake * spare) : leadV + FOLLOW_GAIN * spare
+            );
+      // Only ever slows the car: overtaking decisions stay with the pace rules above.
+      if (vFollow < vDes) vDes = vFollow;
+    }
+  }
+
+  const prevV = car.longSpeed;
+  let v: number;
+  if (prevV === undefined || !Number.isFinite(prevV)) {
+    v = vDes;
+  } else {
+    // Drivers get on the brakes faster than the power comes in.
+    const tau = vDes < prevV ? LONG_TAU_BRAKE_SEC : LONG_TAU_SEC;
+    const lagged = prevV + (vDes - prevV) * (1 - Math.exp(-dtSec / tau));
+    const up = LONG_ACCEL_MAX * realScale * dtSec;
+    const down = (car.incident ? LONG_BRAKE_INCIDENT : LONG_BRAKE_MAX) * realScale * dtSec;
+    v = Math.max(prevV - down, Math.min(prevV + up, lagged));
+  }
+  // Never drive into the car ahead (slop-newyork: ds = min(ds, gap - margin)).
+  if (gapM >= HARD_GAP_M && gapM < FOLLOW_LOOKAHEAD_M) {
+    const room = ((gapM - HARD_GAP_M) / dtSec);
+    if (v > room) {
+      // Squeeze in with an emergency stop rather than an instant one; the drawn layout
+      // keeps the bodies apart, and only a near-touch is clamped outright.
+      const emergency =
+        prevV === undefined ? 0 : prevV - LONG_BRAKE_INCIDENT * realScale * dtSec;
+      const touch = (gapM - TOUCH_GAP_M) / dtSec;
+      v = Math.max(0, Math.min(Math.max(room, emergency), touch));
+    }
+  }
+  car.longSpeed = v;
+  return (v * dtSec) / worldLenM;
 }
 
 /** Active runners always classify ahead of DNF retirements (which order by distance covered). */
@@ -677,6 +772,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     if (launch === 0) {
       car.speedKmh = 0;
       car.longitudinalPace = 0.35;
+      car.longSpeed = undefined;
       if (state.lightsOutAt !== undefined && state.elapsedTime >= state.lightsOutAt) {
         car.totalTime += dtSec;
         car.currentLapTime += dtSec;
@@ -693,6 +789,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     if (car.inPitLane) {
       car.pitTimer -= dtSec;
       car.speedKmh = 80;
+      car.longSpeed = undefined;
       car.currentLapTime += dtSec;
       car.totalTime += dtSec;
       // Crawl slowly through pit lane exit
@@ -1223,6 +1320,20 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         deployCrashNeutralization(solo.deployFlag, solo.title);
       }
     }
+
+    progressDelta = applyLongitudinalInertia(car, ordered, progressDelta, {
+      dtSec,
+      worldLenM,
+      realScale: worldLenM / Math.max(100, circuit.lengthKm * 1000),
+      followM:
+        state.flag === 'SC'
+          ? 14
+          : state.flag !== 'GREEN'
+            ? MIN_FOLLOW_M
+            : MIN_FOLLOW_M_START +
+              (MIN_FOLLOW_M - MIN_FOLLOW_M_START) * Math.min(1, Math.max(0, (sinceStartSec - 10) / 15)),
+      aheadDelta: tickProgressDelta,
+    });
 
     const prevCompletedLaps = Math.floor(Math.max(0, car.totalProgress));
     car.totalProgress += progressDelta;

@@ -65,11 +65,15 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
   const renderDtMs = 1000 / 60;
   let nextTick = TICK_MS;
   const prevDrawn = new Map<string, number>();
+  const prevDevMap = new Map<string, number>();
+  const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
+  const gridLane = isStreet ? 1.5 : 1.75;
   const raw: number[] = [];
 
   let backwardsCount = 0;
   let surgeCount = 0;
   let maxHold = 0;
+  let maxLatJumpM = 0;
   let frames = 0;
   let overlapFrames = 0;
   let deepOverlapFrames = 0;
@@ -98,6 +102,7 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
         c.incident?.kind === 'SPIN' || c.incident?.kind === 'CRASH';
       if (c.dnf || c.inPitLane || spinningOrCrashed) {
         prevDrawn.delete(c.driverId);
+        prevDevMap.delete(c.driverId);
         continue;
       }
 
@@ -107,8 +112,21 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
       const prev = prevDrawn.get(c.driverId);
       prevDrawn.set(c.driverId, s);
 
+      const pose = sampleHighResPose(samples, p);
+      const lane = res.lanes[i];
+      const gridSide = c.gridPosition % 2 === 1 ? -gridLane : gridLane;
+      const merge = Math.min(1, Math.max(0, (c.totalProgress * trackLength) / 140));
+      const mergeEase = merge * merge * (3 - 2 * merge);
+      const baseLine = gridSide + (pose.racingLineLane - gridSide) * mergeEase;
+      const dev = lane - baseLine;
+      const prevDev = prevDevMap.get(c.driverId);
+      prevDevMap.set(c.driverId, dev);
+
       if (frame.elapsedTime < 6) continue;
       maxHold = Math.max(maxHold, res.holds[i]);
+      if (prevDev !== undefined && !c.incident) {
+        maxLatJumpM = Math.max(maxLatJumpM, Math.abs(dev - prevDev));
+      }
 
       if (prev !== undefined) {
         let ds = s - prev;
@@ -119,8 +137,6 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
         if (ds > Math.max(1.2, expectedM * 2.2)) surgeCount++;
       }
 
-      const pose = sampleHighResPose(samples, p);
-      const lane = res.lanes[i];
       activeBoxes[i] = {
         x: pose.x + pose.rx * lane,
         z: pose.z + pose.rz * lane,
@@ -154,6 +170,7 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
     backwardsCount,
     surgeCount,
     maxHold,
+    maxLatJumpM,
     overlapShare: overlapFrames / Math.max(1, frames),
     deepOverlapFrames,
   };
@@ -161,15 +178,117 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
 
 describe('60 FPS car motion continuity & anti-overlap', () => {
   for (const circuitId of ['mexico', 'monza', 'silverstone', 'monaco'] as const) {
-    it(`${circuitId} has zero backwards jumps, zero teleport surges, and clean wheel-to-wheel spacing`, () => {
+    it(`${circuitId} has zero backwards jumps, zero teleport surges, smooth lateral motion, and clean wheel-to-wheel spacing`, () => {
       const r = measureContinuity(circuitId, 90, 2026);
       expect(r.backwardsCount).toBe(0);
       expect(r.surgeCount).toBe(0);
       expect(r.maxHold).toBeLessThan(18);
+      expect(r.maxLatJumpM).toBeLessThan(0.14);
       expect(r.overlapShare).toBeLessThan(0.02);
       expect(r.deepOverlapFrames).toBe(0);
     });
   }
+
+  it('overtaking a slower car on a straight keeps the leader on its line with smooth lateral motion', () => {
+    const circuit = CIRCUITS.find((c) => c.id === 'monza')!;
+    const samples = buildHighResTrackSamples(circuit);
+    const n = samples.length;
+    const trackLength =
+      samples[n - 1].arcDist + Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z);
+    const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
+    const layout = new CarLayout({
+      samples,
+      trackLength,
+      isStreet: false,
+      circuitLengthKm: circuit.lengthKm,
+      driverLineBias: new Map(),
+    });
+
+    // Pick a straight-line section on Monza starting at 0.015 (well past grid merge, before Turn 1).
+    let leadProg = 0.015;
+    let attProg = (leadProg - 14 / trackLength + 1) % 1;
+    const leadSpeedKmh = 270;
+    const attSpeedKmh = 325;
+    const dt = 1 / 60;
+    const leadStep = ((leadSpeedKmh / 3.6) * worldScaleRatio * dt) / trackLength;
+    const attStep = ((attSpeedKmh / 3.6) * worldScaleRatio * dt) / trackLength;
+
+    let maxLeadDevDrift = 0;
+    let maxLeadJump = 0;
+    let maxAttJump = 0;
+    let maxOverlapDepth = 0;
+    let prevLeadDev: number | null = null;
+    let prevAttDev: number | null = null;
+
+    for (let f = 0; f < 360; f++) {
+      const cars = [
+        {
+          driverId: 'lead',
+          lapProgress: leadProg,
+          totalProgress: 2 + leadProg,
+          gridPosition: 1,
+          inPitLane: false,
+          dnf: false,
+          incident: undefined,
+          passTargetId: undefined,
+          speedKmh: leadSpeedKmh,
+        },
+        {
+          driverId: 'att',
+          lapProgress: attProg,
+          totalProgress: 2 + attProg,
+          gridPosition: 2,
+          inPitLane: false,
+          dnf: false,
+          incident: undefined,
+          passTargetId: 'lead',
+          passStyle: 'STRAIGHT_TOW' as const,
+          speedKmh: attSpeedKmh,
+        },
+      ];
+
+      const res = layout.step(cars, [leadProg, attProg], dt, 1);
+      const p0 = (res.rawProgs[0] - res.holds[0] / trackLength + 1) % 1;
+      const p1 = (res.rawProgs[1] - res.holds[1] / trackLength + 1) % 1;
+      const pose0 = sampleHighResPose(samples, p0);
+      const pose1 = sampleHighResPose(samples, p1);
+      const leadDev = res.lanes[0] - pose0.racingLineLane;
+      const attDev = res.lanes[1] - pose1.racingLineLane;
+
+      if (f >= 10) {
+        maxLeadDevDrift = Math.max(maxLeadDevDrift, Math.abs(leadDev));
+        if (prevLeadDev !== null) maxLeadJump = Math.max(maxLeadJump, Math.abs(leadDev - prevLeadDev));
+        if (prevAttDev !== null) maxAttJump = Math.max(maxAttJump, Math.abs(attDev - prevAttDev));
+      }
+      prevLeadDev = leadDev;
+      prevAttDev = attDev;
+
+      const box0: Box = {
+        x: pose0.x + pose0.rx * res.lanes[0],
+        z: pose0.z + pose0.rz * res.lanes[0],
+        h: pose0.heading + res.steerYaws[0],
+      };
+      const box1: Box = {
+        x: pose1.x + pose1.rx * res.lanes[1],
+        z: pose1.z + pose1.rz * res.lanes[1],
+        h: pose1.heading + res.steerYaws[1],
+      };
+      maxOverlapDepth = Math.max(maxOverlapDepth, overlapDepth(box0, box1));
+
+      let dsAhead = (leadProg - attProg) * trackLength;
+      if (dsAhead > trackLength / 2) dsAhead -= trackLength;
+      if (dsAhead < -trackLength / 2) dsAhead += trackLength;
+      if (dsAhead < -10) break;
+
+      leadProg = (leadProg + leadStep) % 1;
+      attProg = (attProg + attStep) % 1;
+    }
+
+    expect(maxLeadDevDrift).toBeLessThan(0.25);
+    expect(maxLeadJump).toBeLessThan(0.12);
+    expect(maxAttJump).toBeLessThan(0.12);
+    expect(maxOverlapDepth).toBeLessThan(0.25);
+  });
 
   it('transitions smoothly between corners and straights with no single-tick speed spikes', () => {
     const state = createInitialRaceState({

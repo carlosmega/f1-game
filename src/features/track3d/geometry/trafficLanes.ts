@@ -22,6 +22,8 @@ export interface TrafficCar {
   preferredSide?: number;
   /** Arc-length factor at the car's lane (1 − lane × curvature): < 1 on the inside of a bend. */
   arc?: number;
+  /** Optional forward speed in world m/s for closing-speed-aware anticipatory lane separation. */
+  speedMps?: number;
   /** True for stationary/spinning on-track hazards: other cars steer around them without pushing them. */
   pinned?: boolean;
 }
@@ -55,7 +57,6 @@ export function solveTrafficLanes(
   const half = p.trackLength / 2;
   const wrap = (d: number) => (d > half ? d - p.trackLength : d < -half ? d + p.trackLength : d);
   const rampM = Math.max(0, p.rampM ?? 0);
-  const influenceM = p.overlapM + rampM;
 
   // Front-to-back so the leader of each bunch keeps its line and the pack fans out behind it.
   const active = cars
@@ -74,11 +75,21 @@ export function solveTrafficLanes(
         if (ds < 0 || (ds === 0 && oi > oj)) continue;
         const minArc = Math.min(1, Math.max(0.5, Math.min(cars[a].arc ?? 1, cars[b].arc ?? 1)));
         const effDs = ds * minArc;
-        if (effDs >= influenceM) continue;
+        const closingMps =
+          cars[a].speedMps !== undefined && cars[b].speedMps !== undefined
+            ? Math.max(0, cars[b].speedMps! - cars[a].speedMps!)
+            : 0;
+        // Anticipatory lookahead (slop-newyork): fast-closing cars pull out ~1.15 s early instead of
+        // waiting until they reach a slower car's rear wing; equal-speed draft trains stay untouched.
+        const extraLookahead = Math.min(16, closingMps * 1.15);
+        const pairOverlapM = p.overlapM + extraLookahead * 0.45;
+        const pairRampM = rampM + extraLookahead * 0.55;
+        const pairInfluenceM = pairOverlapM + pairRampM;
+        if (effDs >= pairInfluenceM) continue;
 
         let reqSep = p.sepM;
-        if (effDs > p.overlapM && rampM > 0) {
-          const u = 1 - (effDs - p.overlapM) / rampM;
+        if (effDs > pairOverlapM && pairRampM > 0) {
+          const u = 1 - (effDs - pairOverlapM) / pairRampM;
           reqSep = p.sepM * (u * u * (3 - 2 * u));
         }
         if (reqSep < 1e-4) continue;

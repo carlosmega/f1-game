@@ -157,8 +157,8 @@ export function BroadcastCameraAndAtmosphere({
 
     // Track the selected car's lateral racing-line lane so T-Cam & Chase stay aligned through wide Outside-Inside-Outside corners
     const gridLane = isStreet ? 1.5 : 1.75;
-    const pitEntryApron = isStreet ? 3.55 : 4.35;
-    const pitLane = isStreet ? 4.35 : 5.45;
+    const pitEntryApron = isStreet ? 4.6 : 6.35;
+    const pitLane = isStreet ? 5.18 : 7.85;
     const gridSide = selected.gridPosition % 2 === 1 ? -gridLane : gridLane;
     const merge = Math.min(1, Math.max(0, (selected.totalProgress * trackLength) / 140));
     const mergeEase = merge * merge * (3 - 2 * merge);

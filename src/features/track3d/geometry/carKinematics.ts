@@ -61,7 +61,7 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
     urgency = 1,
   } = input;
   const dt = Math.max(0.001, Math.min(0.05, dtSec));
-  const speedScale = Math.max(1, Math.min(2.8, simSpeed * 0.72));
+  const speedScale = Math.max(1, Math.min(4.0, simSpeed * 0.85));
 
   // Critically damped spring (zeta = 1.0): zero overshoot, calm human S-curve onset & settle
   const omega = 1.82 * speedScale * urgency;
@@ -71,9 +71,13 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
 
   let vel = currentVel + accel * dt;
 
-  // Physical Ackermann coupling: lateral speed cannot exceed ~12.5% of forward speed
-  // (plus a tiny crawl tolerance so grid alignment settles cleanly).
-  const maxLatVel = Math.min(2.65 * speedScale, Math.max(0.15, forwardSpeedMps * 0.125));
+  // Physical Ackermann coupling: lateral speed scales with forward speed (calibrated for 1:1
+  // track width against world-scaled lap length, plus a tiny crawl tolerance and urgency boost).
+  const extraUrgency = Math.max(0, urgency - 1);
+  const maxLatVel = Math.min(
+    (3.05 + 1.25 * extraUrgency) * speedScale,
+    Math.max(0.18, forwardSpeedMps * (0.24 + 0.1 * extraUrgency))
+  );
   vel = Math.max(-maxLatVel, Math.min(maxLatVel, vel));
 
   let lane = currentLane + vel * dt;

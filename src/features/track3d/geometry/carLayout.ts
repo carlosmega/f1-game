@@ -133,6 +133,8 @@ export class CarLayout {
   private readonly holdCars: HoldBackCar[] = [];
   private readonly pitHoldCars: HoldBackCar[] = [];
   private readonly prevHoldList: number[] = [];
+  private readonly preGuardLanes: number[] = [];
+  private readonly cumShift: number[] = [];
 
   private readonly opts: CarLayoutOptions;
 
@@ -374,11 +376,12 @@ export class CarLayout {
               this.activePass.delete(car.driverId);
             } else {
               const style = passState.style;
-              // Style-specific pull-out, lateral clearance, and rejoin timing (always clears full car length before rejoining)
+              // Style-specific pull-out, lateral clearance, and rejoin timing (anticipatory S-curve finishes
+              // pull-out before reaching defender's rear wing, always clearing full car length before rejoining)
               const pullStart =
-                style === 'DIVEBOMB' ? 18.5 : style === 'OUTSIDE' ? 26.5 : style === 'SWITCHBACK' ? 23.5 : 22.5;
+                style === 'DIVEBOMB' ? 22.0 : style === 'OUTSIDE' ? 28.5 : style === 'SWITCHBACK' ? 25.5 : 25.0;
               const pullEnd =
-                style === 'DIVEBOMB' ? 4.5 : style === 'OUTSIDE' ? 7.5 : style === 'SWITCHBACK' ? 6.5 : 5.5;
+                style === 'DIVEBOMB' ? 7.0 : style === 'OUTSIDE' ? 9.5 : style === 'SWITCHBACK' ? 8.5 : 8.0;
               const rejoinStart =
                 style === 'DIVEBOMB'
                   ? -(CAR_LENGTH_M + 1.8)
@@ -388,7 +391,7 @@ export class CarLayout {
               const rejoinEnd =
                 style === 'DIVEBOMB' ? -15.5 : style === 'OUTSIDE' ? -18.5 : -17.0;
               const clearance =
-                style === 'DIVEBOMB' ? CAR_WIDTH_M + 0.88 : style === 'OUTSIDE' ? CAR_WIDTH_M + 1.15 : CAR_WIDTH_M + 1.02;
+                style === 'DIVEBOMB' ? CAR_WIDTH_M + 0.92 : style === 'OUTSIDE' ? CAR_WIDTH_M + 1.15 : CAR_WIDTH_M + 1.02;
 
               let passEnv = 0;
               if (dsAhead > pullEnd) {
@@ -424,10 +427,22 @@ export class CarLayout {
                 }
               }
 
-              const passLane = Math.max(
+              let passLane = Math.max(
                 -maxPassLane,
                 Math.min(maxPassLane, defenderLane + effectiveSide * clearance)
               );
+              // Guard against a defender pinning an attacker against the track edge while still clearly behind.
+              if (dsAhead > CAR_LENGTH_M + 0.8 && Math.abs(passLane - defenderLane) < CAR_WIDTH_M + 0.65) {
+                const altSide: -1 | 1 = effectiveSide === 1 ? -1 : 1;
+                const altLane = Math.max(
+                  -maxPassLane,
+                  Math.min(maxPassLane, defenderLane + altSide * clearance)
+                );
+                if (Math.abs(altLane - defenderLane) > Math.abs(passLane - defenderLane) + 0.2) {
+                  effectiveSide = altSide;
+                  passLane = altLane;
+                }
+              }
               want = want + (passLane - want) * passEnv;
               this.sideMap.set(car.driverId, effectiveSide);
             }
@@ -479,10 +494,11 @@ export class CarLayout {
         // Held-back escape steering: breaks drawn-order deadlocks when a car is pinned behind a blocker
         const holdNow = this.holdMap.get(car.driverId) ?? 0;
         const passTarget = this.activePass.get(car.driverId)?.targetId;
-        if ((!passTarget || holdNow > 2.5) && holdNow > 0.6 && !car.dnf && !car.incident) {
+        if (holdNow > 0.5 && !car.dnf && !car.incident) {
           let nearestDist = 12.5;
           let blockerLane: number | null = null;
           let blockerId: string | null = null;
+          const myCurLane = this.laneMap.get(car.driverId) ?? want;
           for (let k = 0; k < cars.length; k++) {
             if (k === i || cars[k].inPitLane || cars[k].dnf) continue;
             const dsAhead = wrap((progs[k] - prog) * trackLength);
@@ -490,24 +506,55 @@ export class CarLayout {
               const candLane =
                 this.laneMap.get(cars[k].driverId) ??
                 sampleHighResPose(samples, progs[k]).racingLineLane;
-              if (Math.abs(candLane - want) < CAR_WIDTH_M + 0.95) {
+              if (Math.abs(candLane - myCurLane) < CAR_WIDTH_M + 0.35) {
                 nearestDist = dsAhead;
                 blockerLane = candLane;
                 blockerId = cars[k].driverId;
               }
             }
           }
-          if (blockerLane !== null && (!passTarget || blockerId !== passTarget)) {
+          if (blockerLane !== null && (!passTarget || blockerId !== passTarget || holdNow > 1.6)) {
+            const escapeOffset = CAR_WIDTH_M + 1.05;
+            const candL = Math.max(-maxPassLane, Math.min(maxPassLane, blockerLane - escapeOffset));
+            const candR = Math.max(-maxPassLane, Math.min(maxPassLane, blockerLane + escapeOffset));
+            const minClearanceAt = (cand: number): number => {
+              let minGap = Math.abs(cand - blockerLane!);
+              for (let k = 0; k < cars.length; k++) {
+                if (k === i || cars[k].inPitLane || cars[k].dnf) continue;
+                const ds = wrap((progs[k] - prog) * trackLength);
+                if (ds < -2.0 || ds > 9.0) continue;
+                const oLane =
+                  this.laneMap.get(cars[k].driverId) ??
+                  sampleHighResPose(samples, progs[k]).racingLineLane;
+                minGap = Math.min(minGap, Math.abs(cand - oLane));
+              }
+              return minGap;
+            };
+            const clearL = minClearanceAt(candL);
+            const clearR = minClearanceAt(candR);
             const pref = this.sideMap.get(car.driverId);
-            const escapeSide: -1 | 1 =
-              pref === -1 || pref === 1 ? pref : blockerLane >= 0 ? -1 : 1;
-            const altSide: -1 | 1 = escapeSide === 1 ? -1 : 1;
-            const cand = blockerLane + escapeSide * (CAR_WIDTH_M + 1.05);
-            const chosenSide: -1 | 1 = Math.abs(cand) > maxPassLane ? altSide : escapeSide;
-            want = Math.max(
-              -maxPassLane,
-              Math.min(maxPassLane, blockerLane + chosenSide * (CAR_WIDTH_M + 1.05))
-            );
+            const prefSide: -1 | 1 = pref === -1 || pref === 1 ? pref : blockerLane >= 0 ? -1 : 1;
+            const prefClear = prefSide === -1 ? clearL : clearR;
+            const altSide: -1 | 1 = prefSide === 1 ? -1 : 1;
+            const altClear = altSide === -1 ? clearL : clearR;
+            const minRoom = CAR_WIDTH_M + 0.55;
+            let chosenSide: -1 | 1 =
+              prefClear >= minRoom || prefClear >= altClear - 0.15 ? prefSide : altSide;
+            let bestLane = chosenSide === -1 ? candL : candR;
+            let bestClear = chosenSide === -1 ? clearL : clearR;
+            if (bestClear < minRoom) {
+              // 2-/3-wide wall ahead: check the far left/right outside corridors so the car goes around cleanly.
+              const edgeClearL = minClearanceAt(-maxPassLane);
+              const edgeClearR = minClearanceAt(maxPassLane);
+              if (edgeClearL > bestClear + 0.15 && edgeClearL >= edgeClearR) {
+                bestLane = -maxPassLane;
+                chosenSide = -1;
+              } else if (edgeClearR > bestClear + 0.15) {
+                bestLane = maxPassLane;
+                chosenSide = 1;
+              }
+            }
+            want = bestLane;
             this.sideMap.set(car.driverId, chosenSide);
           }
         }
@@ -557,18 +604,19 @@ export class CarLayout {
         ignore: ignoreTraffic,
         preferredSide: isPinned ? undefined : this.sideMap.get(car.driverId),
         arc: Math.max(0.5, Math.min(1.5, 1 - prevLaneForArc * poseForArc.signedCurvature)),
+        speedMps: (car.speedKmh / 3.6) * worldScaleRatio,
         pinned: isPinned,
       };
     }
 
     // Pass 2: smooth C1 wheel-to-wheel separation ONLY when cars are genuinely closing/alongside.
-    // Total influence = overlapM (~6.69m) + rampM (6.0m) = 12.69m < MIN_FOLLOW_M (13m), so cars
-    // running in a normal slipstream train stay cleanly in the draft instead of twitching sideways!
+    // Total influence = overlapM (~7.61m) + rampM (4.3m) = 11.91m < 12.0m, so cars following at
+    // 12 m in a slipstream train stay cleanly on the racing line instead of twitching sideways!
     const solved = solveTrafficLanes(traffic, {
       trackLength,
-      overlapM: CAR_LENGTH_M * 1.6,
-      rampM: 6.0,
-      sepM: CAR_WIDTH_M + 0.96,
+      overlapM: CAR_LENGTH_M * 1.82,
+      rampM: 4.3,
+      sepM: CAR_WIDTH_M + 0.92,
       maxLane: maxPassLane,
     });
     for (let i = 0; i < cars.length; i++) {
@@ -616,6 +664,30 @@ export class CarLayout {
       const prevDevVel = this.devVelMap.get(car.driverId) ?? 0;
       const forwardSpeedMps = (car.speedKmh / 3.6) * worldScaleRatio;
 
+      // Smooth proximity urgency when closing in behind or alongside another car so the spring
+      // clears naturally ahead of time without ever relying on a hard shove.
+      let closeUrgency = 0;
+      if (!car.inPitLane && !traffic[i].ignore) {
+        const myLane = this.laneMap.get(car.driverId) ?? targetLane;
+        const maxNearDs = CAR_LENGTH_M + 3.2;
+        const maxNearLat = CAR_WIDTH_M + 0.65;
+        for (let k = 0; k < cars.length; k++) {
+          if (k === i || traffic[k].ignore) continue;
+          const ds = wrap((progs[k] - progs[i]) * trackLength);
+          if (ds < -1.5 || ds > maxNearDs) continue;
+          const otherLane = this.laneMap.get(cars[k].driverId) ?? traffic[k].lane;
+          const latGap = Math.abs(otherLane - myLane);
+          if (latGap >= maxNearLat) continue;
+          const longT =
+            ds <= CAR_LENGTH_M + 0.5
+              ? 1
+              : Math.max(0, 1 - (ds - (CAR_LENGTH_M + 0.5)) / 2.7);
+          const latT = Math.max(0, 1 - latGap / maxNearLat);
+          const u = 0.45 * longT * (0.4 + 0.6 * latT);
+          if (u > closeUrgency) closeUrgency = u;
+        }
+      }
+
       const latStep = stepLateralKinematics({
         currentLane: prevDev,
         currentVel: prevDevVel,
@@ -624,8 +696,8 @@ export class CarLayout {
         dtSec: clampedDt,
         simSpeed: Math.max(1, activeSpeed),
         signedCurvature: pose.signedCurvature,
-        // Gentle urgency boost when held behind another car: steers cleanly aside without 8G snapping.
-        urgency: 1 + Math.min(0.45, (this.holdMap.get(car.driverId) ?? 0) / 5.5),
+        // Gentle urgency boost when held behind or closing alongside another car: zero 8G snapping.
+        urgency: 1 + Math.min(0.85, (this.holdMap.get(car.driverId) ?? 0) / 3.0) + closeUrgency,
       });
       this.devMap.set(car.driverId, latStep.lane);
       this.devVelMap.set(car.driverId, latStep.vel);
@@ -635,60 +707,6 @@ export class CarLayout {
       actualLanes[i] = actualLane;
       steerYaws[i] = latStep.steerYawOffset;
       this.arcs[i] = 1 - actualLane * pose.signedCurvature;
-    }
-
-    // Pass 3.5: curve-aware wheel-to-wheel lateral cushion so cars passing side-by-side always
-    // leave racing room (> holdBackOverlaps.widthM) instead of snapping backward via hold-back.
-    const cushionBound = maxPassLane + 0.45;
-    let cushionAdjusted = false;
-    for (let pass = 0; pass < 3; pass++) {
-      for (let a = 0; a < cars.length; a++) {
-        if (traffic[a].ignore) continue;
-        for (let b = a + 1; b < cars.length; b++) {
-          if (traffic[b].ignore) continue;
-          const aPinned = pinnedFlags[a];
-          const bPinned = pinnedFlags[b];
-          if (aPinned && bPinned) continue;
-          const minArc = Math.min(1, Math.max(0.5, Math.min(this.arcs[a], this.arcs[b])));
-          const effDs = Math.abs(wrap((progs[a] - progs[b]) * trackLength)) * minArc;
-          if (effDs >= CAR_LENGTH_M + 1.9) continue;
-          const u = effDs <= CAR_LENGTH_M + 0.9 ? 1 : 1 - (effDs - (CAR_LENGTH_M + 0.9)) / 1.0;
-          const env = u * u * (3 - 2 * u);
-          const reqLat = (CAR_WIDTH_M + 0.62) * env;
-          const gap = actualLanes[b] - actualLanes[a];
-          if (Math.abs(gap) >= reqLat) continue;
-          const side =
-            Math.abs(gap) > 0.05
-              ? Math.sign(gap)
-              : this.sideMap.get(cars[b].driverId) || (b % 2 === 0 ? 1 : -1);
-          if (aPinned) {
-            let nextB = actualLanes[a] + side * reqLat;
-            if (Math.abs(nextB) > cushionBound) nextB = actualLanes[a] - side * reqLat;
-            actualLanes[b] = Math.max(-cushionBound, Math.min(cushionBound, nextB));
-          } else if (bPinned) {
-            let nextA = actualLanes[b] - side * reqLat;
-            if (Math.abs(nextA) > cushionBound) nextA = actualLanes[b] + side * reqLat;
-            actualLanes[a] = Math.max(-cushionBound, Math.min(cushionBound, nextA));
-          } else {
-            const mid = Math.max(
-              -cushionBound + reqLat / 2,
-              Math.min(cushionBound - reqLat / 2, (actualLanes[a] + actualLanes[b]) / 2)
-            );
-            actualLanes[a] = mid - (side * reqLat) / 2;
-            actualLanes[b] = mid + (side * reqLat) / 2;
-          }
-          cushionAdjusted = true;
-        }
-      }
-    }
-    if (cushionAdjusted) {
-      for (let i = 0; i < cars.length; i++) {
-        if (traffic[i].ignore || pinnedFlags[i]) continue;
-        const lane = actualLanes[i];
-        this.laneMap.set(cars[i].driverId, lane);
-        this.devMap.set(cars[i].driverId, lane - baseLines[i]);
-        this.arcs[i] = 1 - lane * curvatures[i];
-      }
     }
 
     // Pass 4: a car still moving aside cannot be drawn inside the one ahead: hold it back.
@@ -719,11 +737,12 @@ export class CarLayout {
     }
     const trackHolds = holdBackOverlaps(holdCars, prevHoldList, {
       trackLength,
-      // Margins cover the corners of two cars at slightly different yaw through a bend.
-      lengthM: CAR_LENGTH_M + 1.0,
-      widthM: CAR_WIDTH_M + 0.55,
+      // Margins cover the corners of two cars at slightly different yaw through a bend
+      // without trapping clean wheel-to-wheel passes.
+      lengthM: CAR_LENGTH_M + 0.78,
+      widthM: CAR_WIDTH_M + 0.22,
       maxHoldM: 20,
-      releaseM: 4.2 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
+      releaseM: 5.5 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
     });
 
     // Dedicated pit-lane queue pass: cars in pit lane hold behind other pitting cars so double-stacks
@@ -757,15 +776,38 @@ export class CarLayout {
       prevHold.set(cars[i].driverId, holds[i]);
     }
 
-    // Pass 4.5: post-hold physical footprint guarantee using THIS frame's actual drawn positions
-    // (handles non-reversing hold caps, tight hairpin curve compression, and on-track incident obstacles).
+    // Pass 4.5: asymmetric, rate-limited physical contact guardrail using THIS frame's actual drawn positions
+    // (inspired by slop-newyork's curb-remainder separation: leader keeps its line while trailing/approaching
+    // car takes the clearance share, bounded per frame to eliminate sideways teleports and spring kickback).
+    const cushionBound = maxPassLane + 0.45;
     const drawnS = this.drawnS;
+    const preGuardLanes = this.preGuardLanes;
+    const cumShift = this.cumShift;
     drawnS.length = cars.length;
+    preGuardLanes.length = cars.length;
+    cumShift.length = cars.length;
     for (let i = 0; i < cars.length; i++) {
       drawnS[i] = rawProgs[i] * trackLength - holds[i];
+      preGuardLanes[i] = actualLanes[i];
+      cumShift[i] = 0;
     }
+    const speedScale = Math.max(1, Math.min(4.0, activeSpeed));
+    const dtScale = Math.max(0.25, Math.min(2.5, clampedDt * 60));
+    const softCap = 0.068 * speedScale * dtScale;
+    const hardCap = 0.115 * speedScale * dtScale;
+    const clampShift = (idx: number, wantDelta: number, cap: number, allowBeyondBound: boolean): number => {
+      const cur = actualLanes[idx];
+      const remCap = Math.max(0, cap - Math.abs(cumShift[idx]));
+      if (remCap <= 1e-6 || Math.abs(wantDelta) <= 1e-6) return 0;
+      const boundedWant = Math.sign(wantDelta) * Math.min(Math.abs(wantDelta), remCap);
+      let next = cur + boundedWant;
+      if (!allowBeyondBound) {
+        next = Math.max(-cushionBound, Math.min(cushionBound, next));
+      }
+      return next - cur;
+    };
     let postAdjusted = false;
-    for (let pass = 0; pass < 6; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       let moved = false;
       for (let a = 0; a < cars.length; a++) {
         if (cars[a].inPitLane || removedFlags[a] || traffic[a].ignore) continue;
@@ -775,42 +817,71 @@ export class CarLayout {
           const bPinned = pinnedFlags[b];
           if (aPinned && bPinned) continue;
           const minArc = Math.min(1, Math.max(0.5, Math.min(this.arcs[a], this.arcs[b])));
-          const effDs = Math.abs(wrap(drawnS[a] - drawnS[b])) * minArc;
-          if (effDs >= CAR_LENGTH_M + 1.05) continue;
-          const u = effDs <= CAR_LENGTH_M + 0.55 ? 1 : 1 - (effDs - (CAR_LENGTH_M + 0.55)) / 0.5;
+          const dsSigned = wrap(drawnS[a] - drawnS[b]);
+          const effDs = Math.abs(dsSigned) * minArc;
+          if (effDs >= CAR_LENGTH_M + 0.65) continue;
+          const u = effDs <= CAR_LENGTH_M + 0.25 ? 1 : 1 - (effDs - (CAR_LENGTH_M + 0.25)) / 0.4;
           const env = u * u * (3 - 2 * u);
-          const reqLat = (CAR_WIDTH_M + 0.42) * env;
+          const reqLat = (CAR_WIDTH_M + 0.26) * env;
           const gap = actualLanes[b] - actualLanes[a];
           if (Math.abs(gap) >= reqLat) continue;
+          const need = reqLat - Math.abs(gap);
           const side =
             Math.abs(gap) > 0.04
               ? Math.sign(gap)
               : this.sideMap.get(cars[b].driverId) || (b % 2 === 0 ? 1 : -1);
+          const isHullClose = effDs < CAR_LENGTH_M + 0.15 && Math.abs(gap) < CAR_WIDTH_M + 0.05;
+          const cap = isHullClose ? hardCap : softCap;
+
+          let shareA: number;
+          let shareB: number;
           if (aPinned) {
-            let nextB = actualLanes[a] + side * reqLat;
-            if (Math.abs(nextB) > cushionBound) nextB = actualLanes[a] - side * reqLat;
-            actualLanes[b] = Math.max(-cushionBound, Math.min(cushionBound, nextB));
+            shareA = 0;
+            shareB = 1;
           } else if (bPinned) {
-            let nextA = actualLanes[b] - side * reqLat;
-            if (Math.abs(nextA) > cushionBound) nextA = actualLanes[b] + side * reqLat;
-            actualLanes[a] = Math.max(-cushionBound, Math.min(cushionBound, nextA));
+            shareA = 1;
+            shareB = 0;
           } else if (Math.abs(actualLanes[a]) > cushionBound && Math.abs(actualLanes[b]) <= cushionBound) {
             // Do not snap a car just leaving pit lane inward into track traffic; push the on-track car aside.
-            const nextB = actualLanes[a] + side * reqLat;
-            actualLanes[b] = Math.max(-cushionBound, Math.min(cushionBound, nextB));
+            shareA = 0;
+            shareB = 1;
           } else if (Math.abs(actualLanes[b]) > cushionBound && Math.abs(actualLanes[a]) <= cushionBound) {
-            const nextA = actualLanes[b] - side * reqLat;
-            actualLanes[a] = Math.max(-cushionBound, Math.min(cushionBound, nextA));
+            shareA = 1;
+            shareB = 0;
           } else {
-            const mid = Math.max(
-              -cushionBound + reqLat / 2,
-              Math.min(cushionBound - reqLat / 2, (actualLanes[a] + actualLanes[b]) / 2)
-            );
-            actualLanes[a] = mid - (side * reqLat) / 2;
-            actualLanes[b] = mid + (side * reqLat) / 2;
+            // Smooth leader priority: the car ahead keeps its line while the trailing car takes the share.
+            const tLead = Math.max(-1, Math.min(1, dsSigned / 0.9));
+            shareA = 0.5 - 0.44 * tLead;
+            shareB = 1 - shareA;
           }
-          moved = true;
-          postAdjusted = true;
+
+          let appliedA = 0;
+          let appliedB = 0;
+          if (shareA > 0) {
+            appliedA = clampShift(a, -side * need * shareA, cap, false);
+          }
+          if (shareB > 0) {
+            appliedB = clampShift(b, side * need * shareB, cap, false);
+          }
+
+          // Curb-remainder transfer: if one car hits ±cushionBound or its budget, pass remainder to the other.
+          const leftover = need - (appliedB - appliedA) * side;
+          if (leftover > 1e-4) {
+            if (!bPinned && shareB > 0 && Math.abs(appliedA) < Math.abs(need * shareA) - 1e-4) {
+              appliedB += clampShift(b, side * leftover, cap, false);
+            } else if (!aPinned && shareA > 0 && Math.abs(appliedB) < Math.abs(need * shareB) - 1e-4) {
+              appliedA += clampShift(a, -side * leftover, cap, false);
+            }
+          }
+
+          if (Math.abs(appliedA) > 1e-6 || Math.abs(appliedB) > 1e-6) {
+            actualLanes[a] += appliedA;
+            actualLanes[b] += appliedB;
+            cumShift[a] += appliedA;
+            cumShift[b] += appliedB;
+            moved = true;
+            postAdjusted = true;
+          }
         }
       }
       if (!moved) break;
@@ -818,9 +889,18 @@ export class CarLayout {
     if (postAdjusted) {
       for (let i = 0; i < cars.length; i++) {
         if (cars[i].inPitLane || removedFlags[i] || traffic[i].ignore || pinnedFlags[i]) continue;
+        const delta = actualLanes[i] - preGuardLanes[i];
+        if (Math.abs(delta) <= 1e-5) continue;
+        const id = cars[i].driverId;
         const lane = actualLanes[i];
-        this.laneMap.set(cars[i].driverId, lane);
-        this.devMap.set(cars[i].driverId, lane - baseLines[i]);
+        this.laneMap.set(id, lane);
+        this.devMap.set(id, lane - baseLines[i]);
+        // Damp/blend spring velocity so the guardrail never rebounds a car back into its rival next frame.
+        const prevVel = this.devVelMap.get(id) ?? 0;
+        const pushVel = Math.max(-3.6, Math.min(3.6, delta / Math.max(0.008, clampedDt)));
+        const nextVel =
+          prevVel * delta < 0 ? pushVel * 0.25 : prevVel * 0.65 + pushVel * 0.35;
+        this.devVelMap.set(id, nextVel);
         this.arcs[i] = 1 - lane * curvatures[i];
       }
     }

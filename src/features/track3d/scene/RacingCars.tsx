@@ -58,12 +58,31 @@ interface RB22LodMeshEntry {
   key: string;
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
+  instArgs: [THREE.BufferGeometry, THREE.Material, number];
   worldMatrix: THREE.Matrix4;
   colorRole: 'paint' | 'accent' | 'led' | 'static';
   /** A wheel split out so it can roll: geometry is centred on its axle (model space). */
   wheel?: { corner: WheelCorner; center: THREE.Vector3 };
   /** Geometry built here (not the GLB's own), to dispose with the entry. */
   ownsGeometry?: boolean;
+}
+
+const initializedInstMeshes = new WeakSet<THREE.Object3D>();
+const INIT_WHITE = new THREE.Color('#ffffff');
+const INIT_ZERO_MAT = new THREE.Matrix4().makeScale(0, 0, 0);
+const rb22EntriesCache = new WeakMap<THREE.Object3D, Map<string, RB22LodMeshEntry[]>>();
+
+function initInstancedMeshOnce(el: THREE.InstancedMesh, preallocateColor: boolean): void {
+  if (initializedInstMeshes.has(el)) return;
+  initializedInstMeshes.add(el);
+  el.count = 0;
+  el.visible = false;
+  for (let k = 0; k < 20; k++) {
+    el.setMatrixAt(k, INIT_ZERO_MAT);
+    if (preallocateColor) el.setColorAt(k, INIT_WHITE);
+  }
+  el.instanceMatrix.needsUpdate = true;
+  if (preallocateColor && el.instanceColor) el.instanceColor.needsUpdate = true;
 }
 
 /** One family of instanced car meshes: a model (near + far LOD) shared by one or more teams. */
@@ -175,10 +194,12 @@ function buildRB22Entries(
       for (const k of WHEEL_CORNERS) {
         const center = wheelCenters[k];
         if (!center || split[k].length === 0) continue;
+        const subGeo = buildSubGeometry(obj.geometry, split[k], obj.matrixWorld, center);
         entries.push({
           key: `${keyPrefix}${obj.name}_${k}_${entries.length}`,
-          geometry: buildSubGeometry(obj.geometry, split[k], obj.matrixWorld, center),
+          geometry: subGeo,
           material,
+          instArgs: [subGeo, material, 20],
           worldMatrix: new THREE.Matrix4(),
           colorRole,
           wheel: { corner: k, center },
@@ -192,6 +213,7 @@ function buildRB22Entries(
           key: `${keyPrefix}${obj.name}_rest_${entries.length}`,
           geometry: rest,
           material,
+          instArgs: [rest, material, 20],
           worldMatrix: obj.matrixWorld.clone(),
           colorRole,
           ownsGeometry: true,
@@ -203,11 +225,33 @@ function buildRB22Entries(
       key: `${keyPrefix}${obj.name}_${entries.length}`,
       geometry: obj.geometry,
       material,
+      instArgs: [obj.geometry, material, 20],
       worldMatrix: obj.matrixWorld.clone(),
       colorRole,
     });
   });
 
+  return entries;
+}
+
+function getCachedRB22Entries(
+  scene: THREE.Object3D,
+  maxAniso: number,
+  keyPrefix: string,
+  mode: 'tint' | 'livery' = 'tint',
+  rollingWheels = false
+): RB22LodMeshEntry[] {
+  let byKey = rb22EntriesCache.get(scene);
+  if (!byKey) {
+    byKey = new Map();
+    rb22EntriesCache.set(scene, byKey);
+  }
+  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}:${rollingWheels ? 1 : 0}`;
+  let entries = byKey.get(cacheKey);
+  if (!entries) {
+    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode, rollingWheels);
+    byKey.set(cacheKey, entries);
+  }
   return entries;
 }
 
@@ -259,21 +303,21 @@ export function RacingCarsRB22Instanced({
   }, [samples]);
 
   const lodEntries = useMemo(
-    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', true) : []),
+    () => (lodGltf ? getCachedRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', true) : []),
     [lodGltf, maxAniso]
   );
   const farEntries = useMemo(
-    () => buildRB22Entries(farGltf.scene, maxAniso, 'far_'),
+    () => getCachedRB22Entries(farGltf.scene, maxAniso, 'far_'),
     [farGltf.scene, maxAniso]
   );
 
   // Red Bull rivals keep the RB22's own livery instead of a flat team tint.
   const lodLiveryEntries = useMemo(
-    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery', true) : []),
+    () => (lodGltf ? getCachedRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery', true) : []),
     [lodGltf, maxAniso]
   );
   const farLiveryEntries = useMemo(
-    () => buildRB22Entries(farGltf.scene, maxAniso, 'rbfar_', 'livery'),
+    () => getCachedRB22Entries(farGltf.scene, maxAniso, 'rbfar_', 'livery'),
     [farGltf.scene, maxAniso]
   );
   // Teams with their own model (real livery); each appears once its far LOD has loaded.
@@ -285,8 +329,8 @@ export function RacingCarsRB22Instanced({
       if (!loaded?.far) continue;
       list.push({
         key: teamId,
-        near: loaded.near ? buildRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery', true) : [],
-        far: buildRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
+        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery', true) : [],
+        far: getCachedRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
       });
     }
     return list;
@@ -309,17 +353,6 @@ export function RacingCarsRB22Instanced({
     return m;
   }, [groups]);
 
-  useEffect(() => {
-    return () => {
-      for (const g of groups) {
-        for (const e of [...g.near, ...g.far]) {
-          e.material.dispose();
-          if (e.ownsGeometry) e.geometry.dispose();
-        }
-      }
-    };
-  }, [groups]);
-
   const heroGroupRef = useRef<THREE.Group | null>(null);
   /** Per model group (keyed by group.key so async team GLB loading never shifts indices). */
   const groupRefs = useRef(
@@ -333,6 +366,15 @@ export function RacingCarsRB22Instanced({
   const highlightRef = useRef<THREE.Mesh | null>(null);
   const pitGhostRef = useRef<THREE.Mesh | null>(null);
 
+  useEffect(() => {
+    if (heroGroupRef.current && !initializedInstMeshes.has(heroGroupRef.current)) {
+      initializedInstMeshes.add(heroGroupRef.current);
+      heroGroupRef.current.visible = false;
+    }
+    if (helmetsRef.current) initInstancedMeshOnce(helmetsRef.current, true);
+    if (visorsRef.current) initInstancedMeshOnce(visorsRef.current, false);
+  }, []);
+
   const selectedRef = useRef(selectedDriverId);
   selectedRef.current = selectedDriverId;
   const speedRef = useRef<SimSpeed>(simSpeed);
@@ -344,6 +386,8 @@ export function RacingCarsRB22Instanced({
   const drawnMapRef = useRef(new Map<string, { x: number; z: number; heading: number }>());
   const joltSeenRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
+  /** Last chosen LOD bucket per car (true = far) for ±6 m hysteresis. */
+  const lodFarMapRef = useRef(new Map<string, boolean>());
   /** Tracks last emitted incident timestamp per car so initial spark/smoke burst fires once. */
   const incidentBurstRef = useRef(new Map<string, number>());
   const sparkCooldownRef = useRef(new Map<string, number>());
@@ -360,7 +404,7 @@ export function RacingCarsRB22Instanced({
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
   const frustum = useMemo(() => new THREE.Frustum(), []);
   const projScreen = useMemo(() => new THREE.Matrix4(), []);
-  const cullSphere = useMemo(() => new THREE.Sphere(new THREE.Vector3(), 4.5 * CAR_SCALE), []);
+  const cullSphere = useMemo(() => new THREE.Sphere(new THREE.Vector3(), 9.0), []);
   const farLodSqRef = useRef(farLodDistance * farLodDistance);
   farLodSqRef.current = farLodDistance * farLodDistance;
   const helmetLocalMat = useMemo(() => {
@@ -535,6 +579,7 @@ export function RacingCarsRB22Instanced({
       skids.clear();
       joltSeenRef.current.clear();
       yawMapRef.current.clear();
+      lodFarMapRef.current.clear();
       incidentBurstRef.current.clear();
       sparkCooldownRef.current.clear();
       lockupCooldownRef.current.clear();
@@ -883,8 +928,16 @@ export function RacingCarsRB22Instanced({
 
       if (useHeroMesh) continue;
 
-      cullSphere.center.set(cx, cy, cz);
-      if (!frustum.intersectsSphere(cullSphere)) continue;
+      const dx = cx - camPos.x;
+      const dy = cy - camPos.y;
+      const dz = cz - camPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      // Never cull a rival sweeping close beside the camera (onboard/chase/trackside cuts).
+      if (distSq >= 45 * 45) {
+        cullSphere.center.set(cx, cy, cz);
+        if (!frustum.intersectsSphere(cullSphere)) continue;
+      }
 
       // 2. Instanced Driver Helmet + Mirrored Visor for visible rival cars (Hero car includes its own driver)
       if (helmetsRef.current && visorsRef.current) {
@@ -901,16 +954,29 @@ export function RacingCarsRB22Instanced({
       const blink = ledLitRef.current[i];
 
       // 3. Rival chassis: near LOD (55K tris) close to camera, far LOD (21K tris) beyond farLodDistance
-      const dx = cx - camPos.x;
-      const dy = cy - camPos.y;
-      const dz = cz - camPos.z;
       // Own model when loaded, else the RB22 in team colours (group 0).
       const gi = groupIndexByTeam.get(car.teamId) ?? 0;
       const group = groups[gi];
-      const useFar = group.near.length === 0 || dx * dx + dy * dy + dz * dz > farSq;
-      const entries = useFar ? group.far : group.near;
       const groupMeshes = groupRefs.current.get(group.key);
       if (!groupMeshes) continue;
+      const farDist = Math.sqrt(farSq);
+      const toFarSq = (farDist + 6) * (farDist + 6);
+      const toNearSq = Math.max(10, farDist - 6) ** 2;
+      const nearReady = group.near.length > 0 && Boolean(groupMeshes.near[0]);
+      let useFar: boolean;
+      if (!nearReady) {
+        useFar = true;
+      } else {
+        const prevFar = lodFarMapRef.current.get(car.driverId);
+        useFar =
+          prevFar === undefined
+            ? distSq > farSq
+            : prevFar
+              ? distSq > toNearSq
+              : distSq > toFarSq;
+      }
+      lodFarMapRef.current.set(car.driverId, useFar);
+      const entries = useFar ? group.far : group.near;
       const refs = useFar ? groupMeshes.far : groupMeshes.near;
       const slot = useFar ? farCounts[gi]++ : nearCounts[gi]++;
 
@@ -1010,7 +1076,7 @@ export function RacingCarsRB22Instanced({
       {/* Hero Selected Car: 69.8K-tri RB22 with 100% crisp Oracle/Red Bull/Honda/Pirelli sponsors & 16x anisotropy */}
       <SilentPropBoundary>
         <Suspense fallback={null}>
-          <group ref={heroGroupRef} visible={false} userData={{ cleanSkip: true }}>
+          <group ref={heroGroupRef} userData={{ cleanSkip: true }}>
             <RB22CarModel
               team={selectedTeam}
               compound="MEDIUM"
@@ -1049,8 +1115,8 @@ export function RacingCarsRB22Instanced({
               castShadow={effectiveShadows}
               receiveShadow={effectiveShadows}
               frustumCulled={false}
-              visible={false}
               ref={(el) => {
+                if (el) initInstancedMeshOnce(el, entry.colorRole !== 'static');
                 let slots = groupRefs.current.get(group.key);
                 if (!slots) {
                   slots = { near: [], far: [] };
@@ -1058,7 +1124,7 @@ export function RacingCarsRB22Instanced({
                 }
                 slots.near[idx] = el;
               }}
-              args={[entry.geometry, entry.material, 20]}
+              args={entry.instArgs}
             />
           ))}
           {/* Distant rivals: shadow casters only (receiving is invisible at range) */}
@@ -1067,8 +1133,8 @@ export function RacingCarsRB22Instanced({
               key={entry.key}
               castShadow={effectiveShadows}
               frustumCulled={false}
-              visible={false}
               ref={(el) => {
+                if (el) initInstancedMeshOnce(el, entry.colorRole !== 'static');
                 let slots = groupRefs.current.get(group.key);
                 if (!slots) {
                   slots = { near: [], far: [] };
@@ -1076,7 +1142,7 @@ export function RacingCarsRB22Instanced({
                 }
                 slots.far[idx] = el;
               }}
-              args={[entry.geometry, entry.material, 20]}
+              args={entry.instArgs}
             />
           ))}
         </group>

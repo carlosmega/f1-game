@@ -1004,6 +1004,218 @@
   background: rgba(245, 158, 11, 0.18);
 }
 
+/* ==================== F1 TV LIVE PIT STOP BROADCAST CARD ==================== */
+
+.pitstop-hud-card {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 74px);
+  z-index: 29;
+  width: min(460px, calc(100% - 20px));
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(10, 15, 24, 0.9);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  animation: popUpIn 180ms ease-out;
+}
+
+.pitstop-hud-card.stage-scheduled {
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+.pitstop-hud-card.stage-entry {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: 0 12px 32px rgba(14, 165, 233, 0.22);
+}
+
+.pitstop-hud-card.stage-box {
+  border-color: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 12px 34px rgba(245, 158, 11, 0.25);
+}
+
+.pitstop-hud-card.stage-exit,
+.pitstop-hud-card.stage-complete {
+  border-color: rgba(34, 197, 94, 0.75);
+  box-shadow: 0 12px 32px rgba(34, 197, 94, 0.22);
+}
+
+.psh-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.psh-driver {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 7px;
+  border-left: 3px solid var(--accent-cyan);
+  font-size: 0.76rem;
+  min-width: 0;
+}
+
+.psh-driver strong {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: #f8fafc;
+}
+
+.psh-phase-tag {
+  font-style: normal;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  color: #fbbf24;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-entry .psh-phase-tag {
+  color: #38bdf8;
+}
+
+.stage-exit .psh-phase-tag,
+.psh-phase-tag.tag-ok {
+  color: #4ade80;
+}
+
+.psh-ic-ok {
+  color: #4ade80;
+  flex-shrink: 0;
+}
+
+.psh-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.psh-tyre-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+
+.psh-tyre-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 800;
+}
+
+.psh-timer {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #f8fafc;
+  min-width: 34px;
+  text-align: right;
+}
+
+.psh-est {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+.psh-cancel-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.psh-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.psh-steps {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.psh-steps span.active {
+  color: #f8fafc;
+}
+
+.psh-steps span.done {
+  color: #4ade80;
+}
+
+.psh-bar-track {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.psh-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #f59e0b 52%, #22c55e 100%);
+  transition: width 140ms linear;
+}
+
+.psh-sub-line,
+.psh-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.psh-meta {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.psh-clean {
+  color: #4ade80;
+  font-weight: 600;
+}
+
+.psh-traffic {
+  color: #fb923c;
+  font-weight: 600;
+}
+
 @media (max-width: 900px) {
   .eng-grid,
   .guide-causes-grid,
@@ -1016,6 +1228,11 @@
     width: calc(100% - 20px);
     top: 46px;
     flex-wrap: wrap;
+  }
+
+  .pitstop-hud-card {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 64px);
+    padding: 7px 9px;
   }
 }
 

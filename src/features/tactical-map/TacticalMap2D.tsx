@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { getCircuitById, getInterpolatedTrackPose } from '../../domain/circuits/circuits';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import { TRACK_SCALE } from '../track3d/constants';
+import { evaluateDnfRecovery } from '../track3d/geometry/carKinematics';
 import { buildHighResTrackSamples } from '../track3d/geometry/trackSamples';
 import { getCircuitVisualTheme } from '../track3d/themes/circuitThemes';
 import type { RaceFrame } from '../../sim/protocol';
@@ -277,8 +278,11 @@ export function TacticalMap2D({
           nextHitBoxes.push({ driverId: car.driverId, x: p.sx, y: p.sy });
 
           if (car.dnf) {
-            // Parked crash hazard marker off-track
+            const recovery = evaluateDnfRecovery(state.elapsedTime, car.incident, true);
+            if (recovery.removed) continue;
+            // Temporary hazard marker while marshals clear the retired car
             ctx.save();
+            ctx.globalAlpha = Math.max(0.15, recovery.scale);
             ctx.strokeStyle = '#ef4444';
             ctx.lineWidth = 2.2;
             const r = 5.5;

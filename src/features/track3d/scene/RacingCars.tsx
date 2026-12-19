@@ -13,7 +13,7 @@ import {
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
-import { evaluateIncidentPose, lerpAngle } from '../geometry/carKinematics';
+import { evaluateDnfRecovery, evaluateIncidentPose, lerpAngle } from '../geometry/carKinematics';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
 import { renderHoldMetres } from '../geometry/renderHold';
@@ -289,10 +289,16 @@ export function RacingCarsRB22Instanced({
   }, []);
   const posVec = useMemo(() => new THREE.Vector3(), []);
   const scaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
+  const dynScaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const shadowScaleVec = useMemo(
     () => new THREE.Vector3(2.15 * CAR_SCALE, 5.5 * CAR_SCALE, 1),
     []
   );
+  const dynShadowScaleVec = useMemo(
+    () => new THREE.Vector3(2.15 * CAR_SCALE, 5.5 * CAR_SCALE, 1),
+    []
+  );
+  const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
   const isStreet = useMemo(
     () => Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit),
     [circuit.id]
@@ -386,6 +392,19 @@ export function RacingCarsRB22Instanced({
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
+      const isSelected = car.driverId === selectedRef.current;
+
+      // Marshals clear retired (DNF) cars behind the barrier so stranded cars do not stay parked roadside
+      const dnfRecovery = evaluateDnfRecovery(state.elapsedTime, car.incident, car.dnf);
+      if (dnfRecovery.removed) {
+        shadowsRef.current.setMatrixAt(i, zeroMat);
+        if (isSelected) {
+          if (heroGroupRef.current) heroGroupRef.current.visible = false;
+          if (highlightRef.current) highlightRef.current.visible = false;
+        }
+        continue;
+      }
+
       let smoothProg = rawProgs[i] - holds[i] / trackLength;
       if (smoothProg < 0) smoothProg += 1;
       const pose = sampleHighResPose(samples, smoothProg);
@@ -416,9 +435,9 @@ export function RacingCarsRB22Instanced({
       // Apply physical incident trajectory overlay (contact wobble, lockup wide, spin, or crash slide-off)
       const incOverlay = evaluateIncidentPose(state.elapsedTime, car.incident, actualLane);
       const renderLane =
-        incOverlay.overrideLane !== null
+        (incOverlay.overrideLane !== null
           ? incOverlay.overrideLane
-          : actualLane + incOverlay.laneOffset;
+          : actualLane + incOverlay.laneOffset) + dnfRecovery.pullOutOffset;
 
       const surfaceY = pose.y - renderLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * renderLane;
@@ -466,7 +485,7 @@ export function RacingCarsRB22Instanced({
           }
         } else if (emitPeriodicSmoke) {
           const age = state.elapsedTime - inc.startedAt;
-          if (inc.kind === 'CRASH' && age < 60) {
+          if (inc.kind === 'CRASH' && age < 12) {
             fx.emitSmoke(cx, cy + 0.28, cz, age < inc.durationSec ? 3 : 1, true);
             if (age < inc.durationSec * 0.7) fx.emitSparks(cx, cy + 0.1, cz, 4);
           } else if ((inc.kind === 'SPIN' || inc.kind === 'LOCKUP') && age < inc.durationSec * 0.7) {
@@ -477,26 +496,33 @@ export function RacingCarsRB22Instanced({
 
       const carPitch = -pose.slopePitch + smoothPitch;
       const carRoll = pose.bankAngle + smoothRoll;
+      const visScale = dnfRecovery.scale;
+      dynScaleVec.copy(scaleVec).multiplyScalar(visScale);
+      dynShadowScaleVec.set(
+        shadowScaleVec.x * visScale,
+        shadowScaleVec.y * visScale,
+        1
+      );
 
       posVec.set(cx, cy, cz);
       euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
-      carMat.compose(posVec, quat, scaleVec);
+      carMat.compose(posVec, quat, dynScaleVec);
 
       // 1. Grounded Dark AO Contact Shadow lying 100% flush with 3D hills & banked corners
       roadEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
       roadQuat.setFromEuler(roadEuler);
       subQuat.copy(roadQuat).multiply(flatPlaneQuat);
       subPos.set(cx, surfaceY + 0.098, cz);
-      finalMat.compose(subPos, subQuat, shadowScaleVec);
+      finalMat.compose(subPos, subQuat, dynShadowScaleVec);
       shadowsRef.current.setMatrixAt(i, finalMat);
 
-      const isSelected = car.driverId === selectedRef.current;
       if (isSelected && highlightRef.current) {
+        highlightRef.current.visible = !car.dnf;
         const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.05;
         highlightRef.current.position.set(cx, surfaceY + 0.108, cz);
         highlightRef.current.quaternion.copy(subQuat);
-        highlightRef.current.scale.set(pulse, pulse, 1);
+        highlightRef.current.scale.set(pulse * visScale, pulse * visScale, 1);
       }
 
       // Render the selected driver using the 69.8K-tri Hero RB22 GLB with 100% crisp sponsor decals!
@@ -505,6 +531,7 @@ export function RacingCarsRB22Instanced({
         heroGroupRef.current.visible = true;
         heroGroupRef.current.position.set(cx, surfaceY + 0.082, cz);
         heroGroupRef.current.quaternion.copy(quat);
+        heroGroupRef.current.scale.setScalar(visScale);
       }
 
       if (useHeroMesh) continue;

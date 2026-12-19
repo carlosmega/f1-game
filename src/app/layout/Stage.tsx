@@ -3,6 +3,7 @@ import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
 import { EngineerCoachBanner } from '../../features/race-hud/EngineerCoachBanner';
+import { PitStopOverlay } from '../../features/race-hud/PitStopOverlay';
 import { TimingTower } from '../../features/race-hud/TimingTower';
 import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
@@ -243,6 +244,18 @@ function PitWall() {
   );
 }
 
+function PitStopStatus() {
+  const raceState = useRaceStore((s) => s.raceState!);
+  return (
+    <PitStopOverlay
+      raceState={raceState}
+      selectedDriverId={raceState.selectedDriverId}
+      onSelectDriver={selectDriver}
+      onUpdateCommand={updateCommand}
+    />
+  );
+}
+
 /** Full-bleed race stage: track viewport with floating broadcast HUD. */
 export function Stage() {
   const status = useRaceStore((s) => s.raceState!.status);
@@ -256,6 +269,7 @@ export function Stage() {
       <CoachOverlay />
       {status === 'PRE_RACE' && <PreRaceBanner />}
       {status === 'RACING' && <StartLightsOverlay simClient={getSimClient()} />}
+      {status === 'RACING' && <PitStopStatus />}
       {status === 'FINISHED' && <FinishBanner />}
       <PitWall />
     </main>

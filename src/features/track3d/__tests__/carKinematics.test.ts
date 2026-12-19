@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  evaluateDnfRecovery,
   evaluateIncidentPose,
   stepLateralKinematics,
 } from '../geometry/carKinematics';
@@ -115,5 +116,32 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
     expect(Math.abs(peakSpin.yawOffset)).toBeGreaterThan(2.5);
     expect(doneSpin.overrideLane).toBeNull();
     expect(doneSpin.yawOffset).toBe(0);
+  });
+
+  it('clears retired (DNF) cars behind the barrier and removes them cleanly after marshal recovery', () => {
+    const crash: CarIncident = {
+      kind: 'CRASH',
+      startedAt: 40,
+      durationSec: 2.5,
+      side: 1,
+      parkLane: 6.8,
+      spinRad: 2.0,
+    };
+    const active = evaluateDnfRecovery(45, crash, false);
+    expect(active).toEqual({ removed: false, scale: 1, pullOutOffset: 0 });
+
+    const duringCrash = evaluateDnfRecovery(48, crash, true);
+    expect(duringCrash.removed).toBe(false);
+    expect(duringCrash.scale).toBe(1);
+
+    const clearing = evaluateDnfRecovery(54.2, crash, true);
+    expect(clearing.removed).toBe(false);
+    expect(clearing.scale).toBeGreaterThan(0);
+    expect(clearing.scale).toBeLessThan(1);
+    expect(clearing.pullOutOffset).toBeGreaterThan(0);
+
+    const cleared = evaluateDnfRecovery(60, crash, true);
+    expect(cleared.removed).toBe(true);
+    expect(cleared.scale).toBe(0);
   });
 });

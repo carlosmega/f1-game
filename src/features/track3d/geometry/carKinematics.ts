@@ -178,3 +178,50 @@ export function evaluateIncidentPose(
     isSpinning: true,
   };
 }
+
+/** Simulation seconds a crashed DNF car stays visible on the runoff before marshals clear it. */
+export const DNF_VISIBLE_SEC = 12;
+/** Duration of the smooth pull-out behind the barrier as marshals/crane clear the retired car. */
+export const DNF_CLEAR_DURATION_SEC = 4.5;
+
+export interface DnfRecoveryState {
+  /** True once marshals have finished removing the retired car from the circuit. */
+  removed: boolean;
+  /** Visual scale (1 while parked, easing smoothly to 0 as it exits behind the barrier). */
+  scale: number;
+  /** Extra outward lateral slide (m) as recovery marshals pull the car behind the barrier. */
+  pullOutOffset: number;
+}
+
+/**
+ * Computes visual marshal recovery & removal for retired (DNF) cars so stranded cars
+ * are cleared off the track instead of staying parked roadside for the whole race.
+ */
+export function evaluateDnfRecovery(
+  elapsedTime: number,
+  incident: CarIncident | undefined,
+  isDnf: boolean
+): DnfRecoveryState {
+  if (!isDnf) return { removed: false, scale: 1, pullOutOffset: 0 };
+  if (!incident) return { removed: true, scale: 0, pullOutOffset: 0 };
+
+  const age = Math.max(0, elapsedTime - incident.startedAt);
+  const startClear = Math.max(incident.durationSec + 2.5, DNF_VISIBLE_SEC);
+  if (age < startClear) {
+    return { removed: false, scale: 1, pullOutOffset: 0 };
+  }
+
+  const u = (age - startClear) / DNF_CLEAR_DURATION_SEC;
+  if (u >= 1) {
+    return { removed: true, scale: 0, pullOutOffset: 0 };
+  }
+
+  const ease = u * u * (3 - 2 * u);
+  const dir = incident.parkLane >= 0 ? 1 : -1;
+  return {
+    removed: false,
+    scale: Math.max(0, 1 - ease),
+    pullOutOffset: dir * 4.5 * ease,
+  };
+}
+

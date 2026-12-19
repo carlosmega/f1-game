@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getCircuitById, getTrackPointAt } from '../circuits/circuits';
 import { evaluateCarPhysicsTick } from '../physics/physics';
 import { evaluateEngineerAdvice } from '../race/engineerAdvisor';
+import { resolvePitStage } from '../race/pitStatus';
 import {
   applyDriverCommand,
   createInitialRaceState,
@@ -247,5 +248,26 @@ describe('Difficulty levels, Sprint format & Pit Wall tactics', () => {
       careful.mechWearDelta + careful.thermalWearDelta
     );
     expect(aggr.nextTyreTemp).toBeGreaterThan(careful.nextTyreTemp);
+  });
+
+  it('classifies F1 TV pit-stop broadcast stages from scheduled through box stop and exit', () => {
+    expect(
+      resolvePitStage({ inPitLane: false, pitRequested: false, lapProgress: 0.5, pitTimer: 0, initialPitTimer: 0 }).stage
+    ).toBe('NONE');
+    expect(
+      resolvePitStage({ inPitLane: false, pitRequested: true, lapProgress: 0.5, pitTimer: 0, initialPitTimer: 0 }).stage
+    ).toBe('SCHEDULED');
+    expect(
+      resolvePitStage({ inPitLane: false, pitRequested: true, lapProgress: 0.9, pitTimer: 0, initialPitTimer: 0 }).stage
+    ).toBe('APPROACH');
+    expect(
+      resolvePitStage({ inPitLane: true, pitRequested: true, lapProgress: 0.96, pitTimer: 14, initialPitTimer: 16 }).stage
+    ).toBe('ENTRY');
+    expect(
+      resolvePitStage({ inPitLane: true, pitRequested: true, lapProgress: 0.99, pitTimer: 8, initialPitTimer: 16 }).stage
+    ).toBe('BOX_STOP');
+    expect(
+      resolvePitStage({ inPitLane: true, pitRequested: true, lapProgress: 0.02, pitTimer: 2, initialPitTimer: 16 }).stage
+    ).toBe('EXIT');
   });
 });

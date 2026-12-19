@@ -138,13 +138,19 @@ export function BroadcastCameraAndAtmosphere({
 
     // Track the selected car's lateral racing-line lane so T-Cam & Chase stay aligned through wide Outside-Inside-Outside corners
     const gridLane = isStreet ? 1.5 : 1.75;
-    const pitLane = isStreet ? 4.85 : 6.4;
+    const pitEntryApron = isStreet ? 3.55 : 4.35;
+    const pitLane = isStreet ? 4.35 : 5.45;
     const gridSide = selected.gridPosition % 2 === 1 ? -gridLane : gridLane;
     const merge = Math.min(1, Math.max(0, (selected.totalProgress * trackLength) / 140));
     const mergeEase = merge * merge * (3 - 2 * merge);
-    const desiredCarLane = selected.inPitLane
+    let desiredCarLane = selected.inPitLane
       ? pitLane
       : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
+    if (!selected.inPitLane && selected.strategy.pitRequested && !selected.dnf && camProg >= 0.84) {
+      const u = Math.max(0, Math.min(1, (camProg - 0.84) / 0.1));
+      const pitEase = u * u * (3 - 2 * u);
+      desiredCarLane += (pitEntryApron - desiredCarLane) * pitEase;
+    }
     if (smoothCamLane.current === null) {
       smoothCamLane.current = desiredCarLane;
     } else {

@@ -12,8 +12,19 @@ export const START_MERGE_M = 140;
 
 export type LayoutCar = Pick<
   CarFrame,
-  'driverId' | 'lapProgress' | 'totalProgress' | 'gridPosition' | 'inPitLane' | 'dnf' | 'incident' | 'passTargetId' | 'speedKmh'
->;
+  | 'driverId'
+  | 'lapProgress'
+  | 'totalProgress'
+  | 'gridPosition'
+  | 'inPitLane'
+  | 'dnf'
+  | 'incident'
+  | 'passTargetId'
+  | 'speedKmh'
+> & {
+  pitTimer?: number;
+  strategy?: Pick<CarFrame['strategy'], 'pitRequested'>;
+};
 
 export interface CarLayoutOptions {
   samples: HighResTrackSample[];
@@ -49,6 +60,7 @@ export class CarLayout {
   private readonly devVelMap = new Map<string, number>();
   private readonly sideMap = new Map<string, number>();
   private readonly activePass = new Map<string, { targetId: string; side: number }>();
+  private readonly pitInitialTimerMap = new Map<string, number>();
   private readonly holdMap = new Map<string, number>();
   private readonly idxById = new Map<string, number>();
   private readonly progs: number[] = [];
@@ -72,6 +84,7 @@ export class CarLayout {
     this.devVelMap.clear();
     this.sideMap.clear();
     this.activePass.clear();
+    this.pitInitialTimerMap.clear();
     this.holdMap.clear();
   }
 
@@ -88,7 +101,9 @@ export class CarLayout {
   step(cars: readonly LayoutCar[], rawInput: readonly number[], clampedDt: number, activeSpeed: number): CarLayoutResult {
     const { samples, trackLength, isStreet, driverLineBias } = this.opts;
     const circuit = { lengthKm: this.opts.circuitLengthKm };
-    const pitLane = isStreet ? 4.85 : 6.4;
+    // Keep pit lane cleanly inside the right pit apron instead of clipping through outer barriers
+    const pitEntryApron = isStreet ? 3.55 : 4.35;
+    const pitLane = isStreet ? 4.35 : 5.45;
     const gridLane = isStreet ? 1.5 : 1.75;
     // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
     const maxPassLane = isStreet ? 3.3 : 4.1;
@@ -119,9 +134,25 @@ export class CarLayout {
       const prog = progs[i];
       let want = 0;
       if (car.inPitLane) {
-        want = pitLane;
+        const rem = Math.max(0, car.pitTimer ?? 0);
+        const init = Math.max(rem, this.pitInitialTimerMap.get(car.driverId) ?? rem, 1);
+        this.pitInitialTimerMap.set(car.driverId, init);
+        const pitU = Math.max(0, Math.min(1, 1 - rem / init));
+        // Smooth 3-stage pit lane trajectory: glide in (0..0.22) -> hold pit box (0.22..0.76) -> rejoin apron (0.76..1)
+        if (pitU < 0.22) {
+          const u = pitU / 0.22;
+          const ease = u * u * (3 - 2 * u);
+          want = pitEntryApron + (pitLane - pitEntryApron) * ease;
+        } else if (pitU > 0.76) {
+          const u = (pitU - 0.76) / 0.24;
+          const ease = u * u * (3 - 2 * u);
+          want = pitLane + (pitEntryApron - pitLane) * ease;
+        } else {
+          want = pitLane;
+        }
         this.activePass.delete(car.driverId);
       } else {
+        this.pitInitialTimerMap.delete(car.driverId);
         const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
         const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
         const ease = merge * merge * (3 - 2 * merge);
@@ -134,6 +165,14 @@ export class CarLayout {
           Math.min(maxPassLane - 0.45, basePose.racingLineLane + personalBias)
         );
         want = gridSide + (racingLine - gridSide) * ease;
+
+        // Anticipate pit entry smoothly in the final sector (84% -> 94% lap) so cars peel off
+        // the racing line toward the pit lane entry instead of diving abruptly across the track!
+        if (car.strategy?.pitRequested && !car.dnf && !car.incident && prog >= 0.84) {
+          const u = Math.max(0, Math.min(1, (prog - 0.84) / 0.1));
+          const pitEase = u * u * (3 - 2 * u);
+          want = want + (pitEntryApron - want) * pitEase;
+        }
 
         // 3-phase F1 overtaking choreography:
         // 1) Pull smoothly out of slipstream (~24 m behind) onto the open side of the track
@@ -249,10 +288,8 @@ export class CarLayout {
       const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
       const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
       const mergeEase = merge * merge * (3 - 2 * merge);
-      const baseLine = car.inPitLane
-        ? pitLane
-        : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
-      const targetLane = car.inPitLane ? pitLane : solved.lanes[i];
+      const baseLine = gridSide + (pose.racingLineLane - gridSide) * mergeEase;
+      const targetLane = car.inPitLane ? traffic[i].lane : solved.lanes[i];
       const targetDev = targetLane - baseLine;
       const prevDev = this.devMap.get(car.driverId) ?? targetDev;
       const prevDevVel = this.devVelMap.get(car.driverId) ?? 0;

@@ -1,3 +1,4 @@
+import type { PassStyle } from '../../../domain/types';
 import type { CarFrame } from '../../../sim/protocol';
 import { stepLateralKinematics } from './carKinematics';
 import { type HighResTrackSample, sampleHighResPose } from './trackSamples';
@@ -22,9 +23,56 @@ export type LayoutCar = Pick<
   | 'passTargetId'
   | 'speedKmh'
 > & {
+  passStyle?: PassStyle;
+  defendingAgainstId?: string;
+  peekTargetId?: string;
   pitTimer?: number;
   strategy?: Pick<CarFrame['strategy'], 'pitRequested'>;
 };
+
+export interface UpcomingCornerInfo {
+  /** Inside side of the upcoming corner: +1 right, -1 left, 0 straight ahead. */
+  insideSide: -1 | 0 | 1;
+  /** Normalized severity (0 straight .. 1 sharp corner). */
+  cornerStrength: number;
+  /** True when approaching a heavy braking zone. */
+  approachingBraking: boolean;
+}
+
+/**
+ * Looks ahead along the 3D track samples (35m..150m) to identify the next corner's inside apex
+ * side and braking intensity so defenders cover the true inside and attackers pick realistic lines.
+ */
+export function sampleUpcomingCorner(
+  samples: HighResTrackSample[],
+  trackLength: number,
+  prog: number
+): UpcomingCornerInfo {
+  const distances = [35, 70, 110, 150];
+  const weights = [1.0, 0.92, 0.75, 0.55];
+  let weightedCurv = 0;
+  let peakAbsCurv = 0;
+  let minSignal = 1;
+
+  for (let i = 0; i < distances.length; i++) {
+    const p = (prog + distances[i] / Math.max(100, trackLength)) % 1;
+    const s = sampleHighResPose(samples, p);
+    const k = s.signedCurvature;
+    weightedCurv += k * weights[i];
+    if (Math.abs(k) > peakAbsCurv) peakAbsCurv = Math.abs(k);
+    if (s.racingLineSignal < minSignal) minSignal = s.racingLineSignal;
+  }
+
+  const cornerStrength = Math.min(1, peakAbsCurv / 0.025);
+  const insideSide: -1 | 0 | 1 =
+    peakAbsCurv < 0.0045 ? 0 : weightedCurv >= 0 ? 1 : -1;
+
+  return {
+    insideSide,
+    cornerStrength,
+    approachingBraking: minSignal < -0.25,
+  };
+}
 
 export interface CarLayoutOptions {
   samples: HighResTrackSample[];
@@ -59,7 +107,12 @@ export class CarLayout {
   private readonly devMap = new Map<string, number>();
   private readonly devVelMap = new Map<string, number>();
   private readonly sideMap = new Map<string, number>();
-  private readonly activePass = new Map<string, { targetId: string; side: number }>();
+  private readonly activePass = new Map<
+    string,
+    { targetId: string; side: -1 | 1; style: PassStyle; insideSide: -1 | 0 | 1 }
+  >();
+  private readonly defendSideMap = new Map<string, { attackerId: string; side: -1 | 1 }>();
+  private readonly peekSideMap = new Map<string, { targetId: string; side: -1 | 1 }>();
   private readonly pitInitialTimerMap = new Map<string, number>();
   private readonly holdMap = new Map<string, number>();
   private readonly idxById = new Map<string, number>();
@@ -84,6 +137,8 @@ export class CarLayout {
     this.devVelMap.clear();
     this.sideMap.clear();
     this.activePass.clear();
+    this.defendSideMap.clear();
+    this.peekSideMap.clear();
     this.pitInitialTimerMap.clear();
     this.holdMap.clear();
   }
@@ -174,10 +229,54 @@ export class CarLayout {
           want = want + (pitEntryApron - want) * pitEase;
         }
 
-        // 3-phase F1 overtaking choreography:
-        // 1) Pull smoothly out of slipstream (~24 m behind) onto the open side of the track
-        // 2) Hold clean parallel wheel-to-wheel lane while surging past
-        // 3) Stay clear until >10 m ahead of the overtaken car before gliding gracefully back to racing line
+        // Clear pit-lane/inactive tactical state
+        const upcoming = sampleUpcomingCorner(samples, trackLength, prog);
+
+        // 1) One-move inside defence: when defending against a close attacker, move decisively
+        // toward the upcoming corner's inside apex (or break the tow subtly on a straight).
+        if (car.defendingAgainstId && !car.passTargetId && !car.dnf && !car.incident) {
+          const attIdx = idxById.get(car.defendingAgainstId);
+          if (
+            attIdx !== undefined &&
+            !cars[attIdx].inPitLane &&
+            !cars[attIdx].dnf &&
+            !cars[attIdx].incident
+          ) {
+            let dsBehind = (prog - progs[attIdx]) * trackLength;
+            if (dsBehind > trackLength / 2) dsBehind -= trackLength;
+            if (dsBehind < -trackLength / 2) dsBehind += trackLength;
+
+            if (dsBehind > 1.8 && dsBehind < 25) {
+              let defState = this.defendSideMap.get(car.driverId);
+              if (!defState || defState.attackerId !== car.defendingAgainstId) {
+                const chosenSide: -1 | 1 =
+                  upcoming.insideSide !== 0
+                    ? upcoming.insideSide
+                    : want >= 0
+                      ? -1
+                      : 1;
+                defState = { attackerId: car.defendingAgainstId, side: chosenSide };
+                this.defendSideMap.set(car.driverId, defState);
+              }
+              const proximity = Math.max(0, Math.min(1, (24 - dsBehind) / 12));
+              const defendEnv = proximity * proximity * (3 - 2 * proximity);
+              const maxDefendLane = Math.min(maxPassLane - 0.55, isStreet ? 1.85 : 2.35);
+              // Stronger inside cover when approaching a corner; subtle tow-break on a pure straight
+              const coverScale = 0.45 + 0.55 * upcoming.cornerStrength;
+              const defendLane = defState.side * maxDefendLane * coverScale;
+              want = want + (defendLane - want) * defendEnv * 0.78;
+            } else if (dsBehind >= 25 || dsBehind < -4) {
+              this.defendSideMap.delete(car.driverId);
+            }
+          } else {
+            this.defendSideMap.delete(car.driverId);
+          }
+        } else {
+          this.defendSideMap.delete(car.driverId);
+        }
+
+        // 2) Context-aware F1 overtaking choreography (STRAIGHT_TOW, DIVEBOMB, OUTSIDE, SWITCHBACK):
+        // Chooses inside/outside relative to the upcoming corner instead of a fixed highway lane-change.
         if (car.passTargetId && !car.dnf && !car.incident) {
           const existing = this.activePass.get(car.driverId);
           if (!existing || existing.targetId !== car.passTargetId) {
@@ -187,12 +286,33 @@ export class CarLayout {
                 ? (this.laneMap.get(car.passTargetId) ??
                     sampleHighResPose(samples, progs[targetIdx]).racingLineLane)
                 : racingLine;
-            const prevSide = this.sideMap.get(car.driverId);
-            // Choose the side with more clear asphalt width relative to the defender
-            const openSide =
-              prevSide ||
-              (targetLane > 0.35 ? -1 : targetLane < -0.35 ? 1 : i % 2 === 0 ? -1 : 1);
-            this.activePass.set(car.driverId, { targetId: car.passTargetId, side: openSide });
+            const style: PassStyle = car.passStyle ?? 'STRAIGHT_TOW';
+            const sepNeeded = CAR_WIDTH_M + 0.95;
+            const hasRoom = (s: -1 | 1) =>
+              Math.abs(targetLane + s * sepNeeded) <= maxPassLane + 0.35;
+            const openSide: -1 | 1 =
+              targetLane > 0.35 ? -1 : targetLane < -0.35 ? 1 : i % 2 === 0 ? -1 : 1;
+
+            let chosenSide: -1 | 1 = openSide;
+            if (upcoming.insideSide !== 0) {
+              const inside = upcoming.insideSide;
+              const outside: -1 | 1 = inside === 1 ? -1 : 1;
+              if (style === 'DIVEBOMB') {
+                chosenSide = hasRoom(inside) ? inside : openSide;
+              } else if (style === 'OUTSIDE' || style === 'SWITCHBACK') {
+                chosenSide = hasRoom(outside) ? outside : openSide;
+              } else {
+                // STRAIGHT_TOW: prefer inside of the next corner if clear, otherwise open side
+                chosenSide = hasRoom(inside) ? inside : openSide;
+              }
+            }
+
+            this.activePass.set(car.driverId, {
+              targetId: car.passTargetId,
+              side: chosenSide,
+              style,
+              insideSide: upcoming.insideSide,
+            });
           }
         }
 
@@ -212,22 +332,43 @@ export class CarLayout {
             if (dsAhead > trackLength / 2) dsAhead -= trackLength;
             if (dsAhead < -trackLength / 2) dsAhead += trackLength;
 
-            // Clear pass state once comfortably ahead (>15.5 m), out of range (>29 m behind), or aborted before pulling alongside
-            if (dsAhead > 29 || dsAhead < -15.5 || (!car.passTargetId && dsAhead > 3.5)) {
+            // Clear pass state once comfortably ahead, out of range, or aborted before pulling alongside
+            if (dsAhead > 28 || dsAhead < -15 || (!car.passTargetId && dsAhead > 3.5)) {
               this.activePass.delete(car.driverId);
             } else {
+              const style = passState.style;
+              // Style-specific pull-out, lateral clearance, and rejoin timing
+              const pullStart =
+                style === 'DIVEBOMB' ? 18.5 : style === 'OUTSIDE' ? 26.5 : style === 'SWITCHBACK' ? 23.5 : 22.5;
+              const pullEnd =
+                style === 'DIVEBOMB' ? 4.5 : style === 'OUTSIDE' ? 7.5 : style === 'SWITCHBACK' ? 6.5 : 5.5;
+              const rejoinStart = style === 'DIVEBOMB' ? -2.0 : style === 'OUTSIDE' ? -3.0 : -2.5;
+              const rejoinEnd = style === 'DIVEBOMB' ? -11.5 : style === 'OUTSIDE' ? -14.5 : -13.5;
+              const clearance =
+                style === 'DIVEBOMB' ? CAR_WIDTH_M + 0.82 : style === 'OUTSIDE' ? CAR_WIDTH_M + 1.15 : CAR_WIDTH_M + 0.98;
+
               let passEnv = 0;
-              if (dsAhead > 6.5) {
-                // Phase 1: unhurried S-curve pull-out from slipstream (29 m -> 6.5 m behind)
-                const u = Math.max(0, Math.min(1, (29 - dsAhead) / 22.5));
+              if (dsAhead > pullEnd) {
+                const span = Math.max(1, pullStart - pullEnd);
+                const u = Math.max(0, Math.min(1, (pullStart - dsAhead) / span));
                 passEnv = u * u * (3 - 2 * u);
-              } else if (dsAhead >= -2.5) {
-                // Phase 2: clean parallel wheel-to-wheel pass with realistic racing room
+              } else if (dsAhead >= rejoinStart) {
                 passEnv = 1.0;
               } else {
-                // Phase 3: hold passing lane well clear of rival's nose before gliding gently back (-2.5 m -> -15.5 m)
-                const u = Math.max(0, Math.min(1, (15.5 + dsAhead) / 13.0));
+                const span = Math.max(1, Math.abs(rejoinEnd - rejoinStart));
+                const u = Math.max(0, Math.min(1, (Math.abs(rejoinEnd) + dsAhead) / span));
                 passEnv = u * u * (3 - 2 * u);
+              }
+
+              // Switchback: approaches on the outside, then cuts across to the inside exit line once closing
+              let effectiveSide: -1 | 1 = passState.side;
+              if (
+                style === 'SWITCHBACK' &&
+                passState.insideSide !== 0 &&
+                dsAhead < 5.5 &&
+                dsAhead > -8
+              ) {
+                effectiveSide = passState.insideSide;
               }
 
               const defenderLane =
@@ -235,12 +376,56 @@ export class CarLayout {
                 sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
               const passLane = Math.max(
                 -maxPassLane,
-                Math.min(maxPassLane, defenderLane + passState.side * (CAR_WIDTH_M + 1.05))
+                Math.min(maxPassLane, defenderLane + effectiveSide * clearance)
               );
               want = want + (passLane - want) * passEnv;
-              this.sideMap.set(car.driverId, passState.side);
+              this.sideMap.set(car.driverId, effectiveSide);
             }
           }
+        } else if (car.peekTargetId && !car.dnf && !car.incident) {
+          // 3) Blocked slipstream peek/feint: briefly show half a car width to pressure the defender
+          const targetIdx = idxById.get(car.peekTargetId);
+          if (
+            targetIdx !== undefined &&
+            !cars[targetIdx].inPitLane &&
+            !cars[targetIdx].dnf &&
+            !cars[targetIdx].incident
+          ) {
+            let dsAhead = (progs[targetIdx] - prog) * trackLength;
+            if (dsAhead > trackLength / 2) dsAhead -= trackLength;
+            if (dsAhead < -trackLength / 2) dsAhead += trackLength;
+
+            if (dsAhead >= 5.5 && dsAhead <= 22) {
+              let peekState = this.peekSideMap.get(car.driverId);
+              if (!peekState || peekState.targetId !== car.peekTargetId) {
+                const defenderLane =
+                  this.laneMap.get(car.peekTargetId) ??
+                  sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
+                const openSide: -1 | 1 = defenderLane > 0.25 ? -1 : 1;
+                const preferredSide: -1 | 1 =
+                  upcoming.insideSide !== 0 &&
+                  Math.abs(defenderLane + upcoming.insideSide * (CAR_WIDTH_M * 0.8)) <= maxPassLane
+                    ? upcoming.insideSide
+                    : openSide;
+                peekState = { targetId: car.peekTargetId, side: preferredSide };
+                this.peekSideMap.set(car.driverId, peekState);
+              }
+              const defenderLane =
+                this.laneMap.get(car.peekTargetId) ??
+                sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
+              const peekLane = Math.max(
+                -maxPassLane,
+                Math.min(maxPassLane, defenderLane + peekState.side * (CAR_WIDTH_M * 0.72))
+              );
+              want = peekLane;
+            } else {
+              this.peekSideMap.delete(car.driverId);
+            }
+          } else {
+            this.peekSideMap.delete(car.driverId);
+          }
+        } else {
+          this.peekSideMap.delete(car.driverId);
         }
       }
 

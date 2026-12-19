@@ -76,6 +76,11 @@ describe('realistic F1 collisions, damage & incidents', () => {
     let enteredPit = false;
     let initialPitTimer = 0;
     for (let i = 0; i < 600; i++) {
+      // Keep green flag so an unrelated Lap-1 Safety Car does not discount pit-lane loss time
+      if (!enteredPit && state.flag !== 'GREEN') {
+        state.flag = 'GREEN';
+        state.scLapsRemaining = 0;
+      }
       stepRaceSimulation(state, 0.1, rng);
       if (car.inPitLane && !enteredPit) {
         enteredPit = true;

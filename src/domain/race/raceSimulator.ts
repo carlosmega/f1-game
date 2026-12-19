@@ -16,6 +16,7 @@ import type {
   CircuitDefinition,
   DifficultyLevel,
   DriverStrategyCommand,
+  PassStyle,
   PitExitProjection,
   RaceEventLog,
   RaceFormat,
@@ -43,6 +44,13 @@ const PULL_OUT_GAP_M = 7;
 
 /** Within this many metres an attacker and its target count as side by side. */
 const ALONGSIDE_M = 12;
+/** Longitudinal distance within which a defender actively covers the inside line approaching a corner. */
+const DEFEND_RANGE_M = 24;
+/** Duration (s) of a blocked car's peek/feint before tucking back into the slipstream. */
+const PEEK_DURATION_MIN = 1.25;
+const PEEK_DURATION_MAX = 2.05;
+/** Minimum cooldown (s) between consecutive peeks by the same car. */
+const PEEK_COOLDOWN_SEC = 3.2;
 
 /** True while `car` is attacking, or being attacked by, a car right alongside it. */
 function isInWheelToWheelFight(ordered: CarState[], car: CarState, worldLenM: number): boolean {
@@ -785,23 +793,56 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       }
     }
 
-    // Overtaking / Blocking & Realistic Wheel-to-Wheel Collision Risk
+    // Overtaking / Blocking & Realistic Wheel-to-Wheel Duel Dynamics
     let hadIncidentThisTick = false;
     let towFactor = 1.0;
 
-    // Slight compromised-line drag when defending wheel-to-wheel against a committed attacker right alongside
+    const lookaheadPoint = getTrackPointAt(circuit, (car.lapProgress + 0.025) % 1);
+    const approachingCorner = lookaheadPoint.curvature > 0.28 && point.curvature < 0.26;
+    const inCorner = point.curvature >= 0.25;
+
+    // Active one-move defence & asymmetric wheel-to-wheel cornering drag
+    car.defendingAgainstId = undefined;
     if (car.position < ordered.length && state.flag === 'GREEN' && !car.incident) {
       const behind = ordered[car.position];
-      if (behind && behind.passTargetId === car.driverId && !behind.inPitLane && !behind.dnf) {
+      if (behind && !behind.inPitLane && !behind.dnf && !behind.incident) {
         const behindGapM = (car.totalProgress - behind.totalProgress) * worldLenM;
-        if (behindGapM > -1.5 && behindGapM < 5.5) {
-          towFactor = 0.985;
+        const isDefendingSwap =
+          car.isPlayer && behind.isPlayer && car.strategy.teamOrder === 'SWAP';
+
+        if (
+          !isDefendingSwap &&
+          car.strategy.overtakeMode !== 'CAREFUL' &&
+          behindGapM > -1.5 &&
+          behindGapM < DEFEND_RANGE_M &&
+          (behind.passTargetId === car.driverId ||
+            behind.peekTargetId === car.driverId ||
+            (approachingCorner && behindGapM < 18))
+        ) {
+          car.defendingAgainstId = behind.driverId;
+        }
+
+        if (behind.passTargetId === car.driverId && behindGapM > -1.5 && behindGapM < 6.5) {
+          // Asymmetric cornering: defending tight inside loses slightly more mid-corner speed,
+          // whereas defending on the outside against an inside divebomb preserves exit momentum.
+          if (inCorner && behind.passStyle === 'OUTSIDE') {
+            towFactor = 0.982;
+          } else if (inCorner && behind.passStyle === 'DIVEBOMB') {
+            towFactor = 0.996;
+          } else {
+            towFactor = 0.988;
+          }
           progressDelta *= towFactor;
         }
       }
     }
 
-    if (car.position === 1 || state.flag !== 'GREEN' || car.incident) car.passTargetId = undefined;
+    if (car.position === 1 || state.flag !== 'GREEN' || car.incident) {
+      car.passTargetId = undefined;
+      car.passStyle = undefined;
+      car.peekTargetId = undefined;
+      car.peekTimer = undefined;
+    }
     if (car.position > 1 && state.flag === 'GREEN' && !car.incident) {
       const ahead = ordered[car.position - 2];
       if (!ahead.inPitLane && !ahead.finished && !ahead.dnf) {
@@ -809,27 +850,104 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           MIN_FOLLOW_M_START +
           (MIN_FOLLOW_M - MIN_FOLLOW_M_START) * Math.min(1, Math.max(0, (sinceStartSec - 10) / 15));
         const minFollowProgress = followM / worldLenM;
-        if (car.passTargetId && car.passTargetId !== ahead.driverId) car.passTargetId = undefined;
+        if (car.passTargetId && car.passTargetId !== ahead.driverId) {
+          car.passTargetId = undefined;
+          car.passStyle = undefined;
+        }
         if (car.passTargetId) {
           car.passTimer = (car.passTimer ?? 0) + dtSec;
-          if (car.passTimer > PASS_MAX_SEC) car.passTargetId = undefined;
+          if (car.passTimer > PASS_MAX_SEC) {
+            car.passTargetId = undefined;
+            car.passStyle = undefined;
+          }
         }
         const committed = car.passTargetId === ahead.driverId;
         const gapMPre = (ahead.totalProgress - car.totalProgress) * worldLenM;
 
-        // Committed overtaker receives a realistic slipstream tow / exit-traction surge so passes
-        // complete decisively instead of hovering indefinitely side-by-side.
-        if (committed && gapMPre > -6 && gapMPre < 22) {
-          const baseSurge = point.isStraight ? 0.05 : 0.036;
+        // Tick down active peek/feint timer and clear when expired or out of range
+        if (car.peekTargetId) {
+          car.peekTimer = (car.peekTimer ?? 0) - dtSec;
+          if (
+            committed ||
+            car.peekTargetId !== ahead.driverId ||
+            car.peekTimer <= 0 ||
+            gapMPre > followM + 8
+          ) {
+            car.peekTargetId = undefined;
+            car.peekTimer = undefined;
+          }
+        }
+
+        // Progressive slipstream tow on straights while reeling in the car ahead before committing
+        if (!committed && point.isStraight && gapMPre > followM && gapMPre < 30) {
+          const towProximity = 1 - (gapMPre - followM) / (30 - followM);
+          const slipstreamBoost = 0.008 + 0.014 * towProximity;
+          towFactor = 1 + slipstreamBoost;
+          progressDelta *= towFactor;
+        }
+
+        // Phase- and style-dependent wheel-to-wheel speed profile (no flat arcade nitro)
+        if (committed && gapMPre > -6 && gapMPre < 24) {
+          const t = car.passTimer ?? 0;
+          const style: PassStyle = car.passStyle ?? 'STRAIGHT_TOW';
+          let duelDelta = 0.02;
+
+          if (t < PULL_OUT_SEC) {
+            // Pull-out phase: gentle tow momentum as the attacker steps out of the draft
+            duelDelta = point.isStraight ? 0.022 : 0.016;
+          } else if (style === 'DIVEBOMB') {
+            // Brakes later into corner entry, slightly compromised apex, then consolidates on exit
+            if (approachingCorner) {
+              duelDelta = 0.032;
+            } else if (inCorner && gapMPre > -1.5) {
+              duelDelta = -0.005;
+            } else {
+              duelDelta = 0.02;
+            }
+          } else if (style === 'OUTSIDE') {
+            // Carries higher minimum speed around the outside arc of the corner
+            duelDelta = inCorner ? 0.028 : 0.019;
+          } else if (style === 'SWITCHBACK') {
+            // Holds back fractionally before apex to square off the exit with superior traction
+            if (t < 1.35 && (approachingCorner || inCorner)) {
+              duelDelta = -0.004;
+            } else if (!inCorner) {
+              duelDelta = 0.036;
+            } else {
+              duelDelta = 0.014;
+            }
+          } else {
+            // STRAIGHT_TOW: strongest while closing in the draft, tapers once alongside out of the slipstream
+            duelDelta = gapMPre > 4 ? 0.028 : 0.019;
+          }
+
           const aeroSurge =
-            step.overrideActive ? 0.024 : step.activeAero === 'X' && point.isStraight ? 0.015 : 0;
-          towFactor = 1 + baseSurge + aeroSurge;
+            step.overrideActive ? 0.022 : step.activeAero === 'X' && point.isStraight ? 0.012 : 0;
+          towFactor = 1 + duelDelta + aeroSurge;
           progressDelta *= towFactor;
         }
 
         if (committed && (car.passTimer ?? 0) < PULL_OUT_SEC) {
           const pullOutLimit = ahead.totalProgress - PULL_OUT_GAP_M / worldLenM - car.totalProgress;
-          if (progressDelta > pullOutLimit) progressDelta = Math.max(progressDelta * 0.9, Math.min(progressDelta, pullOutLimit));
+          if (progressDelta > pullOutLimit) {
+            progressDelta = Math.max(progressDelta * 0.9, Math.min(progressDelta, pullOutLimit));
+          }
+        }
+
+        // Defender fightback: if an attacker stalls behind an actively defending rival without pace edge, abort
+        if (
+          committed &&
+          (car.passTimer ?? 0) > 3.6 &&
+          gapMPre > 2.2 &&
+          ahead.defendingAgainstId === car.driverId &&
+          car.speedKmh <= ahead.speedKmh + 4 &&
+          !step.overrideActive
+        ) {
+          const abortChance = 1 - Math.pow(1 - 0.06, Math.max(0.02, dtSec) / 0.05);
+          if (rng.next() < abortChance) {
+            car.passTargetId = undefined;
+            car.passStyle = undefined;
+          }
         }
 
         const isTeamSwapPass =
@@ -866,11 +984,53 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
               progressDelta * 0.8,
               Math.min(progressDelta, ahead.totalProgress - minFollowProgress - car.totalProgress)
             );
+            // Blocked close behind on a straight or into braking: occasionally peek/feint alongside
+            if (
+              !isTeamSwapPass &&
+              attMode !== 'CAREFUL' &&
+              (point.isStraight || approachingCorner) &&
+              gapMPre < followM + 5.5 &&
+              !car.peekTargetId &&
+              state.elapsedTime >= (car.peekCooldownUntil ?? 0)
+            ) {
+              const peekRate = attMode === 'AGGRESSIVE' ? 0.18 : 0.11;
+              const peekChance = 1 - Math.pow(1 - peekRate, Math.max(0.02, dtSec) / 0.05);
+              if (rng.next() < peekChance) {
+                car.peekTargetId = ahead.driverId;
+                car.peekTimer =
+                  PEEK_DURATION_MIN + rng.next() * (PEEK_DURATION_MAX - PEEK_DURATION_MIN);
+                car.peekCooldownUntil = state.elapsedTime + car.peekTimer + PEEK_COOLDOWN_SEC;
+              }
+            }
           } else {
             car.passTargetId = ahead.driverId;
             car.passTimer = 0;
-            // Immediate tow momentum kick as driver pulls out of the slipstream
-            const kick = point.isStraight ? 1.045 : 1.032;
+            car.peekTargetId = undefined;
+            car.peekTimer = undefined;
+
+            // Choose tactical overtake style based on track context and defender positioning
+            let chosenStyle: PassStyle;
+            if (isTeamSwapPass) {
+              chosenStyle = 'STRAIGHT_TOW';
+            } else if (approachingCorner) {
+              if (ahead.defendingAgainstId === car.driverId) {
+                chosenStyle = rng.next() < 0.55 ? 'OUTSIDE' : 'SWITCHBACK';
+              } else {
+                chosenStyle =
+                  attMode === 'AGGRESSIVE' || rng.next() < 0.62 ? 'DIVEBOMB' : 'OUTSIDE';
+              }
+            } else if (inCorner) {
+              chosenStyle =
+                ahead.defendingAgainstId === car.driverId || rng.next() < 0.5
+                  ? 'SWITCHBACK'
+                  : 'OUTSIDE';
+            } else {
+              chosenStyle = 'STRAIGHT_TOW';
+            }
+            car.passStyle = chosenStyle;
+
+            // Subtle pull-out momentum instead of an arcade nitro leap
+            const kick = point.isStraight ? 1.022 : 1.015;
             towFactor = kick;
             progressDelta *= kick;
           }
@@ -924,6 +1084,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             car.tyreWear = Math.min(100, car.tyreMechanicalDeg + car.tyreThermalDeg);
             car.incidentCooldownUntil = state.elapsedTime + INCIDENT_COOLDOWN_SEC;
             car.passTargetId = undefined;
+            car.passStyle = undefined;
+            car.peekTargetId = undefined;
             if (contact.attackerDnf) {
               car.dnf = true;
               activeDnfCount++;
@@ -936,6 +1098,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
               ahead.tyreWear = Math.min(100, ahead.tyreMechanicalDeg + ahead.tyreThermalDeg);
               ahead.incidentCooldownUntil = state.elapsedTime + INCIDENT_COOLDOWN_SEC;
               ahead.passTargetId = undefined;
+              ahead.passStyle = undefined;
+              ahead.defendingAgainstId = undefined;
               if (contact.defenderDnf) {
                 ahead.dnf = true;
                 activeDnfCount++;

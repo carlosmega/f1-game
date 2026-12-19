@@ -58,12 +58,24 @@ export interface CarIncident {
   otherCode?: string;
 }
 
+export type PassStyle = 'STRAIGHT_TOW' | 'DIVEBOMB' | 'OUTSIDE' | 'SWITCHBACK';
+
 export interface CarState {
   driverId: string;
   /** Driver this car is committed to overtaking (move in progress), if any. */
   passTargetId?: string;
   /** Seconds the current overtake has been in progress. */
   passTimer?: number;
+  /** Tactical overtake manoeuvre style chosen when committing to a pass. */
+  passStyle?: PassStyle;
+  /** Driver this car is actively covering the inside line against ("one-move" defence). */
+  defendingAgainstId?: string;
+  /** Driver ahead that this blocked trailing car is briefly peeking/feinting alongside. */
+  peekTargetId?: string;
+  /** Remaining seconds of the current peek/feint before tucking back into the slipstream. */
+  peekTimer?: number;
+  /** Race elapsedTime (s) until this car may initiate another peek/feint. */
+  peekCooldownUntil?: number;
   /** Standing start: seconds from lights out until this car moves. */
   reactionSec?: number;
   /** Standing start: launch quality (1 = clean, < 0.8 = wheelspin). */

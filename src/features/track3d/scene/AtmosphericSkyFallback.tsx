@@ -4,11 +4,32 @@ import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { SimWorkerClient } from '../../../sim/simClient';
 
-/** Lightweight procedural sky fallback (used in Eco mode or before HDRI finishes loading) */
-/** Sky colours per style: [top, horizon] for dry / damp / wet. */
+/**
+ * High-contrast GP afternoon sky dome + zero-download procedural IBL environment map.
+ * Bakes a 360° outdoor reflection dome in ~2 ms on GPU (0 KB network cost) so metallic paint,
+ * carbon fiber, visors, rims and wet tarmac catch realistic sun & sky-horizon reflections even
+ * in STANDARD / mobile mode without downloading the 1.4 MB HDRI.
+ */
+
+/** Shared directional sun vector (late-afternoon ~31° elevation for sculpted shadows & highlights). */
+export const GP_SUN_OFFSET = [78, 56, 48] as const;
+
+const SUN_DIR_NORM = new THREE.Vector3(GP_SUN_OFFSET[0], GP_SUN_OFFSET[1], GP_SUN_OFFSET[2]).normalize();
+
+/** Sky colours per style: [top, horizon, sunGlow] for dry / damp / wet. */
 const SKY = {
-  real: { top: ['#194980', '#2d4057', '#1c2635'], horizon: ['#a3c8e2', '#677c94', '#425164'], ground: '#273b2c' },
-  clean: { top: ['#5fb4ea', '#8ea6c2', '#7d8ea3'], horizon: ['#e3f3fb', '#c9d5e1', '#b3bfcc'], ground: '#9fd49a' },
+  real: {
+    top: ['#123d73', '#2b3f56', '#1b2433'],
+    horizon: ['#c8ddf0', '#7c90a6', '#465466'],
+    sunGlow: ['#ffe7bd', '#cfd8e3', '#718096'],
+    ground: '#263829',
+  },
+  clean: {
+    top: ['#5fb4ea', '#8ea6c2', '#7d8ea3'],
+    horizon: ['#e3f3fb', '#c9d5e1', '#b3bfcc'],
+    sunGlow: ['#fff8e6', '#e2e8f0', '#cbd5e1'],
+    ground: '#9fd49a',
+  },
 } as const;
 
 export function AtmosphericSkyFallback({
@@ -24,12 +45,16 @@ export function AtmosphericSkyFallback({
     () => ({
       uTopColor: { value: new THREE.Color(sky.top[0]) },
       uHorizonColor: { value: new THREE.Color(sky.horizon[0]) },
+      uSunGlowColor: { value: new THREE.Color(sky.sunGlow[0]) },
       uGroundColor: { value: new THREE.Color(sky.ground) },
+      uSunDir: { value: SUN_DIR_NORM.clone() },
+      uSunStrength: { value: clean ? 0.35 : 1.0 },
     }),
-    [sky]
+    [sky, clean]
   );
   const targetTop = useMemo(() => new THREE.Color(), []);
   const targetHorizon = useMemo(() => new THREE.Color(), []);
+  const targetGlow = useMemo(() => new THREE.Color(), []);
 
   useFrame((_, delta) => {
     if (!matRef.current) return;
@@ -37,15 +62,20 @@ export function AtmosphericSkyFallback({
     const idx = w > 0.5 ? 2 : w > 0.16 ? 1 : 0;
     targetTop.set(sky.top[idx]);
     targetHorizon.set(sky.horizon[idx]);
+    targetGlow.set(sky.sunGlow[idx]);
     const step = Math.min(1, delta * 1.2);
     matRef.current.uniforms.uTopColor.value.lerp(targetTop, step);
     matRef.current.uniforms.uHorizonColor.value.lerp(targetHorizon, step);
+    matRef.current.uniforms.uSunGlowColor.value.lerp(targetGlow, step);
+    const targetSunStrength = (clean ? 0.35 : 1.0) * Math.max(0.08, 1 - w * 1.35);
+    matRef.current.uniforms.uSunStrength.value +=
+      (targetSunStrength - matRef.current.uniforms.uSunStrength.value) * step;
   });
 
   return (
     <>
       <mesh scale={[2200, 2200, 2200]}>
-        <sphereGeometry args={[1, 24, 16]} />
+        <sphereGeometry args={[1, 28, 18]} />
         <shaderMaterial
           ref={matRef}
           side={THREE.BackSide}
@@ -62,27 +92,83 @@ export function AtmosphericSkyFallback({
           fragmentShader={`
             uniform vec3 uTopColor;
             uniform vec3 uHorizonColor;
+            uniform vec3 uSunGlowColor;
             uniform vec3 uGroundColor;
+            uniform vec3 uSunDir;
+            uniform float uSunStrength;
             varying vec3 vWorldPos;
             void main() {
-              float h = vWorldPos.y;
+              vec3 dir = normalize(vWorldPos);
+              float h = dir.y;
               vec3 col = h >= 0.0
-                ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.52))
-                : mix(uHorizonColor, uGroundColor, clamp(-h * 3.0, 0.0, 1.0));
+                ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.54))
+                : mix(uHorizonColor, uGroundColor, clamp(-h * 3.2, 0.0, 1.0));
+              // Warm afternoon atmospheric scatter + crisp solar aureole
+              float sunDot = max(0.0, dot(dir, normalize(uSunDir)));
+              float mieHalo = pow(sunDot, 7.0) * 0.36 * uSunStrength;
+              float sunCore = smoothstep(0.9965, 0.9994, sunDot) * 1.15 * uSunStrength;
+              float horizonWarm = pow(1.0 - abs(h), 5.0) * pow(sunDot, 2.0) * 0.24 * uSunStrength;
+              col += uSunGlowColor * (mieHalo + sunCore + horizonWarm);
               gl_FragColor = vec4(col, 1.0);
             }
           `}
         />
       </mesh>
-      <Environment resolution={128} frames={1}>
-        <Lightformer form="circle" intensity={3.5} color="#fff7ed" position={[18, 28, 16]} scale={16} />
+
+      {/* Complete 360° GP Outdoor IBL Reflection Dome (0 KB download, ~2 ms one-shot bake) */}
+      <Environment resolution={256} frames={1}>
+        {/* Zenith sky hemisphere fill */}
         <Lightformer
           form="ring"
-          intensity={1.9}
-          color="#bae6fd"
-          position={[0, 18, 0]}
+          intensity={clean ? 1.8 : 2.2}
+          color="#7cc4fa"
+          position={[0, 26, 0]}
           rotation={[Math.PI / 2, 0, 0]}
-          scale={26}
+          scale={56}
+        />
+        {/* Crisp afternoon sun specular hotspot aligned with directional light */}
+        <Lightformer
+          form="circle"
+          intensity={clean ? 3.0 : 8.5}
+          color="#fff1d6"
+          position={[38, 27, 23]}
+          scale={11}
+        />
+        {/* Warm sun-side sky bounce strip for sleek car bodywork clearcoat reflections */}
+        <Lightformer
+          form="rect"
+          intensity={clean ? 1.5 : 2.6}
+          color="#fde8c8"
+          position={[32, 9, 18]}
+          rotation={[0, -Math.PI * 0.35, 0]}
+          scale={[46, 12, 1]}
+        />
+        {/* Cool opposite-horizon sky reflection strip (gives two-tone metallic contrast on F1 sidepods) */}
+        <Lightformer
+          form="rect"
+          intensity={clean ? 1.4 : 2.1}
+          color="#a8d5f7"
+          position={[-32, 10, -18]}
+          rotation={[0, Math.PI * 0.65, 0]}
+          scale={[52, 14, 1]}
+        />
+        {/* Subtle left/right horizon sky continuity */}
+        <Lightformer
+          form="rect"
+          intensity={clean ? 1.2 : 1.5}
+          color="#d4e6f5"
+          position={[-20, 8, 32]}
+          rotation={[0, Math.PI * 0.15, 0]}
+          scale={[44, 10, 1]}
+        />
+        {/* Realistic dark tarmac/turf ground reflection underneath so bottom bevels don't reflect black void */}
+        <Lightformer
+          form="rect"
+          intensity={clean ? 1.0 : 0.75}
+          color={clean ? '#8fc98b' : '#2f3c31'}
+          position={[0, -14, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          scale={[70, 70, 1]}
         />
       </Environment>
     </>

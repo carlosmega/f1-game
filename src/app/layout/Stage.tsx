@@ -23,9 +23,10 @@ import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { ui, useUiStore } from '../stores/uiStore';
 
-const CAM_ORDER = ['TV_HELI', 'CHASE', 'ONBOARD', 'OVERVIEW'] as const;
+const CAM_ORDER = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD', 'OVERVIEW'] as const;
 const CAM_SHORT: Record<(typeof CAM_ORDER)[number], string> = {
   TV_HELI: 'TV Heli',
+  TV_TRACKSIDE: 'F1 TV',
   CHASE: 'Chase',
   ONBOARD: 'T-Cam',
   OVERVIEW: 'Aérea',

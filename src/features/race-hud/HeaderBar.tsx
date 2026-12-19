@@ -229,6 +229,7 @@ export function HeaderBar({
                 onChange={(e) => onChangeCamera(e.target.value as AppSettings['cameraMode'])}
               >
                 <option value="TV_HELI">TV Heli</option>
+                <option value="TV_TRACKSIDE">F1 TV (Pista)</option>
                 <option value="CHASE">Chase</option>
                 <option value="ONBOARD">T-Cam</option>
                 <option value="OVERVIEW">Aérea</option>
@@ -383,6 +384,7 @@ export function HeaderBar({
                     onChange={(e) => onChangeCamera(e.target.value as AppSettings['cameraMode'])}
                   >
                     <option value="TV_HELI">TV Heli</option>
+                <option value="TV_TRACKSIDE">F1 TV (Pista)</option>
                     <option value="CHASE">Chase</option>
                     <option value="ONBOARD">T-Cam</option>
                     <option value="OVERVIEW">Aérea</option>

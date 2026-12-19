@@ -10,15 +10,16 @@ import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { renderHoldMetres } from '../geometry/renderHold';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
+import { buildTracksideCameras, selectTracksideCamera } from '../geometry/tracksideCameras';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
-import { AtmosphericSkyFallback } from './AtmosphericSkyFallback';
+import { AtmosphericSkyFallback, GP_SUN_OFFSET } from './AtmosphericSkyFallback';
 
 /**
- * Broadcast Camera, Photographic 360-degree HDRI Sky & Dynamic Tracking Sun Shadow Camera Rig.
+ * Broadcast Camera, Photographic 360-degree HDRI / Procedural IBL Sky & Dynamic Tracking Sun Shadow Camera Rig.
  * Keeps a tight shadow frustum (±44–64 m depending on quality) centered on the focused car.
  */
-/** Key-light strength; fill (ambient/hemisphere) was lowered with it so the sun reads as directional. */
-const SUN_INTENSITY = 3.0;
+/** Key-light strength; late-afternoon angle + calibrated fill gives crisp long shadows & metallic depth. */
+const SUN_INTENSITY = 3.35;
 
 export function BroadcastCameraAndAtmosphere({
   simClient,
@@ -65,11 +66,17 @@ export function BroadcastCameraAndAtmosphere({
   const smoothChaseYaw = useRef<number | null>(null);
   const smoothCamRoll = useRef(0);
   const smoothCamLane = useRef<number | null>(null);
+  const activeStationIdxRef = useRef<number | null>(null);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
   const isStreet = useMemo(
     () => Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit),
     [circuit.id]
+  );
+
+  const tracksideStations = useMemo(
+    () => buildTracksideCameras(samples, isStreet),
+    [samples, isStreet]
   );
 
   const trackLength = useMemo(() => {
@@ -107,12 +114,14 @@ export function BroadcastCameraAndAtmosphere({
     theatre.playGridSweep();
     smoothChaseYaw.current = null;
     smoothCamLane.current = null;
+    activeStationIdxRef.current = null;
   }, [circuit.id, theatre]);
 
   useEffect(() => {
     followingMode.current = null; // re-anchor (glide) when the followed car or mode changes
     smoothChaseYaw.current = null;
     smoothCamLane.current = null;
+    activeStationIdxRef.current = null;
     invalidate();
   }, [cameraMode, selectedDriverId, invalidate]);
 
@@ -178,7 +187,11 @@ export function BroadcastCameraAndAtmosphere({
     if (dirLightRef.current && sunTargetRef.current) {
       sunTargetRef.current.position.set(sx, sy, sz);
       sunTargetRef.current.updateMatrixWorld();
-      dirLightRef.current.position.set(sx + 58, sy + 86, sz + 44);
+      dirLightRef.current.position.set(
+        sx + GP_SUN_OFFSET[0],
+        sy + GP_SUN_OFFSET[1],
+        sz + GP_SUN_OFFSET[2]
+      );
     }
 
     if (selected.inPitLane && !wasInPitRef.current) {
@@ -204,12 +217,31 @@ export function BroadcastCameraAndAtmosphere({
     const chaseYaw = smoothChaseYaw.current;
 
     let targetRoll = 0;
+    let tracksideFov: number | null = null;
+    let didTracksideCut = false;
 
-    if (mode === 'OVERVIEW') {
+    if (mode === 'TV_TRACKSIDE' && tracksideStations.length > 0) {
+      const station = selectTracksideCamera(
+        tracksideStations,
+        camProg,
+        activeStationIdxRef.current
+      );
+      if (station) {
+        didTracksideCut = activeStationIdxRef.current !== station.index;
+        activeStationIdxRef.current = station.index;
+        targetPos.set(station.x, station.y, station.z);
+        lookAtPos.set(sx, sy + 0.72, sz);
+        // Gentle broadcast telephoto lens: tight on approach, opens smoothly as car sweeps close past the tripod
+        const distToCar = Math.hypot(station.x - sx, station.y - sy, station.z - sz);
+        const closeOpen = Math.min(11, 240 / Math.max(18, distToCar));
+        tracksideFov = Math.max(22, Math.min(42, station.baseFov + closeOpen));
+      }
+    } else if (mode === 'OVERVIEW') {
       targetPos.set(Math.sin(rigVal.sweepAngle) * 95, 360 + rigVal.heightBoost, 300 * zoom);
       lookAtPos.set(0, 0, 0);
     } else if (mode === 'CHASE') {
-      const dist = (7.5 + speedNorm * 0.75) * zoom;
+      // Keep distance steady so car acceleration and braking feel 100% natural and uniform
+      const dist = 7.8 * zoom;
       const slopeLift = Math.sin(pose.slopePitch);
       // Low-slung cinematic chase position using slightly trailing chaseYaw
       targetPos.set(
@@ -263,7 +295,17 @@ export function BroadcastCameraAndAtmosphere({
     const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 8.5 : 7.5;
     const k = 1 - Math.exp(-Math.min(delta, 0.1) * baseRate * speedBoost);
 
-    if (mode === 'OVERVIEW') {
+    if (mode === 'TV_TRACKSIDE' && tracksideFov !== null) {
+      followingMode.current = null;
+      // Fixed tripod: instant clean broadcast cut to new gantry, then silky telephoto pan on the car
+      camera.position.copy(targetPos);
+      if (didTracksideCut) {
+        smoothLookAt.copy(lookAtPos);
+      } else {
+        const panK = 1 - Math.exp(-Math.min(delta, 0.1) * 16 * Math.min(2.5, speedBoost));
+        smoothLookAt.lerp(lookAtPos, panK);
+      }
+    } else if (mode === 'OVERVIEW') {
       followingMode.current = null;
       camera.position.lerp(targetPos, k);
       smoothLookAt.lerp(lookAtPos, k);
@@ -283,37 +325,42 @@ export function BroadcastCameraAndAtmosphere({
     camera.lookAt(smoothLookAt);
     const rollK = 1 - Math.exp(-Math.min(delta, 0.1) * 5.5);
     smoothCamRoll.current += (targetRoll - smoothCamRoll.current) * rollK;
-    camera.rotation.z += pitVal.dutchRoll + smoothCamRoll.current;
+    camera.rotation.z += (mode === 'TV_TRACKSIDE' ? 0 : pitVal.dutchRoll) + smoothCamRoll.current;
 
     if (camera instanceof THREE.PerspectiveCamera) {
       // Portrait phones have narrow horizontal framing at 45° vertical FOV; boost FOV gently so the full track fits!
       const portraitBoost = camera.aspect < 0.85 ? Math.min(16, (0.85 - camera.aspect) * 38) : 0;
       const targetFov =
-        (mode === 'ONBOARD'
-          ? 55 + speedNorm * 9
-          : mode === 'CHASE'
-            ? 43 + speedNorm * 10
-            : rigVal.fov) + portraitBoost;
-      if (Math.abs(camera.fov - targetFov) > 0.08) {
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-Math.min(delta, 0.1) * 4.5));
+        mode === 'TV_TRACKSIDE' && tracksideFov !== null
+          ? tracksideFov + portraitBoost * 0.72
+          : (mode === 'ONBOARD'
+              ? 56 + speedNorm * 3.5
+              : mode === 'CHASE'
+                ? 46 + speedNorm * 3.5
+                : rigVal.fov) + portraitBoost;
+      if (didTracksideCut) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      } else if (Math.abs(camera.fov - targetFov) > 0.08) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-Math.min(delta, 0.1) * 4.2));
         camera.updateProjectionMatrix();
       }
     }
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = (clean ? 2.4 : SUN_INTENSITY) - wetness * 1.6;
+      dirLightRef.current.intensity = (clean ? 2.4 : SUN_INTENSITY) - wetness * 1.85;
     }
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
-      scene.environmentIntensity = 1.05 - wetness * 0.35;
+      scene.environmentIntensity = (clean ? 0.95 : 1.28) - wetness * 0.42;
     }
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = clean
         ? wetness > 0.5 ? '#b3bfcc' : wetness > 0.16 ? '#c9d5e1' : '#dcedf6'
-        : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#b6cde0';
+        : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#c4d7e8';
       scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
-      const targetDensity = 0.00038 + wetness * 0.0019;
+      const targetDensity = 0.00036 + wetness * 0.0019;
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }
 
@@ -334,7 +381,7 @@ export function BroadcastCameraAndAtmosphere({
             <Environment
               files="/hdri/gp_daylight_1k.hdr"
               background
-              environmentIntensity={1.05}
+              environmentIntensity={1.15}
             />
           </Suspense>
         </SilentPropBoundary>
@@ -342,15 +389,15 @@ export function BroadcastCameraAndAtmosphere({
         <AtmosphericSkyFallback simClient={simClient} clean={clean} />
       )}
 
-      <fogExp2 attach="fog" args={['#b6cde0', 0.00044]} />
+      <fogExp2 attach="fog" args={['#c4d7e8', 0.0004]} />
       <object3D ref={sunTargetRef} />
 
-      <ambientLight intensity={clean ? 0.45 : 0.2} color="#dbeafe" />
+      <ambientLight intensity={clean ? 0.45 : 0.14} color="#dbeafe" />
       <directionalLight
         ref={dirLightRef}
-        position={[58, 86, 44]}
+        position={[GP_SUN_OFFSET[0], GP_SUN_OFFSET[1], GP_SUN_OFFSET[2]]}
         intensity={SUN_INTENSITY}
-        color="#fff6e5"
+        color="#ffeed4"
         castShadow={shadowsEnabled}
         shadow-mapSize={[shadowMapSize, shadowMapSize]}
         shadow-camera-left={-shadowExtent}
@@ -358,13 +405,13 @@ export function BroadcastCameraAndAtmosphere({
         shadow-camera-top={shadowExtent}
         shadow-camera-bottom={-shadowExtent}
         shadow-camera-near={10}
-        shadow-camera-far={240}
+        shadow-camera-far={270}
         shadow-bias={-0.0004}
         shadow-normalBias={0.04}
       />
       <hemisphereLight
         key={clean ? 'clean' : 'real'}
-        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : ['#bae6fd', '#2b472f', 0.46]}
+        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : ['#9ad0ff', '#2a3c2d', 0.52]}
       />
       <pointLight ref={scLightRef} color="#f59e0b" intensity={0} distance={75} />
     </>

@@ -2,34 +2,54 @@ import { Flag, Play, Sparkles, Wind, X } from 'lucide-react';
 import { useState } from 'react';
 import { CIRCUITS, getCircuitById } from '../../domain/circuits/circuits';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
+import { SPRINT_LAPS } from '../../domain/race/raceSimulator';
 import { findTeam } from '../../domain/roster/roster';
-import type { Roster, TyreCompound } from '../../domain/types';
+import type { DifficultyLevel, RaceFormat, Roster, TyreCompound } from '../../domain/types';
 import { Garage3D } from '../garage/Garage3D';
 
 interface PreRaceSetupProps {
   roster: Roster;
   initialCircuitId: string;
   initialTeamId: string;
+  initialDifficulty?: DifficultyLevel;
+  initialRaceFormat?: RaceFormat;
   onStartNewRace: (config: {
     circuitId: string;
     playerTeamId: string;
     forceWeather: 'AUTO' | 'DRY' | 'MIXED' | 'WET';
     startingCompounds: Record<string, TyreCompound>;
+    difficulty: DifficultyLevel;
+    raceFormat: RaceFormat;
   }) => void;
   onClose?: () => void;
 }
 
 const DRY_STARTS: TyreCompound[] = ['SOFT', 'MEDIUM', 'HARD'];
 
+const DIFFICULTY_OPTIONS: Array<{ id: DifficultyLevel; label: string; desc: string }> = [
+  { id: 'ROOKIE', label: 'Novato', desc: 'IA más justa y menos desgaste' },
+  { id: 'REALISTIC', label: 'Realista', desc: 'Ritmo real F1 2026' },
+  { id: 'ELITE', label: 'Élite', desc: 'IA agresiva y estrategia dura' },
+];
+
+const FORMAT_OPTIONS: Array<{ id: RaceFormat; label: string; desc: string }> = [
+  { id: 'GP', label: 'Gran Premio', desc: 'Distancia completa y 1-2 paradas' },
+  { id: 'SPRINT', label: '⚡ Sprint 10V', desc: '10 vueltas rápidas · acción pura' },
+];
+
 export function PreRaceSetup({
   initialCircuitId,
   roster,
   initialTeamId,
+  initialDifficulty = 'ROOKIE',
+  initialRaceFormat = 'GP',
   onStartNewRace,
   onClose,
 }: PreRaceSetupProps) {
   const [circuitId, setCircuitId] = useState(initialCircuitId);
   const [teamId, setTeamId] = useState(initialTeamId);
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>(initialDifficulty);
+  const [raceFormat, setRaceFormat] = useState<RaceFormat>(initialRaceFormat);
   const [weatherMode, setWeatherMode] = useState<'AUTO' | 'DRY' | 'MIXED' | 'WET'>('AUTO');
   const [aeroPreview, setAeroPreview] = useState<'Z' | 'X'>('Z');
   const [driverCompounds, setDriverCompounds] = useState<Record<string, TyreCompound>>({});
@@ -39,6 +59,7 @@ export function PreRaceSetup({
   const circuit = getCircuitById(circuitId);
   const team = findTeam(roster, teamId);
   const teamDrivers = activeDrivers.filter((d) => d.teamId === teamId);
+  const displayLaps = raceFormat === 'SPRINT' ? SPRINT_LAPS : circuit.laps;
 
   const primaryCompound: TyreCompound =
     weatherMode === 'WET'
@@ -49,13 +70,15 @@ export function PreRaceSetup({
     const startingCompounds: Record<string, TyreCompound> = {};
     teamDrivers.forEach((d, idx) => {
       startingCompounds[d.id] =
-        driverCompounds[d.id] ?? (idx === 0 ? 'MEDIUM' : 'SOFT');
+        driverCompounds[d.id] ?? (raceFormat === 'SPRINT' ? 'SOFT' : idx === 0 ? 'MEDIUM' : 'SOFT');
     });
     onStartNewRace({
       circuitId,
       playerTeamId: teamId,
       forceWeather: weatherMode,
       startingCompounds,
+      difficulty,
+      raceFormat,
     });
   };
 
@@ -114,8 +137,48 @@ export function PreRaceSetup({
             </div>
           </div>
 
-          {/* Right: Circuit, Team, Weather & Starting Tyre Selection */}
+          {/* Right: Mode, Circuit, Team, Weather & Starting Tyre Selection */}
           <div className="setup-config-col">
+            <div className="setup-section">
+              <div className="setup-mode-grid">
+                <div className="setup-mode-col">
+                  <label className="ctrl-title">Formato de Carrera</label>
+                  <div className="mode-btn-group cols-2">
+                    {FORMAT_OPTIONS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`mode-pill-btn ${
+                          raceFormat === f.id ? (f.id === 'SPRINT' ? 'active-amber' : 'active') : ''
+                        }`}
+                        onClick={() => setRaceFormat(f.id)}
+                      >
+                        <strong>{f.label}</strong>
+                        <small>{f.desc}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="setup-mode-col">
+                  <label className="ctrl-title">Dificultad de IA</label>
+                  <div className="mode-btn-group cols-3">
+                    {DIFFICULTY_OPTIONS.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        className={`mode-pill-btn ${difficulty === d.id ? 'active' : ''}`}
+                        onClick={() => setDifficulty(d.id)}
+                      >
+                        <strong>{d.label}</strong>
+                        <small>{d.desc}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div className="setup-section">
               <label className="ctrl-title">1. Seleccionar Circuito ({CIRCUITS.length} trazados)</label>
               <div className="circuit-cards">
@@ -128,7 +191,7 @@ export function PreRaceSetup({
                   >
                     <div className="cc-top">
                       <span>{c.flag} {c.city}</span>
-                      <small>{c.laps}V</small>
+                      <small>{raceFormat === 'SPRINT' ? SPRINT_LAPS : c.laps}V</small>
                     </div>
                     <div className="cc-meta">
                       <span>Desgaste: {c.tyreStress > 1.2 ? 'Alto' : c.tyreStress < 0.9 ? 'Bajo' : 'Medio'}</span>
@@ -184,7 +247,8 @@ export function PreRaceSetup({
               <label className="ctrl-title">4. Compuesto Inicial de tus 2 Pilotos</label>
               <div className="drivers-start-grid">
                 {teamDrivers.map((d, idx) => {
-                  const chosen = driverCompounds[d.id] ?? (idx === 0 ? 'MEDIUM' : 'SOFT');
+                  const chosen =
+                    driverCompounds[d.id] ?? (raceFormat === 'SPRINT' ? 'SOFT' : idx === 0 ? 'MEDIUM' : 'SOFT');
                   return (
                     <div key={d.id} className="driver-start-card">
                       <div className="dsc-name">
@@ -224,11 +288,11 @@ export function PreRaceSetup({
               <div className="sf-info">
                 <Flag size={14} />
                 <span>
-                  {circuit.name} · {circuit.lengthKm} km · Pérdida Box ~{circuit.pitLaneLossSec}s
+                  {circuit.name} · {displayLaps}V ({raceFormat === 'SPRINT' ? 'Sprint' : `${circuit.lengthKm} km`}) · Box ~{circuit.pitLaneLossSec}s
                 </span>
               </div>
               <button type="button" className="btn-launch-race" onClick={handleStart}>
-                <Play size={16} /> IR A PARRILLA DE SALIDA
+                <Play size={16} /> {raceFormat === 'SPRINT' ? 'IR A PARRILLA SPRINT' : 'IR A PARRILLA DE SALIDA'}
               </button>
             </div>
           </div>

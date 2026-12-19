@@ -52,9 +52,9 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     shadows: true,
     shadowMapSize: 1024,
     shadowExtent: 44,
-    hdriSky: true,
-    postFx: 'lite',
-    farLodDistance: 45,
+    hdriSky: false,
+    postFx: 'off',
+    farLodDistance: 40,
   },
   SAVER: {
     dpr: [1, 1.25],
@@ -63,7 +63,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     shadowExtent: 44,
     hdriSky: false,
     postFx: 'off',
-    farLodDistance: 25,
+    farLodDistance: 24,
   },
 };
 

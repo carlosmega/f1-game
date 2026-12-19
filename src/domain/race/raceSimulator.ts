@@ -14,9 +14,11 @@ import { findDriver, findTeam, normalizeRoster } from '../roster/roster';
 import type {
   CarState,
   CircuitDefinition,
+  DifficultyLevel,
   DriverStrategyCommand,
   PitExitProjection,
   RaceEventLog,
+  RaceFormat,
   RaceState,
   Roster,
   TyreCompound,
@@ -62,6 +64,8 @@ function compareCarsClassification(a: CarState, b: CarState): number {
   return b.totalProgress - a.totalProgress;
 }
 
+export const SPRINT_LAPS = 10;
+
 export interface CreateRaceOptions {
   circuitId: string;
   playerTeamId: string;
@@ -70,14 +74,19 @@ export interface CreateRaceOptions {
   forceWeather?: 'AUTO' | 'DRY' | 'MIXED' | 'WET';
   /** Teams & drivers to race with. Defaults to the official 2026 grid. */
   roster?: Roster;
+  /** AI & tyre-wear difficulty (defaults to REALISTIC when omitted). */
+  difficulty?: DifficultyLevel;
+  /** Full GP or 10-lap Sprint shootout (defaults to GP when omitted). */
+  raceFormat?: RaceFormat;
 }
 
 function generateWeatherForecast(
   circuit: CircuitDefinition,
   rng: SeededRNG,
-  forceWeather: 'AUTO' | 'DRY' | 'MIXED' | 'WET' = 'AUTO'
+  forceWeather: 'AUTO' | 'DRY' | 'MIXED' | 'WET' = 'AUTO',
+  totalLapsOverride?: number
 ): WeatherForecastSlot[] {
-  const laps = circuit.laps;
+  const laps = totalLapsOverride ?? circuit.laps;
   const slots: WeatherForecastSlot[] = [];
   const slotCount = 5;
   const span = Math.ceil(laps / slotCount);
@@ -118,8 +127,15 @@ function generateWeatherForecast(
 function buildAiPitPlan(
   circuit: CircuitDefinition,
   startCompound: TyreCompound,
-  rng: SeededRNG
+  rng: SeededRNG,
+  raceFormat: RaceFormat = 'GP'
 ): { laps: number[]; compounds: TyreCompound[] } {
+  if (raceFormat === 'SPRINT') {
+    if (startCompound === 'SOFT') {
+      return { laps: [Math.round(rng.range(5, 7))], compounds: ['MEDIUM'] };
+    }
+    return { laps: [], compounds: [] };
+  }
   const total = circuit.laps;
   if (startCompound === 'INTER' || startCompound === 'WET') {
     return { laps: [Math.round(total * 0.55)], compounds: ['INTER'] };
@@ -145,7 +161,15 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
   const seed = options.seed ?? Math.floor(Date.now() % 1_000_000);
   const rng = new SeededRNG(seed);
   const circuit = getCircuitById(options.circuitId);
-  const forecast = generateWeatherForecast(circuit, rng, options.forceWeather ?? 'AUTO');
+  const raceFormat: RaceFormat = options.raceFormat ?? 'GP';
+  const difficulty: DifficultyLevel | undefined = options.difficulty;
+  const totalLaps = raceFormat === 'SPRINT' ? SPRINT_LAPS : circuit.laps;
+  const forecast = generateWeatherForecast(
+    circuit,
+    rng,
+    options.forceWeather ?? 'AUTO',
+    raceFormat === 'SPRINT' ? totalLaps : undefined
+  );
   const startWeather = forecast[0].condition;
   const initialWetness =
     startWeather === 'HEAVY_RAIN' ? 72 : startWeather === 'LIGHT_RAIN' ? 32 : 0;
@@ -182,7 +206,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
       else compound = r < 0.55 ? 'HARD' : 'MEDIUM';
     }
 
-    const aiPlan = buildAiPitPlan(circuit, compound, rng);
+    const aiPlan = buildAiPitPlan(circuit, compound, rng, raceFormat);
     const spec = COMPOUND_SPECS[compound];
     const startTemp = (spec.optTempMin + spec.optTempMax) * 0.5 - 4;
     // 2x2 staggered grid: 8 m between consecutive slots (16 m per row on each side), as in F1.
@@ -215,7 +239,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
       tyreThermalDeg: 0,
       tyreTemp: startTemp,
       tyreAge: 0,
-      fuelKg: 74,
+      fuelKg: raceFormat === 'SPRINT' ? 26 : 74,
       batteryPct: 88,
       activeAero: 'Z',
       overrideActive: false,
@@ -261,8 +285,11 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
       timestampSec: 0,
       type: 'RACE_CONTROL',
       severity: 'info',
-      title: 'Parrilla Lista — Reglamento F1 2026',
-      message: `${circuit.name} (${circuit.laps} vueltas). Aerodinámica Activa Z/X habilitada. Clima inicial: ${
+      title:
+        raceFormat === 'SPRINT'
+          ? 'Parrilla Sprint Lista — 10 Vueltas'
+          : 'Parrilla Lista — Reglamento F1 2026',
+      message: `${circuit.name} (${totalLaps} vueltas). Aerodinámica Activa Z/X habilitada. Clima inicial: ${
         startWeather === 'DRY'
           ? 'Seco'
           : startWeather === 'LIGHT_RAIN'
@@ -277,7 +304,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     circuitId: circuit.id,
     playerTeamId: options.playerTeamId,
     selectedDriverId,
-    totalLaps: circuit.laps,
+    totalLaps,
     currentLap: 1,
     elapsedTime: 0,
     flag: 'GREEN',
@@ -296,6 +323,8 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     lightsOutAt: startTiming.lightsOutAt,
     status: 'PRE_RACE',
     seed,
+    ...(difficulty ? { difficulty } : {}),
+    ...(options.raceFormat ? { raceFormat: options.raceFormat } : {}),
     roster,
   };
 
@@ -697,6 +726,9 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       trackWetness: state.trackWetness,
       flag: state.flag,
       dtSec,
+      difficulty: state.difficulty,
+      raceFormat: state.raceFormat,
+      totalLaps: state.totalLaps,
     });
 
     // Small per-tick driver consistency jitter + realistic straight acceleration vs corner braking
@@ -711,6 +743,34 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       (1 - consistencyNoise) *
       launch *
       incPace;
+
+    // Team Order execution on the yielding / holding car:
+    // - SWAP: lifts when teammate is right behind (<2.2s) to give clean track position; clears once teammate is ahead
+    // - HOLD_UP: backs up non-teammate rivals behind (<1.4s) to create a pit-stop gap for the other player car
+    if (car.isPlayer && (car.strategy.teamOrder === 'SWAP' || car.strategy.teamOrder === 'HOLD_UP')) {
+      const orderIdx = ordered.indexOf(car);
+      if (car.strategy.teamOrder === 'SWAP' && orderIdx > 0) {
+        const ahead = ordered[orderIdx - 1];
+        if (ahead && ahead.isPlayer && !ahead.inPitLane && !ahead.dnf) {
+          car.strategy.teamOrder = 'NONE';
+        }
+      }
+      if (state.flag === 'GREEN' && !car.incident && orderIdx >= 0 && orderIdx + 1 < ordered.length) {
+        const behind = ordered[orderIdx + 1];
+        if (behind && !behind.inPitLane && !behind.dnf) {
+          const behindGapSec = (car.totalProgress - behind.totalProgress) * refLap;
+          if (car.strategy.teamOrder === 'SWAP' && behind.isPlayer && behindGapSec < 2.2) {
+            progressDelta *= 0.86;
+          } else if (
+            car.strategy.teamOrder === 'HOLD_UP' &&
+            !behind.isPlayer &&
+            behindGapSec < 1.4
+          ) {
+            progressDelta *= 0.965;
+          }
+        }
+      }
+    }
 
     // Safety Car bunching logic: trailing cars close smoothly while keeping realistic ~1.1s spacing
     if (state.flag === 'SC' && car.position > 1) {
@@ -772,20 +832,36 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           if (progressDelta > pullOutLimit) progressDelta = Math.max(progressDelta * 0.9, Math.min(progressDelta, pullOutLimit));
         }
 
+        const isTeamSwapPass =
+          car.isPlayer && ahead.isPlayer && ahead.strategy.teamOrder === 'SWAP';
+        const isHeldUpByDefender =
+          !car.isPlayer && ahead.isPlayer && ahead.strategy.teamOrder === 'HOLD_UP';
+        const attMode = car.strategy.overtakeMode ?? 'BALANCED';
+        const attBonus =
+          attMode === 'AGGRESSIVE' ? 0.22 : attMode === 'CAREFUL' ? -0.16 : 0;
+        const holdUpPenalty = isHeldUpByDefender ? -0.28 : 0;
+
         const nextProg = car.totalProgress + progressDelta;
         if (!committed && nextProg > ahead.totalProgress - minFollowProgress) {
           const paceAdv = (car.speedKmh - ahead.speedKmh) / 35;
           const overtakeBonus =
             (step.overrideActive ? 0.48 : 0) +
             (step.activeAero === 'X' && point.isStraight ? 0.2 : 0) +
-            (driver.racecraft - 90) * 0.015;
+            (driver.racecraft - 90) * 0.015 +
+            attBonus +
+            holdUpPenalty;
           const basePassRate = Math.max(
             0.05,
             Math.min(0.95, circuit.overtakingFactor * 0.55 + paceAdv * 0.25 + overtakeBonus)
           );
           const stepPassChance = 1 - Math.pow(1 - basePassRate, Math.max(0.02, dtSec) / 0.05);
-          // Never a third car into a fight already wheel to wheel: wait until the pair is clear.
-          if (paceAdv <= 0 || isInWheelToWheelFight(ordered, ahead, worldLenM) || rng.next() > stepPassChance) {
+          // Team swap passes cleanly without fighting; otherwise check pass probability
+          const blocked = isTeamSwapPass
+            ? false
+            : paceAdv <= 0 ||
+              isInWheelToWheelFight(ordered, ahead, worldLenM) ||
+              rng.next() > stepPassChance;
+          if (blocked) {
             progressDelta = Math.max(
               progressDelta * 0.8,
               Math.min(progressDelta, ahead.totalProgress - minFollowProgress - car.totalProgress)
@@ -800,12 +876,16 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           }
           if (car.passTargetId === ahead.driverId && (car.isPlayer || ahead.isPlayer) && !committed) {
             addEvent(state, {
-              type: 'OVERTAKE',
+              type: isTeamSwapPass ? 'RADIO' : 'OVERTAKE',
               severity: 'info',
-              title: `Adelantamiento — ${car.code} sobre ${ahead.code}`,
-              message: `${car.code} supera a ${ahead.code} por P${ahead.position}${
-                step.overrideActive ? ' usando Modo Override 350kW' : ''
-              }.`,
+              title: isTeamSwapPass
+                ? `Intercambio de Equipo — ${ahead.code} cede a ${car.code}`
+                : `Adelantamiento — ${car.code} sobre ${ahead.code}`,
+              message: isTeamSwapPass
+                ? `${ahead.code} abre paso limpiamente a su compañero ${car.code} por P${ahead.position}.`
+                : `${car.code} supera a ${ahead.code} por P${ahead.position}${
+                    step.overrideActive ? ' usando Modo Override 350kW' : ''
+                  }.`,
               driverCode: car.code,
             });
           }
@@ -814,6 +894,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         // Wheel-to-wheel collision check when genuinely battling closely (active pass or Turn-1 funnel)
         const gapM = (ahead.totalProgress - car.totalProgress) * worldLenM;
         const battlingClosely =
+          !isTeamSwapPass &&
           launch > 0.45 &&
           gapM >= -2 &&
           gapM < (car.passTargetId === ahead.driverId ? 12.5 : 9.5) &&
@@ -1083,6 +1164,42 @@ export function applyDriverCommand(
 ): void {
   const car = state.cars.find((c) => c.driverId === driverId);
   if (!car) return;
+
+  // Smart SWAP: always instruct whichever player car is ahead to yield to the trailing teammate
+  if (patch.teamOrder === 'SWAP') {
+    const playerCars = state.cars.filter((c) => c.isPlayer && !c.dnf);
+    if (playerCars.length === 2) {
+      const [lead, trail] =
+        playerCars[0].position < playerCars[1].position
+          ? [playerCars[0], playerCars[1]]
+          : [playerCars[1], playerCars[0]];
+      lead.strategy = { ...lead.strategy, teamOrder: 'SWAP' };
+      trail.strategy = { ...trail.strategy, teamOrder: 'NONE' };
+      addEvent(state, {
+        type: 'RADIO',
+        severity: 'info',
+        title: `Orden de Equipo — Intercambiar (${lead.code} ⇄ ${trail.code})`,
+        message: `${lead.code} dejará pasar a ${trail.code} en cuanto se acerque a menos de 2.2s.`,
+        driverCode: lead.code,
+      });
+      const { teamOrder: _to, ...rest } = patch;
+      if (Object.keys(rest).length > 0) {
+        car.strategy = { ...car.strategy, ...rest };
+      }
+      return;
+    }
+  }
+
+  if (patch.teamOrder === 'HOLD_UP' && car.strategy.teamOrder !== 'HOLD_UP') {
+    addEvent(state, {
+      type: 'RADIO',
+      severity: 'warning',
+      title: `Orden de Equipo — ${car.code} retiene rivales`,
+      message: `${car.code} defenderá al límite para frenar al grupo trasero y abrir ventana de boxes.`,
+      driverCode: car.code,
+    });
+  }
+
   car.strategy = { ...car.strategy, ...patch };
 }
 

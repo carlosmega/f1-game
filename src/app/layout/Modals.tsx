@@ -26,14 +26,16 @@ const CarPrototypeModal = lazy(() =>
 );
 
 function SetupModal() {
-  const circuitId = useRaceStore((s) => s.raceState!.circuitId);
-  const playerTeamId = useRaceStore((s) => s.raceState!.playerTeamId);
+  const raceState = useRaceStore((s) => s.raceState!);
   const league = useCampaignStore((s) => s.league);
+  const settings = useCampaignStore((s) => s.settings);
   return (
     <PreRaceSetup
       roster={leagueRoster(league)}
-      initialCircuitId={circuitId}
-      initialTeamId={playerTeamId}
+      initialCircuitId={raceState.circuitId}
+      initialTeamId={raceState.playerTeamId}
+      initialDifficulty={raceState.difficulty ?? settings.difficulty ?? 'ROOKIE'}
+      initialRaceFormat={raceState.raceFormat ?? settings.raceFormat ?? 'GP'}
       onStartNewRace={startNewRace}
       onClose={() => ui.set({ showSetup: false })}
     />

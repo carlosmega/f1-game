@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Sparkles, Trophy } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
@@ -21,6 +21,32 @@ import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { ui, useUiStore } from '../stores/uiStore';
+
+const CAM_ORDER = ['TV_HELI', 'CHASE', 'ONBOARD', 'OVERVIEW'] as const;
+const CAM_SHORT: Record<(typeof CAM_ORDER)[number], string> = {
+  TV_HELI: 'TV Heli',
+  CHASE: 'Chase',
+  ONBOARD: 'T-Cam',
+  OVERVIEW: 'Aérea',
+};
+
+function MobileCameraChip() {
+  const renderMode = useCampaignStore((s) => s.settings.renderMode);
+  const cameraMode = useCampaignStore((s) => s.settings.cameraMode);
+  if (renderMode !== '3D') return null;
+  const nextCam = CAM_ORDER[(CAM_ORDER.indexOf(cameraMode) + 1) % CAM_ORDER.length];
+  return (
+    <button
+      type="button"
+      className="mobile-cam-chip"
+      onClick={() => updateSettings({ cameraMode: nextCam })}
+      title="Cambiar cámara 3D"
+    >
+      <Camera size={13} />
+      <span>{CAM_SHORT[cameraMode]}</span>
+    </button>
+  );
+}
 
 /** Only used before the first snapshot arrives (the viewport is not mounted then anyway). */
 const FALLBACK_ROSTER = createDefaultRoster();
@@ -111,13 +137,19 @@ function TowerOverlay() {
 }
 
 function PreRaceBanner() {
-  const circuitId = useRaceStore((s) => s.raceState!.circuitId);
-  const circuit = getCircuitById(circuitId);
+  const raceState = useRaceStore((s) => s.raceState!);
+  const circuit = getCircuitById(raceState.circuitId);
+  const modeTags: string[] = [];
+  if (raceState.raceFormat === 'SPRINT') modeTags.push('⚡ SPRINT');
+  if (raceState.difficulty === 'ROOKIE') modeTags.push('NOVATO');
+  else if (raceState.difficulty === 'ELITE') modeTags.push('ÉLITE');
+
   return (
     <div className="stage-banner">
       <div>
         <span className="ov-kicker">
-          {circuit.flag} {circuit.name} · {circuit.laps} VUELTAS
+          {circuit.flag} {circuit.name} · {raceState.totalLaps} VUELTAS
+          {modeTags.length > 0 ? ` · ${modeTags.join(' · ')}` : ''}
         </span>
         <strong>Parrilla formada — Mejora tu auto en Ingeniería o arranca el Gran Premio</strong>
       </div>
@@ -130,7 +162,7 @@ function PreRaceBanner() {
           <FlaskConical size={14} /> Ingeniería I+D
         </button>
         <button type="button" className="btn-secondary" onClick={() => ui.set({ showSetup: true })}>
-          <Sparkles size={14} /> Garaje 3D
+          <Sparkles size={14} /> Modo / Garaje
         </button>
         <button type="button" className="btn-start-gp" onClick={startRace}>
           <Flag size={14} /> INICIAR CARRERA
@@ -220,6 +252,7 @@ export function Stage() {
         <Viewport />
       </section>
       <TowerOverlay />
+      <MobileCameraChip />
       <CoachOverlay />
       {status === 'PRE_RACE' && <PreRaceBanner />}
       {status === 'RACING' && <StartLightsOverlay simClient={getSimClient()} />}

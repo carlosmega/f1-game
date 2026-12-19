@@ -1,6 +1,5 @@
-import { useTexture } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { CircuitDefinition } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
@@ -14,8 +13,68 @@ import {
 } from '../geometry/trackSamples';
 import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildDynamicRacingLineGeometry, buildOrganicEmbankmentGeometry,
   buildWallSkirtGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
-import { getRacingGrooveTexture, getRacingLineChevronTexture, getAstroturfTexture, getCheckeredLineTexture, getBarrierWallTexture, getSponsorBridgeTexture, getCircuitKerbTexture, getPaintedRunoffTexture } from '../textures/proceduralTextures';
+import {
+  getRacingGrooveTexture,
+  getRacingLineChevronTexture,
+  getInstantAsphaltTexture,
+  getInstantGrassTexture,
+  getInstantGravelTexture,
+  getAstroturfTexture,
+  getCheckeredLineTexture,
+  getBarrierWallTexture,
+  getSponsorBridgeTexture,
+  getCircuitKerbTexture,
+  getPaintedRunoffTexture,
+} from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
+
+interface StreamedPbrPack {
+  asphaltDiff: THREE.Texture;
+  asphaltNor: THREE.Texture;
+  asphaltRough: THREE.Texture;
+  grassDiff: THREE.Texture;
+  grassNor: THREE.Texture;
+  gravelDiff: THREE.Texture;
+  gravelNor: THREE.Texture;
+}
+
+let cachedPbrPack: StreamedPbrPack | null = null;
+let pendingPbrPack: Promise<StreamedPbrPack> | null = null;
+
+function loadPbrPackAsync(maxAniso: number): Promise<StreamedPbrPack> {
+  if (cachedPbrPack) return Promise.resolve(cachedPbrPack);
+  if (pendingPbrPack) return pendingPbrPack;
+  const loader = new THREE.TextureLoader();
+  const urls = [
+    '/textures/asphalt_diff.webp',
+    '/textures/asphalt_nor.webp',
+    '/textures/asphalt_rough.webp',
+    '/textures/grass_diff.webp',
+    '/textures/grass_nor.webp',
+    '/textures/gravel_diff.webp',
+    '/textures/gravel_nor.webp',
+  ] as const;
+  pendingPbrPack = Promise.all(urls.map((u) => loader.loadAsync(u))).then(
+    ([asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor]) => {
+      for (const tex of [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor]) {
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = maxAniso;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.needsUpdate = true;
+      }
+      asphaltDiff.colorSpace = THREE.SRGBColorSpace;
+      grassDiff.colorSpace = THREE.SRGBColorSpace;
+      gravelDiff.colorSpace = THREE.SRGBColorSpace;
+      grassDiff.repeat.set(128, 128);
+      grassNor.repeat.set(128, 128);
+      cachedPbrPack = { asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor };
+      return cachedPbrPack;
+    }
+  );
+  return pendingPbrPack;
+}
 
 /**
  * Photorealistic Organic Grand Prix Circuit Surface (Híbrido Pro):
@@ -211,67 +270,76 @@ export function CircuitEnvironment({
     };
   }, [geometries]);
 
-  const [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor] =
-    useTexture([
-      '/textures/asphalt_diff.webp',
-      '/textures/asphalt_nor.webp',
-      '/textures/asphalt_rough.webp',
-      '/textures/grass_diff.webp',
-      '/textures/grass_nor.webp',
-      '/textures/gravel_diff.webp',
-      '/textures/gravel_nor.webp',
-    ]);
+  // Instant procedural PBR maps render on Frame 1 (0 ms wait!), then 2K WebPs stream in non-blocking.
+  const instantAsphalt = useMemo(() => getInstantAsphaltTexture(maxAniso), [maxAniso]);
+  const instantGrass = useMemo(() => getInstantGrassTexture(maxAniso), [maxAniso]);
+  const instantGravel = useMemo(() => getInstantGravelTexture(maxAniso), [maxAniso]);
+  const [pbrPack, setPbrPack] = useState<StreamedPbrPack | null>(() => cachedPbrPack);
 
-  // 1:1 world-meter tiled grass clones for organic hillsides & trackside verges (shares GPU image!)
-  const { vergeGrassDiff, vergeGrassNor } = useMemo(() => {
-    const d = grassDiff.clone();
-    const n = grassNor.clone();
-    d.wrapS = THREE.RepeatWrapping;
-    d.wrapT = THREE.RepeatWrapping;
-    d.repeat.set(1, 1);
-    d.colorSpace = THREE.SRGBColorSpace;
-    d.anisotropy = maxAniso;
-    d.needsUpdate = true;
+  useEffect(() => {
+    let alive = true;
+    loadPbrPackAsync(maxAniso)
+      .then((pack) => {
+        if (alive) setPbrPack(pack);
+      })
+      .catch(() => {
+        /* fallback procedural textures remain active */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [maxAniso]);
 
-    n.wrapS = THREE.RepeatWrapping;
-    n.wrapT = THREE.RepeatWrapping;
-    n.repeat.set(1, 1);
-    n.anisotropy = maxAniso;
-    n.needsUpdate = true;
-    return { vergeGrassDiff: d, vergeGrassNor: n };
-  }, [grassDiff, grassNor, maxAniso]);
+  const asphaltDiff = pbrPack?.asphaltDiff ?? instantAsphalt;
+  const asphaltNor = pbrPack?.asphaltNor ?? null;
+  const asphaltRough = pbrPack?.asphaltRough ?? null;
+  const gravelDiff = pbrPack?.gravelDiff ?? instantGravel;
+  const gravelNor = pbrPack?.gravelNor ?? null;
+
+  // 128x tiled meadow grass + 1:1 world-meter tiled grass clones for hillsides & verges
+  const { grassDiff, grassNor, vergeGrassDiff, vergeGrassNor } = useMemo(() => {
+    const srcDiff = pbrPack?.grassDiff ?? instantGrass;
+    const srcNor = pbrPack?.grassNor ?? null;
+
+    const meadowDiff = srcDiff.clone();
+    meadowDiff.wrapS = THREE.RepeatWrapping;
+    meadowDiff.wrapT = THREE.RepeatWrapping;
+    meadowDiff.repeat.set(128, 128);
+    meadowDiff.colorSpace = THREE.SRGBColorSpace;
+    meadowDiff.anisotropy = maxAniso;
+    meadowDiff.needsUpdate = true;
+
+    const vergeD = srcDiff.clone();
+    vergeD.wrapS = THREE.RepeatWrapping;
+    vergeD.wrapT = THREE.RepeatWrapping;
+    vergeD.repeat.set(1, 1);
+    vergeD.colorSpace = THREE.SRGBColorSpace;
+    vergeD.anisotropy = maxAniso;
+    vergeD.needsUpdate = true;
+
+    const vergeN = srcNor ? srcNor.clone() : null;
+    if (vergeN) {
+      vergeN.wrapS = THREE.RepeatWrapping;
+      vergeN.wrapT = THREE.RepeatWrapping;
+      vergeN.repeat.set(1, 1);
+      vergeN.anisotropy = maxAniso;
+      vergeN.needsUpdate = true;
+    }
+    return {
+      grassDiff: meadowDiff,
+      grassNor: srcNor,
+      vergeGrassDiff: vergeD,
+      vergeGrassNor: vergeN,
+    };
+  }, [pbrPack, instantGrass, maxAniso]);
 
   useEffect(() => {
     return () => {
+      grassDiff.dispose();
       vergeGrassDiff.dispose();
-      vergeGrassNor.dispose();
+      vergeGrassNor?.dispose();
     };
-  }, [vergeGrassDiff, vergeGrassNor]);
-
-  useEffect(() => {
-    const all = [
-      asphaltDiff,
-      asphaltNor,
-      asphaltRough,
-      grassDiff,
-      grassNor,
-      gravelDiff,
-      gravelNor,
-    ];
-    for (const tex of all) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = maxAniso;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      tex.needsUpdate = true;
-    }
-    asphaltDiff.colorSpace = THREE.SRGBColorSpace;
-    grassDiff.colorSpace = THREE.SRGBColorSpace;
-    gravelDiff.colorSpace = THREE.SRGBColorSpace;
-    grassDiff.repeat.set(128, 128);
-    grassNor.repeat.set(128, 128);
-  }, [asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor, maxAniso]);
+  }, [grassDiff, vergeGrassDiff, vergeGrassNor]);
 
   const kerbTex = useMemo(
     () => getCircuitKerbTexture(circuit.id, maxAniso),
@@ -475,10 +543,11 @@ export function CircuitEnvironment({
         </>
       ) : (
         <>
-      {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
+          {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
             <planeGeometry args={[3000, 3000]} />
             <meshStandardMaterial
+              key={pbrPack ? 'grass-pbr' : 'grass-instant'}
               map={grassDiff}
               userData={{ clean: '#74b874' }}
               normalMap={grassNor}
@@ -494,8 +563,9 @@ export function CircuitEnvironment({
               <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
             ) : (
               <meshStandardMaterial
+                key={pbrPack ? 'embankL-pbr' : 'embankL-instant'}
                 map={vergeGrassDiff}
-              userData={{ clean: '#82c37e' }}
+                userData={{ clean: '#82c37e' }}
                 normalMap={vergeGrassNor}
                 normalScale={grassNormalScale}
                 vertexColors
@@ -509,8 +579,9 @@ export function CircuitEnvironment({
               <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
             ) : (
               <meshStandardMaterial
+                key={pbrPack ? 'embankR-pbr' : 'embankR-instant'}
                 map={vergeGrassDiff}
-              userData={{ clean: '#82c37e' }}
+                userData={{ clean: '#82c37e' }}
                 normalMap={vergeGrassNor}
                 normalScale={grassNormalScale}
                 vertexColors
@@ -527,6 +598,7 @@ export function CircuitEnvironment({
         <>
           <mesh geometry={geometries.vergeGrassL} receiveShadow>
             <meshStandardMaterial
+              key={pbrPack ? 'vergeL-pbr' : 'vergeL-instant'}
               map={vergeGrassDiff}
               userData={{ clean: '#82c37e' }}
               normalMap={vergeGrassNor}
@@ -538,6 +610,7 @@ export function CircuitEnvironment({
           </mesh>
           <mesh geometry={geometries.vergeGrassR} receiveShadow>
             <meshStandardMaterial
+              key={pbrPack ? 'vergeR-pbr' : 'vergeR-instant'}
               map={vergeGrassDiff}
               userData={{ clean: '#82c37e' }}
               normalMap={vergeGrassNor}
@@ -555,6 +628,7 @@ export function CircuitEnvironment({
         <>
           <mesh geometry={geometries.gravelL} receiveShadow>
             <meshStandardMaterial
+              key={pbrPack ? 'gravelL-pbr' : 'gravelL-instant'}
               map={gravelDiff}
               userData={{ clean: '#ecdcae' }}
               normalMap={gravelNor}
@@ -566,6 +640,7 @@ export function CircuitEnvironment({
           </mesh>
           <mesh geometry={geometries.gravelR} receiveShadow>
             <meshStandardMaterial
+              key={pbrPack ? 'gravelR-pbr' : 'gravelR-instant'}
               map={gravelDiff}
               userData={{ clean: '#ecdcae' }}
               normalMap={gravelNor}
@@ -616,9 +691,10 @@ export function CircuitEnvironment({
         <meshStandardMaterial map={kerbTex} userData={{ clean: 'keep' }} vertexColors roughness={0.76} metalness={0.03} />
       </mesh>
 
-      {/* 2K Poly Haven CC0 Photographic Asphalt PBR Surface with Crown/Edge AO & Braking-Zone Darkening */}
+      {/* Instant Procedural -> Streamed 2K Poly Haven Asphalt PBR Surface with Crown/Edge AO & Braking-Zone Darkening */}
       <mesh geometry={geometries.asphalt} receiveShadow>
         <meshStandardMaterial
+          key={pbrPack ? 'asphalt-pbr' : 'asphalt-instant'}
           ref={asphaltMatRef}
           userData={{ clean: '#4a4e5c' }}
           map={asphaltDiff}

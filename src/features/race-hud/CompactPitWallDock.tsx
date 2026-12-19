@@ -4,8 +4,12 @@ import {
   BatteryCharging,
   Cpu,
   Flame,
+  Fuel,
   Gauge,
   Radio,
+  SlidersHorizontal,
+  Swords,
+  Users,
   Wind,
   Wrench,
   X,
@@ -17,9 +21,12 @@ import type {
   AeroMode,
   DriverStrategyCommand,
   ErsMode,
+  FuelMode,
   MonteCarloResult,
+  OvertakeMode,
   PaceMode,
   RaceState,
+  TeamOrderMode,
   TyreCompound,
 } from '../../domain/types';
 import { MonteCarloPanel } from './MonteCarloPanel';
@@ -31,6 +38,7 @@ type ActivePopover =
   | 'PACE'
   | 'ERS'
   | 'AERO'
+  | 'TACTICS'
   | 'PIT'
   | 'MONTE_CARLO'
   | 'TELEMETRY'
@@ -65,6 +73,76 @@ const AERO_OPTIONS: Array<{ id: AeroMode; label: string; desc: string }> = [
   { id: 'AUTO', label: 'AUTO Z/X', desc: 'Cambia automático en rectas' },
   { id: 'Z_MODE', label: 'MODO Z', desc: 'Alta carga · cuida gomas' },
   { id: 'X_MODE', label: 'MODO X', desc: 'Máxima velocidad en recta' },
+];
+
+const FUEL_OPTIONS: Array<{ id: FuelMode; label: string; desc: string }> = [
+  { id: 'SAVE', label: 'Ahorro L&C', desc: '-24% consumo · enfría goma' },
+  { id: 'BALANCED', label: 'Estándar', desc: 'Mezcla balanceada' },
+  { id: 'PUSH', label: 'Mezcla Rica', desc: '-0.24s/V · +24% consumo' },
+];
+
+const OVERTAKE_OPTIONS: Array<{ id: OvertakeMode; label: string; desc: string }> = [
+  { id: 'CAREFUL', label: 'Cuidadoso', desc: 'Evita toques y aire sucio' },
+  { id: 'BALANCED', label: 'Normal', desc: 'Adelantamiento estándar' },
+  { id: 'AGGRESSIVE', label: 'Agresivo', desc: '+42% pase · +riesgo/goma' },
+];
+
+const TACTICAL_PLANS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  patch: Partial<DriverStrategyCommand>;
+}> = [
+  {
+    id: 'UNDERCUT',
+    label: '⚡ Undercut',
+    desc: 'Empujar + ERS + Mezcla Rica antes de boxes',
+    patch: {
+      paceMode: 'PUSH',
+      ersMode: 'DEPLOY',
+      fuelMode: 'PUSH',
+      overtakeMode: 'AGGRESSIVE',
+      aeroMode: 'AUTO',
+    },
+  },
+  {
+    id: 'FULL_ATTACK',
+    label: '🔥 Ataque Total',
+    desc: 'Máximo ritmo + Override armado para pasar YA',
+    patch: {
+      paceMode: 'ATTACK',
+      ersMode: 'DEPLOY',
+      overrideArmed: true,
+      fuelMode: 'PUSH',
+      overtakeMode: 'AGGRESSIVE',
+      aeroMode: 'AUTO',
+    },
+  },
+  {
+    id: 'EXTEND_STINT',
+    label: '🧊 Alargar Stint',
+    desc: 'Lift & Coast + Conservar + Recarga para 1 parada',
+    patch: {
+      paceMode: 'CONSERVE',
+      ersMode: 'RECHARGE',
+      fuelMode: 'SAVE',
+      overtakeMode: 'CAREFUL',
+      overrideArmed: false,
+    },
+  },
+  {
+    id: 'CRUISE',
+    label: '⚖️ Crucero Óptimo',
+    desc: 'Equilibrio seguro para consolidar posición',
+    patch: {
+      paceMode: 'NEUTRAL',
+      ersMode: 'BALANCED',
+      fuelMode: 'BALANCED',
+      overtakeMode: 'BALANCED',
+      aeroMode: 'AUTO',
+      overrideArmed: false,
+    },
+  },
 ];
 
 const COMPOUNDS: TyreCompound[] = ['SOFT', 'MEDIUM', 'HARD', 'INTER', 'WET'];
@@ -106,6 +184,27 @@ export function CompactPitWallDock({
   const lifePct = Math.max(0, Math.round(100 - activeCar.tyreWear));
   const nearCliff = activeCar.tyreWear >= spec.cliffWear - 8;
   const isOverheating = activeCar.tyreTemp > spec.optTempMax;
+  const fuelMode: FuelMode = activeCar.strategy.fuelMode ?? 'BALANCED';
+  const overtakeMode: OvertakeMode = activeCar.strategy.overtakeMode ?? 'BALANCED';
+  const teamOrder: TeamOrderMode = activeCar.strategy.teamOrder ?? 'NONE';
+  const teammate = playerCars.find((c) => c.driverId !== activeCar.driverId && !c.dnf);
+
+  const tacticsSummary =
+    teamOrder === 'SWAP'
+      ? 'Swap'
+      : teamOrder === 'HOLD_UP'
+        ? 'Retener'
+        : fuelMode === 'PUSH'
+          ? 'M. Rica'
+          : fuelMode === 'SAVE'
+            ? 'Ahorro'
+            : overtakeMode === 'AGGRESSIVE'
+              ? 'Agresivo'
+              : overtakeMode === 'CAREFUL'
+                ? 'Cuidado'
+                : 'Planes';
+  const tacticsHighlight =
+    teamOrder !== 'NONE' || fuelMode !== 'BALANCED' || overtakeMode !== 'BALANCED';
 
   const toggle = (key: Exclude<ActivePopover, null>) => {
     setPopover((prev) => (prev === key ? null : key));
@@ -271,6 +370,120 @@ export function CompactPitWallDock({
             </div>
           )}
 
+          {popover === 'TACTICS' && (
+            <div className="pop-content pop-tactics-content">
+              <div className="tactics-section-label">
+                <span>Planes Tácticos 1-Clic (configuran ritmo + ERS + combustible + duelos)</span>
+              </div>
+              <div className="tactics-plan-grid">
+                {TACTICAL_PLANS.map((plan) => (
+                  <button
+                    key={plan.id}
+                    type="button"
+                    className="pop-choice-btn tactics-plan-btn"
+                    onClick={() => {
+                      onUpdateCommand(activeCar.driverId, plan.patch);
+                      setPopover(null);
+                    }}
+                  >
+                    <strong>{plan.label}</strong>
+                    <small>{plan.desc}</small>
+                  </button>
+                ))}
+              </div>
+
+              <div className="tactics-section-label">
+                <span>
+                  <Fuel size={12} /> Mezcla de Combustible
+                </span>
+                <b className={activeCar.fuelKg < 4 ? 'text-danger' : ''}>
+                  {activeCar.fuelKg.toFixed(1)} kg restantes
+                </b>
+              </div>
+              <div className="pop-option-grid-3">
+                {FUEL_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`pop-choice-btn ${fuelMode === opt.id ? 'active-cyan' : ''}`}
+                    onClick={() => onUpdateCommand(activeCar.driverId, { fuelMode: opt.id })}
+                  >
+                    <strong>{opt.label}</strong>
+                    <small>{opt.desc}</small>
+                  </button>
+                ))}
+              </div>
+
+              <div className="tactics-section-label">
+                <span>
+                  <Swords size={12} /> Actitud de Adelantamiento
+                </span>
+              </div>
+              <div className="pop-option-grid-3">
+                {OVERTAKE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`pop-choice-btn ${overtakeMode === opt.id ? 'active' : ''}`}
+                    onClick={() => onUpdateCommand(activeCar.driverId, { overtakeMode: opt.id })}
+                  >
+                    <strong>{opt.label}</strong>
+                    <small>{opt.desc}</small>
+                  </button>
+                ))}
+              </div>
+
+              <div className="tactics-section-label">
+                <span>
+                  <Users size={12} /> Órdenes de Equipo ({activeCar.code}
+                  {teammate ? ` ↔ ${teammate.code}` : ''})
+                </span>
+              </div>
+              <div className="pop-option-grid-3 team-order-row">
+                <button
+                  type="button"
+                  className={`pop-choice-btn ${teamOrder === 'NONE' ? 'active-cyan' : ''}`}
+                  onClick={() => onUpdateCommand(activeCar.driverId, { teamOrder: 'NONE' })}
+                >
+                  <strong>Libre</strong>
+                  <small>Correr normal</small>
+                </button>
+                <button
+                  type="button"
+                  disabled={!teammate || activeCar.dnf}
+                  className={`pop-choice-btn ${teamOrder === 'SWAP' ? 'active' : ''}`}
+                  onClick={() =>
+                    onUpdateCommand(activeCar.driverId, {
+                      teamOrder: teamOrder === 'SWAP' ? 'NONE' : 'SWAP',
+                    })
+                  }
+                >
+                  <strong>Swap</strong>
+                  <small>{teammate ? `Ceder a ${teammate.code}` : 'Sin compañero'}</small>
+                </button>
+                <button
+                  type="button"
+                  disabled={activeCar.dnf}
+                  className={`pop-choice-btn ${teamOrder === 'HOLD_UP' ? 'active' : ''}`}
+                  onClick={() =>
+                    onUpdateCommand(activeCar.driverId, {
+                      teamOrder: teamOrder === 'HOLD_UP' ? 'NONE' : 'HOLD_UP',
+                    })
+                  }
+                >
+                  <strong>Retener</strong>
+                  <small>Frena rivales detrás</small>
+                </button>
+              </div>
+
+              <div className="pop-rookie-tip">
+                💡 <b>Tip de Muro:</b> Usa <b>Undercut</b> 2 vueltas antes de parar en boxes,{' '}
+                <b>Swap</b> si tu 2º piloto viene con gomas nuevas, y <b>Retener</b> con tu otro auto
+                para abrir hueco al líder.
+              </div>
+            </div>
+          )}
+
           {popover === 'PIT' && (
             <div className="pop-content">
               {proj && (
@@ -387,6 +600,7 @@ export function CompactPitWallDock({
             const cSpec = COMPOUND_SPECS[c.compound];
             const active = c.driverId === activeCar.driverId;
             const dmg = Math.round(c.damage ?? 0);
+            const order = c.strategy.teamOrder ?? 'NONE';
             return (
               <button
                 key={c.driverId}
@@ -411,6 +625,11 @@ export function CompactPitWallDock({
                     ⚠{dmg}%
                   </em>
                 )}
+                {!c.dnf && order !== 'NONE' && (
+                  <em className="dp-box-flag" style={{ background: '#38bdf8', color: '#090c12' }}>
+                    {order === 'SWAP' ? 'SWAP' : 'HOLD'}
+                  </em>
+                )}
                 {!c.dnf && c.strategy.pitRequested && <em className="dp-box-flag">BOX</em>}
               </button>
             );
@@ -429,7 +648,7 @@ export function CompactPitWallDock({
           </span>
         </div>
 
-        {/* 4 Compact Strategy Action Triggers (Tap to Pop Up) */}
+        {/* 5 Compact Strategy Action Triggers (Tap to Pop Up) */}
         <div className="dock-actions">
           <button
             type="button"
@@ -462,6 +681,21 @@ export function CompactPitWallDock({
                     ? 'OVR ARM'
                     : ERS_SHORT[activeCar.strategy.ersMode]}
               </strong>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`dock-pill ${popover === 'TACTICS' ? 'open' : ''} ${
+              tacticsHighlight ? 'pill-ovr' : ''
+            }`}
+            onClick={() => toggle('TACTICS')}
+            title="Planes 1-clic, Combustible, Duelos y Órdenes de Equipo"
+          >
+            <SlidersHorizontal size={14} />
+            <div className="dp-txt">
+              <small>Táctica</small>
+              <strong>{tacticsSummary}</strong>
             </div>
           </button>
 

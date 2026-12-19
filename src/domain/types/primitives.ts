@@ -13,3 +13,13 @@ export type WeatherCondition = 'DRY' | 'LIGHT_RAIN' | 'HEAVY_RAIN';
 export type TrackFlag = 'GREEN' | 'YELLOW' | 'VSC' | 'SC';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 16;
+
+export type FuelMode = 'SAVE' | 'BALANCED' | 'PUSH';
+
+export type OvertakeMode = 'CAREFUL' | 'BALANCED' | 'AGGRESSIVE';
+
+export type TeamOrderMode = 'NONE' | 'SWAP' | 'HOLD_UP';
+
+export type DifficultyLevel = 'ROOKIE' | 'REALISTIC' | 'ELITE';
+
+export type RaceFormat = 'GP' | 'SPRINT';

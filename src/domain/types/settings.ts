@@ -1,3 +1,5 @@
+import type { DifficultyLevel, RaceFormat } from './primitives';
+
 export interface AppSettings {
   renderMode: '3D' | '2D';
   cameraMode: 'TV_HELI' | 'CHASE' | 'ONBOARD' | 'OVERVIEW';
@@ -10,5 +12,9 @@ export interface AppSettings {
   showRacingLine?: boolean;
   /** Show live Race Engineer advice & rookie visual explanations during the race. */
   showEngineerCoach?: boolean;
+  /** Preferred race difficulty for new races. */
+  difficulty?: DifficultyLevel;
+  /** Preferred race format (Full GP vs 10-lap Sprint). */
+  raceFormat?: RaceFormat;
   monteCarloIterations: number;
 }

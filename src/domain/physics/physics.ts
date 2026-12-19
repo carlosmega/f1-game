@@ -3,9 +3,12 @@ import type {
   AeroMode,
   CarState,
   CircuitDefinition,
+  DifficultyLevel,
   DriverDefinition,
   ErsMode,
+  FuelMode,
   PaceMode,
+  RaceFormat,
   TeamDefinition,
   TrackFlag,
   TrackPoint,
@@ -122,6 +125,15 @@ export const ERS_MODIFIERS: Record<
   RECHARGE: { paceDelta: 0.42, batteryPerLap: 24 },
   BALANCED: { paceDelta: 0.0, batteryPerLap: 3.5 },
   DEPLOY: { paceDelta: -0.48, batteryPerLap: -20 },
+};
+
+export const FUEL_MODIFIERS: Record<
+  FuelMode,
+  { paceDelta: number; fuelMult: number; heatDelta: number; wearMult: number }
+> = {
+  SAVE: { paceDelta: 0.26, fuelMult: 0.78, heatDelta: -3.5, wearMult: 0.9 },
+  BALANCED: { paceDelta: 0.0, fuelMult: 1.0, heatDelta: 0.0, wearMult: 1.0 },
+  PUSH: { paceDelta: -0.34, fuelMult: 1.28, heatDelta: 3.5, wearMult: 1.06 },
 };
 
 /**
@@ -245,11 +257,33 @@ export function evaluateCarPhysicsTick(params: {
   trackWetness: number;
   flag: TrackFlag;
   dtSec: number;
+  difficulty?: DifficultyLevel;
+  raceFormat?: RaceFormat;
+  totalLaps?: number;
 }): PhysicsStepOutput {
-  const { car, circuit, team, driver, point, trackTemp, trackWetness, flag, dtSec } = params;
+  const {
+    car,
+    circuit,
+    team,
+    driver,
+    point,
+    trackTemp,
+    trackWetness,
+    flag,
+    dtSec,
+    difficulty = 'REALISTIC',
+    raceFormat = 'GP',
+    totalLaps,
+  } = params;
   const spec = COMPOUND_SPECS[car.compound];
   const paceMod = PACE_MODIFIERS[car.strategy.paceMode];
   const ersMod = ERS_MODIFIERS[car.strategy.ersMode];
+  const rawFuelMode = car.strategy.fuelMode ?? 'BALANCED';
+  // Protect against running bone dry: auto-drop rich mix if fuel is critically low
+  const effectiveFuelMode: FuelMode =
+    rawFuelMode === 'PUSH' && car.fuelKg < 2.2 ? 'BALANCED' : rawFuelMode;
+  const fuelMod = FUEL_MODIFIERS[effectiveFuelMode];
+  const overtakeMode = car.strategy.overtakeMode ?? 'BALANCED';
 
   // 1. Active Aerodynamics (2026 Z-Mode / X-Mode)
   const activeAero = resolveActiveAero(car.strategy.aeroMode, point, trackWetness);
@@ -322,6 +356,17 @@ export function evaluateCarPhysicsTick(params: {
     ? -0.14 * car.dirtyAir // slight tow slipstream on straight
     : 0.48 * car.dirtyAir * (0.4 + point.curvature);
 
+  // Fuel mixture & difficulty balance (zero-cost no-op when REALISTIC & BALANCED)
+  const fuelMixPaceDelta = car.fuelKg <= 0.15 ? 2.8 : fuelMod.paceDelta;
+  const difficultyPaceDelta =
+    difficulty === 'ROOKIE'
+      ? car.isPlayer
+        ? -0.18
+        : 0.42
+      : difficulty === 'ELITE' && !car.isPlayer
+        ? -0.18
+        : 0;
+
   let effectiveLapTimeSec =
     circuit.baseLapTimeSec +
     team.carPaceDelta +
@@ -336,7 +381,9 @@ export function evaluateCarPhysicsTick(params: {
     thermalPenalty +
     wetPenalty +
     damagePenalty +
-    dirtyAirPacePenalty;
+    dirtyAirPacePenalty +
+    fuelMixPaceDelta +
+    difficultyPaceDelta;
 
   // Track wetness naturally slows all cars slightly even on proper wet tyres
   effectiveLapTimeSec += (trackWetness / 100) * 5.8;
@@ -359,12 +406,21 @@ export function evaluateCarPhysicsTick(params: {
   const targetTempBase = spec.isWet
     ? 62 + trackTemp * 0.42 - trackWetness * 0.24
     : 68 + trackTemp * 0.82 - trackWetness * 0.35;
-  const dirtyAirHeat = car.dirtyAir * 6.5;
+  const dirtyAirHeat = car.dirtyAir * (overtakeMode === 'CAREFUL' ? 5.2 : 6.5);
   const cornerLoadHeat = point.curvature * 5.0;
   const scCooling = flag === 'SC' ? -14 : flag === 'VSC' ? -8 : 0;
   const targetTemp = Math.max(
     40,
-    Math.min(138, targetTempBase + paceMod.heatDelta + aeroHeatDelta + dirtyAirHeat + cornerLoadHeat + scCooling)
+    Math.min(
+      138,
+      targetTempBase +
+        paceMod.heatDelta +
+        fuelMod.heatDelta +
+        aeroHeatDelta +
+        dirtyAirHeat +
+        cornerLoadHeat +
+        scCooling
+    )
   );
   // First-order thermal response
   const tempAlpha = Math.min(1, dtSec * 0.14);
@@ -375,6 +431,10 @@ export function evaluateCarPhysicsTick(params: {
   const fuelWearFactor = 0.92 + (car.fuelKg / 75) * 0.16;
   const flagWearMult = flag === 'SC' ? 0.35 : flag === 'VSC' ? 0.55 : 1.0;
   const damageWearMult = 1 + Math.min(100, car.damage ?? 0) * 0.003;
+  const sprintWearMult = raceFormat === 'SPRINT' ? 1.55 : 1.0;
+  const rookieWearMult = difficulty === 'ROOKIE' && car.isPlayer ? 0.88 : 1.0;
+  const overtakeWearMult =
+    overtakeMode === 'AGGRESSIVE' ? 1.08 : overtakeMode === 'CAREFUL' ? 0.93 : 1.0;
 
   const mechWearPerLap =
     spec.mechWearPerLap *
@@ -382,10 +442,14 @@ export function evaluateCarPhysicsTick(params: {
     team.tyreWearFactor *
     driverTyreFactor *
     paceMod.wearMult *
+    fuelMod.wearMult *
     aeroWearMult *
     fuelWearFactor *
     damageWearMult *
-    flagWearMult;
+    flagWearMult *
+    sprintWearMult *
+    rookieWearMult *
+    overtakeWearMult;
   const mechWearDelta = mechWearPerLap * lapFraction;
 
   // Thermal wear per tick (spikes if overheating or driving wets on dry tarmac)
@@ -400,14 +464,17 @@ export function evaluateCarPhysicsTick(params: {
   if (spec.isWet && trackWetness < spec.optWetMin) {
     thermalWearPerLap += (spec.optWetMin - trackWetness) * 0.25;
   }
-  const thermalWearDelta = thermalWearPerLap * lapFraction * flagWearMult;
+  const thermalWearDelta = thermalWearPerLap * lapFraction * flagWearMult * sprintWearMult;
 
   // 5. Battery & Fuel deltas
   const scBatteryBonus = flag === 'SC' || flag === 'VSC' ? 14 : 0;
   const batteryDelta = (batteryPerLap + scBatteryBonus) * lapFraction;
 
-  const baseFuelPerLap = 74 / circuit.laps;
-  const fuelDeltaKg = baseFuelPerLap * paceMod.fuelMult * flagWearMult * lapFraction;
+  const raceLaps = totalLaps ?? circuit.laps;
+  const baseFuelLoad = raceFormat === 'SPRINT' ? 26 : 74;
+  const baseFuelPerLap = baseFuelLoad / Math.max(1, raceLaps);
+  const fuelDeltaKg =
+    baseFuelPerLap * paceMod.fuelMult * fuelMod.fuelMult * flagWearMult * lapFraction;
 
   // 6. Instantaneous speed estimate (km/h) for HUD & visual motion feel
   const avgSpeedKmh = (circuit.lengthKm / effectiveLapTimeSec) * 3600;

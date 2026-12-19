@@ -900,10 +900,115 @@
   font-weight: 700;
 }
 
+/* ==================== PIT WALL TACTICS POPOVER & GAME MODE SELECTORS ==================== */
+
+.pop-tactics-content {
+  gap: 8px;
+}
+
+.tactics-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.tactics-section-label span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tactics-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tactics-plan-btn {
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.92), rgba(15, 23, 42, 0.92));
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.tactics-plan-btn:hover {
+  border-color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.team-order-row button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.setup-mode-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.setup-mode-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mode-btn-group {
+  display: grid;
+  gap: 6px;
+}
+
+.mode-btn-group.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.mode-btn-group.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mode-pill-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border-subtle);
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.mode-pill-btn strong {
+  font-size: 0.78rem;
+}
+
+.mode-pill-btn small {
+  font-size: 0.64rem;
+  color: var(--text-secondary);
+  line-height: 1.25;
+}
+
+.mode-pill-btn.active {
+  border-color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.mode-pill-btn.active-amber {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.18);
+}
+
 @media (max-width: 900px) {
   .eng-grid,
   .guide-causes-grid,
-  .guide-tools-grid {
+  .guide-tools-grid,
+  .setup-mode-grid {
     grid-template-columns: 1fr;
   }
 
@@ -913,3 +1018,4 @@
     flex-wrap: wrap;
   }
 }
+

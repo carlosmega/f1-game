@@ -240,16 +240,16 @@ export function BroadcastCameraAndAtmosphere({
       targetRoll = Math.max(-0.075, Math.min(0.075, pose.bankAngle * 0.7));
     } else {
       const angle = clock.elapsedTime * 0.055 + rigVal.sweepAngle * 0.6;
-      const dist = 16.5 * zoom;
+      const dist = 17.5 * zoom;
       targetPos.set(
         sx + Math.sin(angle) * dist,
-        sy + 8.8 * zoom + rigVal.heightBoost * 0.5,
+        sy + 12.2 * zoom + rigVal.heightBoost * 0.5,
         sz + Math.cos(angle) * dist
       );
       lookAtPos.set(
-        sx + Math.sin(pose.heading) * 4.5,
+        sx + Math.sin(pose.heading) * 6.0,
         sy + 0.65,
-        sz + Math.cos(pose.heading) * 4.5
+        sz + Math.cos(pose.heading) * 6.0
       );
     }
 
@@ -280,12 +280,14 @@ export function BroadcastCameraAndAtmosphere({
     camera.rotation.z += pitVal.dutchRoll + smoothCamRoll.current;
 
     if (camera instanceof THREE.PerspectiveCamera) {
+      // Portrait phones have narrow horizontal framing at 45° vertical FOV; boost FOV gently so the full track fits!
+      const portraitBoost = camera.aspect < 0.85 ? Math.min(16, (0.85 - camera.aspect) * 38) : 0;
       const targetFov =
-        mode === 'ONBOARD'
+        (mode === 'ONBOARD'
           ? 55 + speedNorm * 9
           : mode === 'CHASE'
             ? 43 + speedNorm * 10
-            : rigVal.fov;
+            : rigVal.fov) + portraitBoost;
       if (Math.abs(camera.fov - targetFov) > 0.08) {
         camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-Math.min(delta, 0.1) * 4.5));
         camera.updateProjectionMatrix();

@@ -102,6 +102,94 @@ export function getRacingLineChevronTexture(anisotropy: number): THREE.CanvasTex
   return tex;
 }
 
+/**
+ * Instant (<3ms) crisp micro-aggregate F1 asphalt texture so the circuit renders immediately on Frame 1
+ * with zero Suspense blank screen while 2K photographic WebPs stream in asynchronously.
+ */
+let cachedInstantAsphaltTex: THREE.CanvasTexture | null = null;
+export function getInstantAsphaltTexture(anisotropy: number): THREE.CanvasTexture {
+  if (cachedInstantAsphaltTex) return cachedInstantAsphaltTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#2d3139';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle longitudinal lane paving seam & fine tarmac aggregate grain
+  ctx.fillStyle = 'rgba(18, 21, 26, 0.24)';
+  ctx.fillRect(126, 0, 4, 256);
+  for (let i = 0; i < 4200; i++) {
+    const x = (i * 73 + (i % 17) * 11) % 256;
+    const y = (i * 131 + (i % 13) * 7) % 256;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(92, 98, 110, 0.22)' : 'rgba(14, 16, 20, 0.28)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedInstantAsphaltTex = tex;
+  return tex;
+}
+
+/** Instant manicured F1 stadium-striped lawn grass texture (lush & crisp on Frame 1). */
+let cachedInstantGrassTex: THREE.CanvasTexture | null = null;
+export function getInstantGrassTexture(anisotropy: number): THREE.CanvasTexture {
+  if (cachedInstantGrassTex) return cachedInstantGrassTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  // Manicured mowed stadium grass stripes
+  ctx.fillStyle = '#3d6338';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = '#477240';
+  ctx.fillRect(0, 0, 128, 256);
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 59) % 256;
+    const y = (i * 103) % 256;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(98, 146, 76, 0.2)' : 'rgba(28, 48, 24, 0.22)';
+    ctx.fillRect(x, y, 2, 3);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedInstantGrassTex = tex;
+  return tex;
+}
+
+/** Instant natural pebble gravel-trap texture. */
+let cachedInstantGravelTex: THREE.CanvasTexture | null = null;
+export function getInstantGravelTexture(anisotropy: number): THREE.CanvasTexture {
+  if (cachedInstantGravelTex) return cachedInstantGravelTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#a99c82';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3200; i++) {
+    const x = (i * 67) % 256;
+    const y = (i * 89) % 256;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(220, 210, 190, 0.36)' : 'rgba(84, 76, 62, 0.34)';
+    ctx.fillRect(x, y, 3, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedInstantGravelTex = tex;
+  return tex;
+}
+
 /** Realistic fine-grain FIA green synthetic astroturf corner-exit texture with tire scuff wear */
 let cachedAstroturfTex: THREE.CanvasTexture | null = null;
 
@@ -355,12 +443,15 @@ export function getBrakingBoardTexture(label: string): THREE.CanvasTexture {
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 12;
   ctx.strokeRect(6, 6, 244, 148);
+  ctx.fillStyle = '#e10600';
+  ctx.fillRect(12, 12, 232, 14);
   ctx.fillStyle = '#0f172a';
   ctx.font = '900 94px "Barlow Condensed", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, 128, 86);
+  ctx.fillText(label, 128, 92);
   const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   boardTexCache.set(label, tex);
   return tex;

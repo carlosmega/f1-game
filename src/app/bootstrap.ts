@@ -61,6 +61,8 @@ export function startApp(): () => void {
       circuitId,
       playerTeamId: season.playerTeamId,
       forceWeather: 'AUTO',
+      difficulty: settings.difficulty ?? 'ROOKIE',
+      raceFormat: settings.raceFormat ?? 'GP',
       roster: applyEngineeringToRoster(
         leagueRoster(league),
         season.engineering,

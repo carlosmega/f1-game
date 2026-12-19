@@ -245,3 +245,26 @@
   background: var(--bg-surface);
   color: var(--text-primary);
 }
+
+.sprint-mini-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  vertical-align: middle;
+}
+
+.show-sm-inline,
+.mobile-header-controls,
+.mobile-header-drawer,
+.mobile-cam-chip {
+  display: none;
+}
+

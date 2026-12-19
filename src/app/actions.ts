@@ -12,7 +12,9 @@ import type {
   AppSettings,
   CircuitCarSetup,
   CustomLeagueConfig,
+  DifficultyLevel,
   DriverStrategyCommand,
+  RaceFormat,
   RaceState,
   SeasonSaveData,
   SimSpeed,
@@ -48,6 +50,8 @@ export interface NewRaceConfig {
   playerTeamId: string;
   forceWeather: ForceWeather;
   startingCompounds?: Record<string, TyreCompound>;
+  difficulty?: DifficultyLevel;
+  raceFormat?: RaceFormat;
 }
 
 const sim = () => getSimClient();
@@ -64,14 +68,20 @@ function updateSeason(updater: (prev: SeasonSaveData) => SeasonSaveData): void {
 
 /** Creates a race with the current league roster plus the player's installed R&D upgrades & setup. */
 function initRace(config: NewRaceConfig): void {
-  const baseRoster = leagueRoster(campaign().league);
+  const { settings, league, season } = campaign();
+  const baseRoster = leagueRoster(league);
   const upgradedRoster = applyEngineeringToRoster(
     baseRoster,
-    campaign().season.engineering,
+    season.engineering,
     config.playerTeamId,
     config.circuitId
   );
-  sim().initRace({ ...config, roster: upgradedRoster });
+  sim().initRace({
+    ...config,
+    difficulty: config.difficulty ?? settings.difficulty ?? 'ROOKIE',
+    raceFormat: config.raceFormat ?? settings.raceFormat ?? 'GP',
+    roster: upgradedRoster,
+  });
 }
 
 // ---- Engineering & Car R&D ---------------------------------------------------------------
@@ -105,12 +115,14 @@ export function updateCircuitCarSetup(patch: Partial<CircuitCarSetup>): void {
 /** Re-applies installed engineering upgrades & setup to the current pre-race grid (no-op mid-race). */
 export function applyEngineeringToPreRace(circuitIdOverride?: string): void {
   const curRace = race().raceState;
-  const season = campaign().season;
+  const { season, settings } = campaign();
   if (!curRace || curRace.status === 'PRE_RACE' || curRace.status === 'FINISHED') {
     initRace({
       circuitId: circuitIdOverride ?? curRace?.circuitId ?? 'mexico',
       playerTeamId: curRace?.playerTeamId ?? season.playerTeamId,
       forceWeather: 'AUTO',
+      difficulty: curRace?.difficulty ?? settings.difficulty,
+      raceFormat: curRace?.raceFormat ?? settings.raceFormat,
     });
   }
 }
@@ -164,6 +176,12 @@ export function startRace(): void {
 export function startNewRace(config: NewRaceConfig): void {
   ui.set({ showSetup: false });
   useRaceStore.setState({ simSpeed: 1, mcResult: null });
+  if (config.difficulty || config.raceFormat) {
+    updateSettings({
+      ...(config.difficulty ? { difficulty: config.difficulty } : {}),
+      ...(config.raceFormat ? { raceFormat: config.raceFormat } : {}),
+    });
+  }
   initRace(config);
   updateSeason((prev) =>
     prev.playerTeamId === config.playerTeamId ? prev : { ...prev, playerTeamId: config.playerTeamId }

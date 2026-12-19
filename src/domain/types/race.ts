@@ -1,4 +1,17 @@
-import type { ActiveAeroState, AeroMode, ErsMode, PaceMode, TrackFlag, TyreCompound, WeatherCondition } from './primitives';
+import type {
+  ActiveAeroState,
+  AeroMode,
+  DifficultyLevel,
+  ErsMode,
+  FuelMode,
+  OvertakeMode,
+  PaceMode,
+  RaceFormat,
+  TeamOrderMode,
+  TrackFlag,
+  TyreCompound,
+  WeatherCondition,
+} from './primitives';
 import type { Roster } from './roster';
 
 export interface DriverStrategyCommand {
@@ -8,6 +21,12 @@ export interface DriverStrategyCommand {
   overrideArmed: boolean;
   pitRequested: boolean;
   nextCompound: TyreCompound;
+  /** Fuel mixture / Lift & Coast management (optional; defaults to BALANCED). */
+  fuelMode?: FuelMode;
+  /** Wheel-to-wheel overtaking & defence attitude (optional; defaults to BALANCED). */
+  overtakeMode?: OvertakeMode;
+  /** Team order issued from the Pit Wall (optional; defaults to NONE). */
+  teamOrder?: TeamOrderMode;
 }
 
 export interface LapTelemetryPoint {
@@ -172,6 +191,10 @@ export interface RaceState {
   lightsOutAt?: number;
   status: 'PRE_RACE' | 'RACING' | 'FINISHED';
   seed: number;
+  /** AI & tyre-wear difficulty (defaults to REALISTIC when absent). */
+  difficulty?: DifficultyLevel;
+  /** Full GP or 10-lap Sprint format (defaults to GP when absent). */
+  raceFormat?: RaceFormat;
   /** Teams & drivers of this race. Stored with the state so saved races keep their own roster. */
   roster: Roster;
 }

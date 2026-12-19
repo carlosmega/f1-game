@@ -423,7 +423,7 @@
 @media (max-width: 720px) {
   .floating-tower-body {
     width: 184px;
-    max-height: calc(100dvh - 190px);
+    max-height: calc(100dvh - 170px);
   }
   .dock-icon-pill span {
     display: none;
@@ -431,6 +431,16 @@
   .compact-command-bar {
     width: 100%;
     padding: 5px 6px;
+    gap: 5px;
+  }
+  .dock-popover-compact {
+    max-height: 62dvh;
+    overflow-y: auto;
+  }
+  .stage-banner {
+    bottom: 68px;
+    padding: 8px 10px;
+    gap: 8px;
   }
 }
 

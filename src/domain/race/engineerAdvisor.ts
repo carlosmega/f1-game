@@ -238,6 +238,26 @@ export function evaluateEngineerAdvice(
     };
   }
 
+  // 8b. WARNING: Low fuel while pushing rich fuel mixture
+  const estLapsLeft = Math.max(1, state.totalLaps - car.lap + 1);
+  const fuelPerLap = (state.raceFormat === 'SPRINT' ? 26 : 74) / Math.max(1, state.totalLaps);
+  if (
+    car.fuelKg < estLapsLeft * fuelPerLap * 0.88 &&
+    (car.strategy.fuelMode ?? 'BALANCED') !== 'SAVE' &&
+    lapsLeft >= 2
+  ) {
+    return {
+      id: 'fuel-low',
+      severity: 'warning',
+      driverId: car.driverId,
+      driverCode: car.code,
+      title: `Combustible justo (${car.fuelKg.toFixed(1)} kg)`,
+      reason: `${car.code} consume más rápido de lo proyectado. Activa Ahorro (Lift & Coast) unas vueltas para no quedarte sin potencia al final.`,
+      actionLabel: 'Combustible: Ahorro',
+      actionPatch: { fuelMode: 'SAVE' },
+    };
+  }
+
   // 9. OPPORTUNITY: Manual Override 350kW available to overtake car ahead!
   if (
     car.overrideAvailable &&

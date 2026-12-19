@@ -78,6 +78,11 @@ export interface CarState {
   peekCooldownUntil?: number;
   /** Smoothed per-car longitudinal pace factor for realistic braking/acceleration inertia. */
   longitudinalPace?: number;
+  /**
+   * Actual forward speed along the track (world m/s), integrated with limited
+   * acceleration so pace changes and car-following never jump from one tick to the next.
+   */
+  longSpeed?: number;
   /** Standing start: seconds from lights out until this car moves. */
   reactionSec?: number;
   /** Standing start: launch quality (1 = clean, < 0.8 = wheelspin). */

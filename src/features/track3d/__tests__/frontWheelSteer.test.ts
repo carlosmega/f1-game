@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeFrontWheelSteerAngles,
   extractSteerableFrontWheels,
+  wheelSpinStep,
 } from '../geometry/frontWheelSteer';
 
 describe('frontWheelSteer', () => {
@@ -25,7 +26,7 @@ describe('frontWheelSteer', () => {
     expect(Math.abs(extreme.frAngle)).toBeLessThanOrEqual(0.37);
   });
 
-  it('splits merged wheel geometry into FL and FR kingpin pivots and restores cleanly on dispose', () => {
+  it('splits merged wheel geometry into steering front pivots and four spinning wheels, restoring on dispose', () => {
     const root = new THREE.Group();
     const geom = new THREE.BufferGeometry();
     // 4 triangles: FL (+z, -x), FR (+z, +x), RL (-z, -x), RR (-z, +x)
@@ -50,12 +51,22 @@ describe('frontWheelSteer', () => {
     expect(wheels!.flPivot.position.z).toBeGreaterThan(1.0);
     expect(wheels!.frPivot.position.x).toBeGreaterThan(0.5);
     expect(wheels!.frPivot.position.z).toBeGreaterThan(1.0);
-    // Original mesh should retain only the 2 rear triangles (6 indices)
-    expect(mesh.geometry.getIndex()?.count).toBe(6);
+    // All four wheels now roll: the original mesh keeps nothing, each wheel has a spin group
+    expect(mesh.geometry.getIndex()?.count).toBe(0);
+    expect(wheels!.spins).toHaveLength(4);
+    const rear = wheels!.spins.filter((g) => g.parent === root);
+    expect(rear).toHaveLength(2);
+    for (const g of rear) expect(g.position.z).toBeLessThan(-1.0);
 
     wheels!.dispose();
     expect(mesh.geometry).toBe(geom);
     geom.dispose();
     mat.dispose();
+  });
+
+  it('rolls a wheel by distance over radius, capped so it never seems to spin backwards', () => {
+    expect(wheelSpinStep(0.1, 0.34)).toBeCloseTo(0.1 / 0.34, 6);
+    expect(wheelSpinStep(5, 0.34)).toBe(0.48);
+    expect(wheelSpinStep(-1, 0.34)).toBe(0);
   });
 });

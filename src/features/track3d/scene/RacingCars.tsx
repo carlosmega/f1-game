@@ -14,7 +14,16 @@ import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { evaluateDnfRecovery, evaluateIncidentPose, lerpAngle } from '../geometry/carKinematics';
-import { computeFrontWheelSteerAngles } from '../geometry/frontWheelSteer';
+import {
+  buildSubGeometry,
+  classifyWheelTriangles,
+  computeFrontWheelSteerAngles,
+  emptyWheelBoxes,
+  isWheelMaterialName,
+  WHEEL_CORNERS,
+  type WheelCorner,
+  wheelSpinStep,
+} from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
 import { renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
@@ -31,6 +40,10 @@ import {
 } from '../geometry/carBodyDynamics';
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 import { createSkidMarks } from './skidMarks';
+import { carAudioFeed, carAudioMeta } from './carAudioFeed';
+
+/** Tyre radius in car-model space (sidewalls span y ≈ 0 to 0.68). */
+const WHEEL_RADIUS_MODEL = 0.34;
 
 /** Tyre contact points in car-model space (RB22: wheels at x ±0.78, axles at z ±1.95). */
 const WHEELS: ReadonlyArray<readonly [string, number, number, number]> = [
@@ -47,6 +60,10 @@ interface RB22LodMeshEntry {
   material: THREE.Material;
   worldMatrix: THREE.Matrix4;
   colorRole: 'paint' | 'accent' | 'led' | 'static';
+  /** A wheel split out so it can roll: geometry is centred on its axle (model space). */
+  wheel?: { corner: WheelCorner; center: THREE.Vector3 };
+  /** Geometry built here (not the GLB's own), to dispose with the entry. */
+  ownsGeometry?: boolean;
 }
 
 /** One family of instanced car meshes: a model (near + far LOD) shared by one or more teams. */
@@ -67,11 +84,29 @@ function buildRB22Entries(
   scene: THREE.Object3D,
   maxAniso: number,
   keyPrefix: string,
-  mode: 'tint' | 'livery' = 'tint'
+  mode: 'tint' | 'livery' = 'tint',
+  rollingWheels = false
 ): RB22LodMeshEntry[] {
   const tint = mode === 'tint';
   scene.updateMatrixWorld(true);
   const entries: RB22LodMeshEntry[] = [];
+
+  // Wheels that roll: sort every wheel mesh's triangles into the four corners first, so all
+  // parts of one wheel share the axle centre found across tyre, hub and disc together.
+  const wheelBoxes = emptyWheelBoxes();
+  const wheelSplits = new Map<THREE.Mesh, Record<WheelCorner | 'rest', number[]>>();
+  if (rollingWheels) {
+    scene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+      const m = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!isWheelMaterialName(m?.name ?? '')) return;
+      wheelSplits.set(obj, classifyWheelTriangles(obj.geometry, obj.matrixWorld, wheelBoxes));
+    });
+  }
+  const wheelCenters = {} as Record<WheelCorner, THREE.Vector3>;
+  for (const k of WHEEL_CORNERS) {
+    if (!wheelBoxes[k].isEmpty()) wheelCenters[k] = wheelBoxes[k].getCenter(new THREE.Vector3());
+  }
 
   scene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
@@ -135,6 +170,35 @@ function buildRB22Entries(
       material = clonedMat;
     }
 
+    const split = wheelSplits.get(obj);
+    if (split) {
+      for (const k of WHEEL_CORNERS) {
+        const center = wheelCenters[k];
+        if (!center || split[k].length === 0) continue;
+        entries.push({
+          key: `${keyPrefix}${obj.name}_${k}_${entries.length}`,
+          geometry: buildSubGeometry(obj.geometry, split[k], obj.matrixWorld, center),
+          material,
+          worldMatrix: new THREE.Matrix4(),
+          colorRole,
+          wheel: { corner: k, center },
+          ownsGeometry: true,
+        });
+      }
+      if (split.rest.length > 0) {
+        const rest = obj.geometry.clone();
+        rest.setIndex(split.rest);
+        entries.push({
+          key: `${keyPrefix}${obj.name}_rest_${entries.length}`,
+          geometry: rest,
+          material,
+          worldMatrix: obj.matrixWorld.clone(),
+          colorRole,
+          ownsGeometry: true,
+        });
+      }
+      return;
+    }
     entries.push({
       key: `${keyPrefix}${obj.name}_${entries.length}`,
       geometry: obj.geometry,
@@ -195,7 +259,7 @@ export function RacingCarsRB22Instanced({
   }, [samples]);
 
   const lodEntries = useMemo(
-    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_') : []),
+    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', true) : []),
     [lodGltf, maxAniso]
   );
   const farEntries = useMemo(
@@ -205,7 +269,7 @@ export function RacingCarsRB22Instanced({
 
   // Red Bull rivals keep the RB22's own livery instead of a flat team tint.
   const lodLiveryEntries = useMemo(
-    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery') : []),
+    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery', true) : []),
     [lodGltf, maxAniso]
   );
   const farLiveryEntries = useMemo(
@@ -221,7 +285,7 @@ export function RacingCarsRB22Instanced({
       if (!loaded?.far) continue;
       list.push({
         key: teamId,
-        near: loaded.near ? buildRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery') : [],
+        near: loaded.near ? buildRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery', true) : [],
         far: buildRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
       });
     }
@@ -248,8 +312,10 @@ export function RacingCarsRB22Instanced({
   useEffect(() => {
     return () => {
       for (const g of groups) {
-        g.near.forEach((e) => e.material.dispose());
-        g.far.forEach((e) => e.material.dispose());
+        for (const e of [...g.near, ...g.far]) {
+          e.material.dispose();
+          if (e.ownsGeometry) e.geometry.dispose();
+        }
       }
     };
   }, [groups]);
@@ -282,7 +348,9 @@ export function RacingCarsRB22Instanced({
   const incidentBurstRef = useRef(new Map<string, number>());
   const sparkCooldownRef = useRef(new Map<string, number>());
   const lockupCooldownRef = useRef(new Map<string, number>());
-  const heroSteerAnglesRef = useRef({ flAngle: 0, frAngle: 0 });
+  const heroSteerAnglesRef = useRef({ flAngle: 0, frAngle: 0, spin: 0 });
+  /** Accumulated wheel roll angle per car (rad). */
+  const wheelSpinMapRef = useRef(new Map<string, number>());
   const smokeEmitAccumRef = useRef(0);
   const lastRaceIdRef = useRef<string | null>(null);
   const fxHandleRef = useRef<IncidentEffectsHandle | null>(null);
@@ -314,6 +382,8 @@ export function RacingCarsRB22Instanced({
     return m;
   }, []);
   const posVec = useMemo(() => new THREE.Vector3(), []);
+  const wheelEuler = useMemo(() => new THREE.Euler(), []);
+  const wheelMat = useMemo(() => new THREE.Matrix4(), []);
   const flareVec = useMemo(() => new THREE.Vector3(), []);
   // HDR colours (above 1) so the bloom pass picks the glow up.
   const flareRed = useMemo(() => new THREE.Color(3.4, 0.22, 0.12), []);
@@ -362,6 +432,9 @@ export function RacingCarsRB22Instanced({
   }, [roster.drivers]);
 
   const worldPerReal = trackLength / Math.max(1, circuit.lengthKm * 1000);
+  useEffect(() => {
+    carAudioMeta.worldPerReal = worldPerReal;
+  }, [worldPerReal]);
   const skids = useMemo(() => createSkidMarks(900), []);
   useEffect(() => () => skids.dispose(), [skids]);
   /** A short front-wheel lock under braking (no incident): mark one wheel until `until`. */
@@ -454,8 +527,10 @@ export function RacingCarsRB22Instanced({
     if (lastRaceIdRef.current !== state.raceId) {
       lastRaceIdRef.current = state.raceId;
       prevSpeedMapRef.current.clear();
+      wheelSpinMapRef.current.clear();
       for (const b of bodyMapRef.current.values()) resetBodySpring(b);
       drawnMapRef.current.clear();
+      carAudioFeed.clear();
       lockupMarkRef.current.clear();
       skids.clear();
       joltSeenRef.current.clear();
@@ -513,6 +588,8 @@ export function RacingCarsRB22Instanced({
       // Marshals clear retired (DNF) cars behind the barrier so stranded cars do not stay parked roadside
       const dnfRecovery = evaluateDnfRecovery(state.elapsedTime, car.incident, car.dnf);
       if (dnfRecovery.removed) {
+        const gone = carAudioFeed.get(car.driverId);
+        if (gone) gone.active = false;
         shadowsRef.current.setMatrixAt(i, zeroMat);
         if (isSelected) {
           if (heroGroupRef.current) heroGroupRef.current.visible = false;
@@ -581,14 +658,38 @@ export function RacingCarsRB22Instanced({
       // Drawn velocity (world units per rendered second), for effects that carry momentum.
       let carVx = 0;
       let carVz = 0;
+      let spinAngle = wheelSpinMapRef.current.get(car.driverId) ?? (i * 0.37) % (Math.PI * 2);
       if (drawn && clampedDt > 0 && activeSpeed > 0) {
         const vx = (cx - drawn.x) / clampedDt;
         const vz = (cz - drawn.z) / clampedDt;
         if (vx * vx + vz * vz < 200 * 200) {
           carVx = vx;
           carVz = vz;
+          // Roll the wheels by the ground actually covered on screen (slop-newyork).
+          spinAngle =
+            (spinAngle + wheelSpinStep(Math.hypot(vx, vz) * clampedDt, WHEEL_RADIUS_MODEL * CAR_SCALE)) %
+            (Math.PI * 2);
         }
       }
+      wheelSpinMapRef.current.set(car.driverId, spinAngle);
+      let audio = carAudioFeed.get(car.driverId);
+      if (!audio) {
+        audio = { x: 0, y: 0, z: 0, vx: 0, vz: 0, speedKmh: 0, longAccel: 0, active: true };
+        carAudioFeed.set(car.driverId, audio);
+      }
+      audio.x = cx;
+      audio.y = cy;
+      audio.z = cz;
+      audio.vx = carVx;
+      audio.vz = carVz;
+      audio.speedKmh = car.speedKmh;
+      audio.longAccel = state.status === 'RACING' && !car.dnf ? longAccel : 0;
+      audio.active = !car.dnf;
+      const racingNow = state.status === 'RACING' && !car.dnf;
+      const rivalSteer = computeFrontWheelSteerAngles(
+        racingNow ? pose.signedCurvature : 0,
+        racingNow ? steerYaws[i] : 0
+      );
       const bodyLive = state.status === 'RACING' && !car.dnf && !incOverlay.isSpinning;
       let latAccel = 0;
       if (drawn && bodyLive) {
@@ -772,6 +873,7 @@ export function RacingCarsRB22Instanced({
           state.status === 'RACING' && !car.dnf ? pose.signedCurvature : 0,
           state.status === 'RACING' && !car.dnf ? steerYaws[i] : 0
         );
+        heroSteerAnglesRef.current.spin = spinAngle;
         const steerSmooth = 1 - Math.exp(-clampedDt * 14);
         heroSteerAnglesRef.current.flAngle +=
           (targetWheels.flAngle - heroSteerAnglesRef.current.flAngle) * steerSmooth;
@@ -816,7 +918,20 @@ export function RacingCarsRB22Instanced({
         const inst = refs[m];
         if (!inst) continue;
         const entry = entries[m];
-        finalMat.multiplyMatrices(carMat, entry.worldMatrix);
+        if (entry.wheel) {
+          // Roll about the axle; front wheels also steer about the kingpin.
+          const front = entry.wheel.corner === 'fl' || entry.wheel.corner === 'fr';
+          wheelEuler.set(
+            spinAngle,
+            front ? (entry.wheel.corner === 'fl' ? rivalSteer.flAngle : rivalSteer.frAngle) : 0,
+            0,
+            'YXZ'
+          );
+          wheelMat.makeRotationFromEuler(wheelEuler).setPosition(entry.wheel.center);
+          finalMat.multiplyMatrices(carMat, wheelMat);
+        } else {
+          finalMat.multiplyMatrices(carMat, entry.worldMatrix);
+        }
         inst.setMatrixAt(slot, finalMat);
 
         if (entry.colorRole === 'paint') {

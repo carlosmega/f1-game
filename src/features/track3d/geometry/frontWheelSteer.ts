@@ -3,6 +3,8 @@ import * as THREE from 'three';
 export interface SteerableFrontWheels {
   flPivot: THREE.Group;
   frPivot: THREE.Group;
+  /** Spin groups of every wheel found (front ones sit inside the steering pivots). */
+  spins: THREE.Group[];
   dispose: () => void;
 }
 
@@ -53,138 +55,155 @@ function buildSubGeometry(
   return out;
 }
 
+export type WheelCorner = 'fl' | 'fr' | 'rl' | 'rr';
+export const WHEEL_CORNERS: readonly WheelCorner[] = ['fl', 'fr', 'rl', 'rr'];
+
+export function isWheelMaterialName(name: string): boolean {
+  return WHEEL_MAT_PATTERN.test(name);
+}
+
 /**
- * Splits merged wheel meshes (tyres, hubs, brake discs) of a cloned hero F1 GLB into
- * left/right front wheel kingpin pivot groups so the front wheels visibly steer in corners
- * and overtakes while keeping all rear wheels and textures untouched.
+ * Sorts a wheel mesh's triangles into the four corners (front: z > 0.65, rear: z < -0.65,
+ * outboard of |x| > 0.35, left at x < 0) and grows each corner's box. Anything else stays
+ * in `rest`. The boxes are shared across all wheel materials of a model so every part of
+ * one wheel (tyre, hub, disc) turns about the same axle.
  */
-export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFrontWheels | null {
-  root.updateMatrixWorld(true);
-  const rootInv = root.matrixWorld.clone().invert();
-
-  interface CandidateSplit {
-    mesh: THREE.Mesh;
-    toRoot: THREE.Matrix4;
-    flTris: number[];
-    frTris: number[];
-    rearTris: number[];
-  }
-
-  const candidates: CandidateSplit[] = [];
-  const flBox = new THREE.Box3();
-  const frBox = new THREE.Box3();
+export function classifyWheelTriangles(
+  geom: THREE.BufferGeometry,
+  toRoot: THREE.Matrix4,
+  boxes: Record<WheelCorner, THREE.Box3>
+): Record<WheelCorner | 'rest', number[]> {
+  const out: Record<WheelCorner | 'rest', number[]> = { fl: [], fr: [], rl: [], rr: [], rest: [] };
+  const pos = geom.getAttribute('position');
+  if (!pos) return out;
+  const index = geom.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
   const centroid = new THREE.Vector3();
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+    a.fromBufferAttribute(pos, i0).applyMatrix4(toRoot);
+    b.fromBufferAttribute(pos, i1).applyMatrix4(toRoot);
+    c.fromBufferAttribute(pos, i2).applyMatrix4(toRoot);
+    centroid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    let corner: WheelCorner | null = null;
+    if (Math.abs(centroid.x) > 0.35) {
+      if (centroid.z > 0.65) corner = centroid.x < 0 ? 'fl' : 'fr';
+      else if (centroid.z < -0.65) corner = centroid.x < 0 ? 'rl' : 'rr';
+    }
+    if (!corner) {
+      out.rest.push(i0, i1, i2);
+      continue;
+    }
+    out[corner].push(i0, i1, i2);
+    boxes[corner].expandByPoint(a).expandByPoint(b).expandByPoint(c);
+  }
+  return out;
+}
+
+export function emptyWheelBoxes(): Record<WheelCorner, THREE.Box3> {
+  return { fl: new THREE.Box3(), fr: new THREE.Box3(), rl: new THREE.Box3(), rr: new THREE.Box3() };
+}
+
+export { buildSubGeometry };
+
+/**
+ * Wheel roll for one frame: distance over radius, capped so a fast wheel never seems to
+ * turn backwards (the stroboscopic "wagon wheel" effect) — slop-newyork caps it at 0.48 rad.
+ */
+export function wheelSpinStep(distance: number, radius: number, maxStep = 0.48): number {
+  if (!(distance > 0) || !(radius > 0)) return 0;
+  return Math.min(maxStep, distance / radius);
+}
+
+/**
+ * Splits merged wheel meshes (tyres, hubs, brake discs) of a cloned hero F1 GLB into the
+ * four wheels. Front wheels hang from kingpin pivots that steer; every wheel has a spin
+ * group that rolls about its axle.
+ */
+export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFrontWheels | null {
+  root.updateMatrixWorld(true);
+  const rootInv = root.matrixWorld.clone().invert();
+  const boxes = emptyWheelBoxes();
+  const candidates: Array<{
+    mesh: THREE.Mesh;
+    toRoot: THREE.Matrix4;
+    tris: Record<WheelCorner | 'rest', number[]>;
+  }> = [];
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
     const matName = (obj.userData.origMatName as string) || mat?.name || '';
-    if (!WHEEL_MAT_PATTERN.test(matName)) return;
-
+    if (!isWheelMaterialName(matName)) return;
     const geom = obj.geometry as THREE.BufferGeometry;
-    const pos = geom.getAttribute('position');
-    if (!pos) return;
-
+    if (!geom.getAttribute('position')) return;
     const toRoot = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
-    const index = geom.getIndex();
-    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-
-    const flTris: number[] = [];
-    const frTris: number[] = [];
-    const rearTris: number[] = [];
-
-    for (let t = 0; t < triCount; t++) {
-      const i0 = index ? index.getX(t * 3) : t * 3;
-      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-
-      a.fromBufferAttribute(pos, i0).applyMatrix4(toRoot);
-      b.fromBufferAttribute(pos, i1).applyMatrix4(toRoot);
-      c.fromBufferAttribute(pos, i2).applyMatrix4(toRoot);
-      centroid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
-
-      // Front wheels sit forward of the cockpit (z > 0.65) and outboard (|x| > 0.35)
-      if (centroid.z > 0.65 && Math.abs(centroid.x) > 0.35) {
-        if (centroid.x < 0) {
-          flTris.push(i0, i1, i2);
-          flBox.expandByPoint(a).expandByPoint(b).expandByPoint(c);
-        } else {
-          frTris.push(i0, i1, i2);
-          frBox.expandByPoint(a).expandByPoint(b).expandByPoint(c);
-        }
-      } else {
-        rearTris.push(i0, i1, i2);
-      }
-    }
-
-    if (flTris.length > 0 || frTris.length > 0) {
-      candidates.push({ mesh: obj, toRoot, flTris, frTris, rearTris });
-    }
+    const tris = classifyWheelTriangles(geom, toRoot, boxes);
+    if (WHEEL_CORNERS.some((k) => tris[k].length > 0)) candidates.push({ mesh: obj, toRoot, tris });
   });
 
-  if (candidates.length === 0 || flBox.isEmpty() || frBox.isEmpty()) {
+  if (candidates.length === 0 || boxes.fl.isEmpty() || boxes.fr.isEmpty()) {
     return null;
   }
 
-  const flCenter = flBox.getCenter(new THREE.Vector3());
-  const frCenter = frBox.getCenter(new THREE.Vector3());
-
+  const centers = {} as Record<WheelCorner, THREE.Vector3>;
+  const spins = {} as Record<WheelCorner, THREE.Group>;
   const flPivot = new THREE.Group();
   flPivot.name = 'FrontWheelPivot_FL';
-  flPivot.position.copy(flCenter);
-
   const frPivot = new THREE.Group();
   frPivot.name = 'FrontWheelPivot_FR';
-  frPivot.position.copy(frCenter);
+  const holders: THREE.Object3D[] = [];
+  for (const k of WHEEL_CORNERS) {
+    if (boxes[k].isEmpty()) continue;
+    centers[k] = boxes[k].getCenter(new THREE.Vector3());
+    const spin = new THREE.Group();
+    spin.name = `WheelSpin_${k.toUpperCase()}`;
+    spins[k] = spin;
+    if (k === 'fl' || k === 'fr') {
+      const pivot = k === 'fl' ? flPivot : frPivot;
+      pivot.position.copy(centers[k]);
+      pivot.add(spin);
+      holders.push(pivot);
+    } else {
+      spin.position.copy(centers[k]);
+      holders.push(spin);
+    }
+  }
 
   const createdGeoms: THREE.BufferGeometry[] = [];
   const originalGeoms = new Map<THREE.Mesh, THREE.BufferGeometry>();
-
   for (const cand of candidates) {
     const srcGeom = cand.mesh.geometry as THREE.BufferGeometry;
     originalGeoms.set(cand.mesh, srcGeom);
-
-    if (cand.flTris.length > 0) {
-      const flGeom = buildSubGeometry(srcGeom, cand.flTris, cand.toRoot, flCenter);
-      createdGeoms.push(flGeom);
-      const flMesh = new THREE.Mesh(flGeom, cand.mesh.material);
-      flMesh.castShadow = cand.mesh.castShadow;
-      flMesh.receiveShadow = cand.mesh.receiveShadow;
-      flPivot.add(flMesh);
+    for (const k of WHEEL_CORNERS) {
+      if (cand.tris[k].length === 0 || !spins[k]) continue;
+      const g = buildSubGeometry(srcGeom, cand.tris[k], cand.toRoot, centers[k]);
+      createdGeoms.push(g);
+      const m = new THREE.Mesh(g, cand.mesh.material);
+      m.castShadow = cand.mesh.castShadow;
+      m.receiveShadow = cand.mesh.receiveShadow;
+      spins[k].add(m);
     }
-
-    if (cand.frTris.length > 0) {
-      const frGeom = buildSubGeometry(srcGeom, cand.frTris, cand.toRoot, frCenter);
-      createdGeoms.push(frGeom);
-      const frMesh = new THREE.Mesh(frGeom, cand.mesh.material);
-      frMesh.castShadow = cand.mesh.castShadow;
-      frMesh.receiveShadow = cand.mesh.receiveShadow;
-      frPivot.add(frMesh);
-    }
-
-    // Keep only rear-wheel triangles on the original mesh
-    const rearGeom = srcGeom.clone();
-    if (cand.rearTris.length > 0) {
-      rearGeom.setIndex(cand.rearTris);
-    } else {
-      rearGeom.setIndex([]);
-    }
-    createdGeoms.push(rearGeom);
-    cand.mesh.geometry = rearGeom;
+    // Only what is not part of a wheel stays on the original mesh.
+    const restGeom = srcGeom.clone();
+    restGeom.setIndex(cand.tris.rest);
+    createdGeoms.push(restGeom);
+    cand.mesh.geometry = restGeom;
   }
 
-  root.add(flPivot);
-  root.add(frPivot);
+  for (const h of holders) root.add(h);
 
   return {
     flPivot,
     frPivot,
+    spins: WHEEL_CORNERS.map((k) => spins[k]).filter((g): g is THREE.Group => Boolean(g)),
     dispose() {
-      root.remove(flPivot);
-      root.remove(frPivot);
+      for (const h of holders) root.remove(h);
       for (const [mesh, orig] of originalGeoms) {
         mesh.geometry = orig;
       }

@@ -109,7 +109,7 @@ export interface RB22CarInstanceProps {
   castShadow?: boolean;
   modelVariant?: 'showroom' | 'hero';
   /** Live Ackermann front-wheel steering angles (rad) mutated per frame by RacingCars. */
-  steerAnglesRef?: React.MutableRefObject<{ flAngle: number; frAngle: number }>;
+  steerAnglesRef?: React.MutableRefObject<{ flAngle: number; frAngle: number; spin?: number }>;
 }
 
 function applyCrispTextureFiltering(mat: THREE.Material, maxAniso: number) {
@@ -279,6 +279,8 @@ function RB22PaintedCarModel({
     if (wheels && steerAnglesRef) {
       wheels.flPivot.rotation.y = steerAnglesRef.current.flAngle;
       wheels.frPivot.rotation.y = steerAnglesRef.current.frAngle;
+      const spin = steerAnglesRef.current.spin ?? 0;
+      for (const g of wheels.spins) g.rotation.x = spin;
     }
     if (!rearLedMatRef.current) return;
     if (aeroMode === 'X') {
@@ -404,6 +406,8 @@ function TeamCarModel({
     if (wheels && steerAnglesRef) {
       wheels.flPivot.rotation.y = steerAnglesRef.current.flAngle;
       wheels.frPivot.rotation.y = steerAnglesRef.current.frAngle;
+      const spin = steerAnglesRef.current.spin ?? 0;
+      for (const g of wheels.spins) g.rotation.x = spin;
     }
   });
 

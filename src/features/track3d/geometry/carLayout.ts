@@ -115,9 +115,14 @@ export class CarLayout {
   private readonly peekSideMap = new Map<string, { targetId: string; side: -1 | 1 }>();
   private readonly pitInitialTimerMap = new Map<string, number>();
   private readonly holdMap = new Map<string, number>();
+  private readonly prevRawMap = new Map<string, number>();
   private readonly idxById = new Map<string, number>();
   private readonly progs: number[] = [];
   private readonly rawProgs: number[] = [];
+  private readonly rawAdvances: number[] = [];
+  private readonly hasPrevRaw: boolean[] = [];
+  private readonly baseLines: number[] = [];
+  private readonly curvatures: number[] = [];
   private readonly traffic: TrafficCar[] = [];
   private readonly actualLanes: number[] = [];
   private readonly steerYaws: number[] = [];
@@ -141,6 +146,7 @@ export class CarLayout {
     this.peekSideMap.clear();
     this.pitInitialTimerMap.clear();
     this.holdMap.clear();
+    this.prevRawMap.clear();
   }
 
   /** Held-back metres of one car (for the camera). */
@@ -163,11 +169,17 @@ export class CarLayout {
     // Furthest a car centre may go from the centreline: asphalt half-width (4.2 / 5.0 m) minus ~half a car.
     const maxPassLane = isStreet ? 3.3 : 4.1;
     const worldScaleRatio = trackLength / Math.max(100, circuit.lengthKm * 1000);
+    const halfTrack = trackLength / 2;
+    const wrap = (d: number) => (d > halfTrack ? d - trackLength : d < -halfTrack ? d + trackLength : d);
 
     // Pass 1: interpolated progress + minimum-curvature Outside-Inside-Outside racing line + 3-phase F1 overtakes.
     const progs = this.progs;
     const rawProgs = this.rawProgs;
+    const rawAdvances = this.rawAdvances;
+    const hasPrevRaw = this.hasPrevRaw;
     rawProgs.length = cars.length;
+    rawAdvances.length = cars.length;
+    hasPrevRaw.length = cars.length;
     const traffic = this.traffic;
     const idxById = this.idxById;
     idxById.clear();
@@ -178,6 +190,15 @@ export class CarLayout {
       idxById.set(car.driverId, i);
       const raw = rawInput[i];
       rawProgs[i] = raw;
+      const prevRaw = this.prevRawMap.get(car.driverId);
+      if (prevRaw === undefined) {
+        hasPrevRaw[i] = false;
+        rawAdvances[i] = 0.5;
+      } else {
+        hasPrevRaw[i] = true;
+        rawAdvances[i] = Math.max(0, wrap((raw - prevRaw) * trackLength));
+      }
+      this.prevRawMap.set(car.driverId, raw);
       // Lines, overtakes and lane spacing all work from where the car was last *drawn* (sim
       // position minus any hold-back), so a car held up behind another moves aside to pass.
       const held = (this.holdMap.get(car.driverId) ?? 0) / trackLength;
@@ -281,38 +302,41 @@ export class CarLayout {
           const existing = this.activePass.get(car.driverId);
           if (!existing || existing.targetId !== car.passTargetId) {
             const targetIdx = idxById.get(car.passTargetId);
-            const targetLane =
-              targetIdx !== undefined
-                ? (this.laneMap.get(car.passTargetId) ??
-                    sampleHighResPose(samples, progs[targetIdx]).racingLineLane)
-                : racingLine;
-            const style: PassStyle = car.passStyle ?? 'STRAIGHT_TOW';
-            const sepNeeded = CAR_WIDTH_M + 0.95;
-            const hasRoom = (s: -1 | 1) =>
-              Math.abs(targetLane + s * sepNeeded) <= maxPassLane + 0.35;
-            const openSide: -1 | 1 =
-              targetLane > 0.35 ? -1 : targetLane < -0.35 ? 1 : i % 2 === 0 ? -1 : 1;
+            const dsCheck =
+              targetIdx !== undefined ? wrap((progs[targetIdx] - prog) * trackLength) : 0;
+            // Never initiate a pass choreography on a car already drawn behind us.
+            if (targetIdx !== undefined && dsCheck > 0) {
+              const targetLane =
+                this.laneMap.get(car.passTargetId) ??
+                sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
+              const style: PassStyle = car.passStyle ?? 'STRAIGHT_TOW';
+              const sepNeeded = CAR_WIDTH_M + 0.95;
+              const hasRoom = (s: -1 | 1) =>
+                Math.abs(targetLane + s * sepNeeded) <= maxPassLane + 0.35;
+              const openSide: -1 | 1 =
+                targetLane > 0.35 ? -1 : targetLane < -0.35 ? 1 : i % 2 === 0 ? -1 : 1;
 
-            let chosenSide: -1 | 1 = openSide;
-            if (upcoming.insideSide !== 0) {
-              const inside = upcoming.insideSide;
-              const outside: -1 | 1 = inside === 1 ? -1 : 1;
-              if (style === 'DIVEBOMB') {
-                chosenSide = hasRoom(inside) ? inside : openSide;
-              } else if (style === 'OUTSIDE' || style === 'SWITCHBACK') {
-                chosenSide = hasRoom(outside) ? outside : openSide;
-              } else {
-                // STRAIGHT_TOW: prefer inside of the next corner if clear, otherwise open side
-                chosenSide = hasRoom(inside) ? inside : openSide;
+              let chosenSide: -1 | 1 = openSide;
+              if (upcoming.insideSide !== 0) {
+                const inside = upcoming.insideSide;
+                const outside: -1 | 1 = inside === 1 ? -1 : 1;
+                if (style === 'DIVEBOMB') {
+                  chosenSide = hasRoom(inside) ? inside : openSide;
+                } else if (style === 'OUTSIDE' || style === 'SWITCHBACK') {
+                  chosenSide = hasRoom(outside) ? outside : openSide;
+                } else {
+                  // STRAIGHT_TOW: prefer inside of the next corner if clear, otherwise open side
+                  chosenSide = hasRoom(inside) ? inside : openSide;
+                }
               }
-            }
 
-            this.activePass.set(car.driverId, {
-              targetId: car.passTargetId,
-              side: chosenSide,
-              style,
-              insideSide: upcoming.insideSide,
-            });
+              this.activePass.set(car.driverId, {
+                targetId: car.passTargetId,
+                side: chosenSide,
+                style,
+                insideSide: upcoming.insideSide,
+              });
+            }
           }
         }
 
@@ -328,24 +352,28 @@ export class CarLayout {
           ) {
             this.activePass.delete(car.driverId);
           } else {
-            let dsAhead = (progs[targetIdx] - prog) * trackLength;
-            if (dsAhead > trackLength / 2) dsAhead -= trackLength;
-            if (dsAhead < -trackLength / 2) dsAhead += trackLength;
+            const dsAhead = wrap((progs[targetIdx] - prog) * trackLength);
 
             // Clear pass state once comfortably ahead, out of range, or aborted before pulling alongside
-            if (dsAhead > 28 || dsAhead < -15 || (!car.passTargetId && dsAhead > 3.5)) {
+            if (dsAhead > 28 || dsAhead < -19 || (!car.passTargetId && dsAhead > 3.5)) {
               this.activePass.delete(car.driverId);
             } else {
               const style = passState.style;
-              // Style-specific pull-out, lateral clearance, and rejoin timing
+              // Style-specific pull-out, lateral clearance, and rejoin timing (always clears full car length before rejoining)
               const pullStart =
                 style === 'DIVEBOMB' ? 18.5 : style === 'OUTSIDE' ? 26.5 : style === 'SWITCHBACK' ? 23.5 : 22.5;
               const pullEnd =
                 style === 'DIVEBOMB' ? 4.5 : style === 'OUTSIDE' ? 7.5 : style === 'SWITCHBACK' ? 6.5 : 5.5;
-              const rejoinStart = style === 'DIVEBOMB' ? -2.0 : style === 'OUTSIDE' ? -3.0 : -2.5;
-              const rejoinEnd = style === 'DIVEBOMB' ? -11.5 : style === 'OUTSIDE' ? -14.5 : -13.5;
+              const rejoinStart =
+                style === 'DIVEBOMB'
+                  ? -(CAR_LENGTH_M + 1.8)
+                  : style === 'OUTSIDE'
+                    ? -(CAR_LENGTH_M + 2.8)
+                    : -(CAR_LENGTH_M + 2.2);
+              const rejoinEnd =
+                style === 'DIVEBOMB' ? -15.5 : style === 'OUTSIDE' ? -18.5 : -17.0;
               const clearance =
-                style === 'DIVEBOMB' ? CAR_WIDTH_M + 0.82 : style === 'OUTSIDE' ? CAR_WIDTH_M + 1.15 : CAR_WIDTH_M + 0.98;
+                style === 'DIVEBOMB' ? CAR_WIDTH_M + 0.88 : style === 'OUTSIDE' ? CAR_WIDTH_M + 1.15 : CAR_WIDTH_M + 1.02;
 
               let passEnv = 0;
               if (dsAhead > pullEnd) {
@@ -360,20 +388,27 @@ export class CarLayout {
                 passEnv = u * u * (3 - 2 * u);
               }
 
-              // Switchback: approaches on the outside, then cuts across to the inside exit line once closing
-              let effectiveSide: -1 | 1 = passState.side;
-              if (
-                style === 'SWITCHBACK' &&
-                passState.insideSide !== 0 &&
-                dsAhead < 5.5 &&
-                dsAhead > -8
-              ) {
-                effectiveSide = passState.insideSide;
-              }
-
               const defenderLane =
                 this.laneMap.get(passState.targetId) ??
                 sampleHighResPose(samples, progs[targetIdx]).racingLineLane;
+
+              // Switchback: may cut across to inside ONLY while still clearly behind defender's rear wing.
+              // Once alongside or overlapping, lock to current physical side so we never cross through the rival.
+              let effectiveSide: -1 | 1 = passState.side;
+              if (style === 'SWITCHBACK' && passState.insideSide !== 0) {
+                if (dsAhead > CAR_LENGTH_M + 1.4 && dsAhead < 14) {
+                  effectiveSide = passState.insideSide;
+                } else if (dsAhead <= CAR_LENGTH_M + 1.4) {
+                  const currLane = this.laneMap.get(car.driverId);
+                  if (currLane !== undefined) {
+                    const currGap = currLane - defenderLane;
+                    if (Math.abs(currGap) > 0.35) {
+                      effectiveSide = Math.sign(currGap) as -1 | 1;
+                    }
+                  }
+                }
+              }
+
               const passLane = Math.max(
                 -maxPassLane,
                 Math.min(maxPassLane, defenderLane + effectiveSide * clearance)
@@ -391,9 +426,7 @@ export class CarLayout {
             !cars[targetIdx].dnf &&
             !cars[targetIdx].incident
           ) {
-            let dsAhead = (progs[targetIdx] - prog) * trackLength;
-            if (dsAhead > trackLength / 2) dsAhead -= trackLength;
-            if (dsAhead < -trackLength / 2) dsAhead += trackLength;
+            const dsAhead = wrap((progs[targetIdx] - prog) * trackLength);
 
             if (dsAhead >= 5.5 && dsAhead <= 22) {
               let peekState = this.peekSideMap.get(car.driverId);
@@ -427,12 +460,49 @@ export class CarLayout {
         } else {
           this.peekSideMap.delete(car.driverId);
         }
+
+        // Held-back escape steering: breaks drawn-order deadlocks when a car is pinned behind a blocker
+        const holdNow = this.holdMap.get(car.driverId) ?? 0;
+        const passTarget = this.activePass.get(car.driverId)?.targetId;
+        if ((!passTarget || holdNow > 2.5) && holdNow > 0.6 && !car.dnf && !car.incident) {
+          let nearestDist = 12.5;
+          let blockerLane: number | null = null;
+          let blockerId: string | null = null;
+          for (let k = 0; k < cars.length; k++) {
+            if (k === i || cars[k].inPitLane || cars[k].dnf) continue;
+            const dsAhead = wrap((progs[k] - prog) * trackLength);
+            if (dsAhead > 0 && dsAhead < nearestDist) {
+              const candLane =
+                this.laneMap.get(cars[k].driverId) ??
+                sampleHighResPose(samples, progs[k]).racingLineLane;
+              if (Math.abs(candLane - want) < CAR_WIDTH_M + 0.95) {
+                nearestDist = dsAhead;
+                blockerLane = candLane;
+                blockerId = cars[k].driverId;
+              }
+            }
+          }
+          if (blockerLane !== null && (!passTarget || blockerId !== passTarget)) {
+            const pref = this.sideMap.get(car.driverId);
+            const escapeSide: -1 | 1 =
+              pref === -1 || pref === 1 ? pref : blockerLane >= 0 ? -1 : 1;
+            const altSide: -1 | 1 = escapeSide === 1 ? -1 : 1;
+            const cand = blockerLane + escapeSide * (CAR_WIDTH_M + 1.05);
+            const chosenSide: -1 | 1 = Math.abs(cand) > maxPassLane ? altSide : escapeSide;
+            want = Math.max(
+              -maxPassLane,
+              Math.min(maxPassLane, blockerLane + chosenSide * (CAR_WIDTH_M + 1.05))
+            );
+            this.sideMap.set(car.driverId, chosenSide);
+          }
+        }
       }
 
       const ignoreTraffic =
         car.inPitLane || car.dnf || car.incident?.kind === 'SPIN' || car.incident?.kind === 'CRASH';
       traffic[i] = {
         s: prog * trackLength,
+        totalS: car.totalProgress * trackLength,
         lane: want,
         currentLane: this.laneMap.get(car.driverId),
         ignore: ignoreTraffic,
@@ -461,7 +531,11 @@ export class CarLayout {
 
     // Pass 3: lateral kinematics -> where each car actually is sideways this frame.
     const actualLanes = this.actualLanes;
+    const baseLines = this.baseLines;
+    const curvatures = this.curvatures;
     actualLanes.length = cars.length;
+    baseLines.length = cars.length;
+    curvatures.length = cars.length;
     const steerYaws = this.steerYaws;
     steerYaws.length = cars.length;
     for (let i = 0; i < cars.length; i++) {
@@ -474,6 +548,8 @@ export class CarLayout {
       const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
       const mergeEase = merge * merge * (3 - 2 * merge);
       const baseLine = gridSide + (pose.racingLineLane - gridSide) * mergeEase;
+      baseLines[i] = baseLine;
+      curvatures[i] = pose.signedCurvature;
       const targetLane = car.inPitLane ? traffic[i].lane : solved.lanes[i];
       const targetDev = targetLane - baseLine;
       const prevDev = this.devMap.get(car.driverId) ?? targetDev;
@@ -499,7 +575,46 @@ export class CarLayout {
       actualLanes[i] = actualLane;
       steerYaws[i] = latStep.steerYawOffset;
       this.arcs[i] = 1 - actualLane * pose.signedCurvature;
+    }
 
+    // Pass 3.5: physical wheel-to-wheel lateral cushion so cars passing side-by-side always
+    // leave racing room (> holdBackOverlaps.widthM) instead of snapping backward via hold-back.
+    const cushionBound = maxPassLane + 0.25;
+    let cushionAdjusted = false;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let a = 0; a < cars.length; a++) {
+        if (traffic[a].ignore) continue;
+        for (let b = a + 1; b < cars.length; b++) {
+          if (traffic[b].ignore) continue;
+          const ds = Math.abs(wrap((progs[a] - progs[b]) * trackLength));
+          if (ds >= CAR_LENGTH_M + 1.9) continue;
+          const u = ds <= CAR_LENGTH_M + 0.9 ? 1 : 1 - (ds - (CAR_LENGTH_M + 0.9)) / 1.0;
+          const env = u * u * (3 - 2 * u);
+          const reqLat = (CAR_WIDTH_M + 0.62) * env;
+          const gap = actualLanes[b] - actualLanes[a];
+          if (Math.abs(gap) >= reqLat) continue;
+          const side =
+            Math.abs(gap) > 0.05
+              ? Math.sign(gap)
+              : this.sideMap.get(cars[b].driverId) || (b % 2 === 0 ? 1 : -1);
+          const mid = Math.max(
+            -cushionBound + reqLat / 2,
+            Math.min(cushionBound - reqLat / 2, (actualLanes[a] + actualLanes[b]) / 2)
+          );
+          actualLanes[a] = mid - (side * reqLat) / 2;
+          actualLanes[b] = mid + (side * reqLat) / 2;
+          cushionAdjusted = true;
+        }
+      }
+    }
+    if (cushionAdjusted) {
+      for (let i = 0; i < cars.length; i++) {
+        if (traffic[i].ignore) continue;
+        const lane = actualLanes[i];
+        this.laneMap.set(cars[i].driverId, lane);
+        this.devMap.set(cars[i].driverId, lane - baseLines[i]);
+        this.arcs[i] = 1 - lane * curvatures[i];
+      }
     }
 
     // Pass 4: a car still moving aside cannot be drawn inside the one ahead: hold it back.
@@ -512,8 +627,15 @@ export class CarLayout {
       const car = cars[i];
       holdCars[i] = {
         s: rawProgs[i] * trackLength,
+        totalS: car.totalProgress * trackLength,
+        rawAdvanceM: hasPrevRaw[i] ? rawAdvances[i] : undefined,
         lane: actualLanes[i],
-        ignore: car.inPitLane || car.dnf || !!car.incident,
+        // Keep CONTACT and LOCKUP protected so minor on-track incidents never drop hold in 1 frame or ghost through rivals.
+        ignore:
+          car.inPitLane ||
+          car.dnf ||
+          car.incident?.kind === 'SPIN' ||
+          car.incident?.kind === 'CRASH',
         arc: this.arcs[i],
       };
       prevHoldList[i] = prevHold.get(car.driverId) ?? 0;
@@ -524,7 +646,7 @@ export class CarLayout {
       lengthM: CAR_LENGTH_M + 1.0,
       widthM: CAR_WIDTH_M + 0.55,
       maxHoldM: 20,
-      releaseM: 5.5 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
+      releaseM: 4.2 * worldScaleRatio * Math.max(1, activeSpeed) * clampedDt,
     });
     for (let i = 0; i < cars.length; i++) {
       prevHold.set(cars[i].driverId, holds[i]);

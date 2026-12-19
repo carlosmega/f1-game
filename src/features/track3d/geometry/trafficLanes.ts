@@ -10,6 +10,8 @@
 export interface TrafficCar {
   /** Distance along the lap, metres (0..trackLength). */
   s: number;
+  /** Optional unwrapped race distance (metres) so start/finish wrap never inverts leader order. */
+  totalS?: number;
   /** Lane the car wants (racing line / grid slot), metres from the centreline, +right. */
   lane: number;
   /** Current physical lateral position (m), used for hysteresis tie-breaking across ds = 0. */
@@ -47,26 +49,25 @@ export function solveTrafficLanes(
   const lanes = cars.map((c) => clamp(c.lane, -p.maxLane, p.maxLane));
   const sides = new Array<number>(n).fill(0);
   const half = p.trackLength / 2;
+  const wrap = (d: number) => (d > half ? d - p.trackLength : d < -half ? d + p.trackLength : d);
   const rampM = Math.max(0, p.rampM ?? 0);
   const influenceM = p.overlapM + rampM;
 
   // Front-to-back so the leader of each bunch keeps its line and the pack fans out behind it.
-  const order = cars
+  const active = cars
     .map((_, i) => i)
     .filter((i) => !cars[i].ignore)
-    .sort((a, b) => cars[b].s - cars[a].s);
+    .sort((a, b) => (cars[b].totalS ?? cars[b].s) - (cars[a].totalS ?? cars[a].s));
 
   for (let pass = 0; pass < 3; pass++) {
-    for (let oi = 0; oi < order.length; oi++) {
-      for (let oj = 0; oj < order.length; oj++) {
+    for (let oi = 0; oi < active.length; oi++) {
+      for (let oj = 0; oj < active.length; oj++) {
         if (oi === oj) continue;
-        const a = order[oi]; // candidate car ahead
-        const b = order[oj]; // candidate car behind
-        let ds = cars[a].s - cars[b].s;
-        if (ds > half) ds -= p.trackLength;
-        if (ds < -half) ds += p.trackLength;
+        const a = active[oi]; // candidate car ahead
+        const b = active[oj]; // candidate car behind
+        const ds = wrap(cars[a].s - cars[b].s);
         // Handle each pair once, from the car that is (marginally) ahead.
-        if (ds < 0 || (ds === 0 && a > b)) continue;
+        if (ds < 0 || (ds === 0 && oi > oj)) continue;
         if (ds >= influenceM) continue;
 
         let reqSep = p.sepM;
@@ -79,12 +80,26 @@ export function solveTrafficLanes(
         const gap = lanes[b] - lanes[a];
         if (Math.abs(gap) >= reqSep) continue;
 
+        const hasPhys = cars[b].currentLane !== undefined && cars[a].currentLane !== undefined;
+        const physGap = hasPhys ? cars[b].currentLane! - cars[a].currentLane! : gap;
+        const committedAlongside = hasPhys && ds < p.overlapM + 1.5 && Math.abs(physGap) >= 0.72;
+
+        if (committedAlongside) {
+          // FIA racing-room lock: never command a side-flip across a rival's chassis while alongside.
+          const lockedSide = Math.sign(physGap);
+          const target = lanes[a] + lockedSide * reqSep;
+          if (Math.abs(target) > p.maxLane) {
+            lanes[b] = clamp(target, -p.maxLane, p.maxLane);
+            lanes[a] = clamp(lanes[b] - lockedSide * reqSep, -p.maxLane, p.maxLane);
+          } else {
+            lanes[b] = target;
+          }
+          sides[b] = lockedSide;
+          continue;
+        }
+
         // Stable side commitment: honour current side/preferred side/actual physical lane first
         // so cars never snap across each other's nose mid-pass.
-        const physGap =
-          cars[b].currentLane !== undefined && cars[a].currentLane !== undefined
-            ? cars[b].currentLane! - cars[a].currentLane!
-            : gap;
         const physSign = Math.abs(physGap) > 0.25 ? Math.sign(physGap) : 0;
 
         let side =
@@ -119,6 +134,10 @@ export function solveTrafficLanes(
 export interface HoldBackCar {
   /** Distance along the lap, metres (0..trackLength), before any hold-back. */
   s: number;
+  /** Optional unwrapped race distance (metres) so start/finish wrap never inverts leader order. */
+  totalS?: number;
+  /** Optional metres this car advanced since the previous frame (caps hold growth to prevent reverse teleports). */
+  rawAdvanceM?: number;
   /** Actual lateral position on screen this frame, metres from the centreline. */
   lane: number;
   /** Excluded (pit lane, retired, spinning…). */
@@ -143,52 +162,56 @@ export interface HoldBackParams {
 }
 
 /**
- * Last line of defence against cars drawn inside each other. The lateral solver only says where
- * cars *want* to be; their real sideways motion is rate-limited, so a faster car can reach the
- * one ahead before it has finished moving aside. Real cars cannot drive through each other: while
- * two cars are not yet clear sideways, the one behind is held back along the track (render only)
- * so its nose stays behind the other's gearbox. The hold eases off at `releaseM` per frame once
- * the way is clear.
+ * Last line of defence against cars drawn inside each other. Operates directly in hold-back
+ * space (`0 <= hold[i] <= maxHoldM`) with wrapped modular gaps so crossing the start/finish line
+ * (`s = 0 / trackLength`) can never teleport a car backwards or forwards.
  *
  * @param prevHold metres each car was held back last frame (same order as `cars`).
  * @returns metres to hold each car back this frame.
  */
 export function holdBackOverlaps(cars: HoldBackCar[], prevHold: number[], p: HoldBackParams): number[] {
-  const n = cars.length;
   const half = p.trackLength / 2;
   const wrap = (d: number) => (d > half ? d - p.trackLength : d < -half ? d + p.trackLength : d);
-  // Start from last frame's hold, feathered gently toward 0 so cars accelerate smoothly back into
-  // sync instead of rubber-band lunging past the car ahead once clear sideways.
-  const drawn = cars.map((c, i) => {
-    const h = prevHold[i] ?? 0;
-    const ease = Math.min(1, h / 2.2);
-    const surge = 1 + Math.min(0.85, h / 7.5);
-    const step = p.releaseM * (0.28 + 0.72 * ease) * surge;
-    return c.s - Math.min(p.maxHoldM, Math.max(0, h - step));
-  });
-  const active = cars.map((_, i) => i).filter((i) => !cars[i].ignore);
 
-  // Whoever is drawn behind yields, by the least distance that clears the car ahead. A few
-  // passes settle chains (pushing one car back can bring it up against the one behind it).
-  for (let pass = 0; pass < 4; pass++) {
-    const order = [...active].sort((a, b) => drawn[b] - drawn[a]);
+  // Decay previous hold smoothly for ALL cars (even newly ignored ones, preventing 1-frame release surges).
+  const hold = cars.map((_, i) => {
+    const h = Math.min(p.maxHoldM, Math.max(0, prevHold[i] ?? 0));
+    if (h <= 0) return 0;
+    const ease = Math.min(1, h / 2.5);
+    const surge = 1 + Math.min(0.35, h / 10);
+    const step = p.releaseM * (0.25 + 0.75 * ease) * surge;
+    return Math.max(0, h - step);
+  });
+
+  const active = cars
+    .map((_, i) => i)
+    .filter((i) => !cars[i].ignore)
+    .sort((a, b) => (cars[b].totalS ?? cars[b].s) - (cars[a].totalS ?? cars[a].s));
+
+  for (let pass = 0; pass < 5; pass++) {
     let moved = false;
-    for (let oi = 0; oi < order.length; oi++) {
-      const b = order[oi];
-      for (let oj = 0; oj < order.length; oj++) {
-        if (oj === oi) continue;
-        const a = order[oj];
+    for (let oi = 0; oi < active.length; oi++) {
+      for (let oj = 0; oj < active.length; oj++) {
+        if (oi === oj) continue;
+        const a = active[oi];
+        const b = active[oj];
         if (Math.abs(cars[a].lane - cars[b].lane) >= p.widthM) continue;
-        const ds = wrap(drawn[a] - drawn[b]);
-        // On the inside of a bend the same centreline gap is a shorter real gap.
+        const ds = wrap((cars[a].s - hold[a]) - (cars[b].s - hold[b]));
+        if (ds < 0 || (ds === 0 && oi > oj)) continue;
         const arc = Math.min(1, Math.max(0.5, Math.min(cars[a].arc ?? 1, cars[b].arc ?? 1)));
         const needM = p.lengthM / arc;
-        // Pair handled from the car behind (ties: the later index yields).
-        if (ds < 0 || (ds === 0 && b < a) || ds >= needM) continue;
-        const limit = cars[b].s - p.maxHoldM;
-        const next = Math.max(drawn[a] - needM, limit);
-        if (next < drawn[b] - 1e-6) {
-          drawn[b] = next;
+        if (ds >= needM) continue;
+
+        let wanted = Math.min(p.maxHoldM, hold[b] + (needM - ds));
+        if (cars[b].rawAdvanceM !== undefined) {
+          const maxNoReverse = Math.min(
+            p.maxHoldM,
+            (prevHold[b] ?? 0) + Math.max(0.015, cars[b].rawAdvanceM * 0.94)
+          );
+          wanted = Math.min(wanted, maxNoReverse);
+        }
+        if (wanted > hold[b] + 1e-6) {
+          hold[b] = wanted;
           moved = true;
         }
       }
@@ -196,7 +219,5 @@ export function holdBackOverlaps(cars: HoldBackCar[], prevHold: number[], p: Hol
     if (!moved) break;
   }
 
-  const hold = new Array<number>(n).fill(0);
-  for (const i of active) hold[i] = Math.max(0, wrap(cars[i].s - drawn[i]));
   return hold;
 }

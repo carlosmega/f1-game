@@ -39,7 +39,7 @@ const PASS_MAX_SEC = 8.5;
  * time to move it aside before the cars are nose to tail (otherwise they are drawn inside each
  * other).
  */
-const PULL_OUT_SEC = 1.1;
+const PULL_OUT_SEC = 0.95;
 const PULL_OUT_GAP_M = 7;
 
 /** Within this many metres an attacker and its target count as side by side. */
@@ -628,6 +628,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
   // 3. Step each car
   let leaderLap = state.currentLap;
   const activePitTeams = new Set(state.cars.filter((c) => c.inPitLane).map((c) => c.teamId));
+  const tickProgressDelta = new Map<string, number>();
 
   for (const car of ordered) {
     if (car.finished) continue;
@@ -664,6 +665,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     const launch = launchPaceFactor(state.elapsedTime, state.lightsOutAt, car);
     if (launch === 0) {
       car.speedKmh = 0;
+      car.longitudinalPace = 0.35;
       if (state.lightsOutAt !== undefined && state.elapsedTime >= state.lightsOutAt) {
         car.totalTime += dtSec;
         car.currentLapTime += dtSec;
@@ -683,8 +685,11 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       car.currentLapTime += dtSec;
       car.totalTime += dtSec;
       // Crawl slowly through pit lane exit
-      car.totalProgress += (dtSec / circuit.baseLapTimeSec) * 0.14;
+      const pitDelta = (dtSec / circuit.baseLapTimeSec) * 0.14;
+      car.totalProgress += pitDelta;
       car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
+      tickProgressDelta.set(car.driverId, pitDelta);
+      car.longitudinalPace = 0.45;
 
       if (car.pitTimer <= 0) {
         car.inPitLane = false;
@@ -739,11 +744,19 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       totalLaps: state.totalLaps,
     });
 
-    // Small per-tick driver consistency jitter + realistic straight acceleration vs corner braking
+    // Small per-tick driver consistency jitter + continuous braking lookahead & acceleration inertia
     const consistencyNoise = (100 - driver.consistency) * 0.002 * rng.gaussian();
-    const cornerSpeedCurve = point.isStraight
-      ? 1.15
-      : Math.max(0.68, 0.94 - point.curvature * 0.28);
+    const brakePt1 = getTrackPointAt(circuit, (car.lapProgress + 0.008) % 1);
+    const brakePt2 = getTrackPointAt(circuit, (car.lapProgress + 0.017) % 1);
+    const effectiveCurv = Math.min(
+      1,
+      Math.max(point.curvature, brakePt1.curvature * 0.88, brakePt2.curvature * 0.66)
+    );
+    const targetPace = 1.195 - 0.50 * Math.pow(effectiveCurv, 0.82);
+    const prevPace = car.longitudinalPace ?? targetPace;
+    const inertiaRate = targetPace < prevPace ? 6.2 : 1.85;
+    const cornerSpeedCurve = prevPace + (targetPace - prevPace) * (1 - Math.exp(-dtSec * inertiaRate));
+    car.longitudinalPace = cornerSpeedCurve;
     const incPace = incidentPaceFactor(state.elapsedTime, car.incident);
     let progressDelta =
       (dtSec / step.effectiveLapTimeSec) *
@@ -751,6 +764,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       (1 - consistencyNoise) *
       launch *
       incPace;
+    const unblockedDelta = progressDelta;
 
     // Team Order execution on the yielding / holding car:
     // - SWAP: lifts when teammate is right behind (<2.2s) to give clean track position; clears once teammate is ahead
@@ -886,51 +900,68 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           progressDelta *= towFactor;
         }
 
+        const isTeamSwapPass =
+          car.isPlayer && ahead.isPlayer && ahead.strategy.teamOrder === 'SWAP';
+        const isHeldUpByDefender =
+          !car.isPlayer && ahead.isPlayer && ahead.strategy.teamOrder === 'HOLD_UP';
+        const attMode = car.strategy.overtakeMode ?? 'BALANCED';
+        const attBonus =
+          attMode === 'AGGRESSIVE' ? 0.22 : attMode === 'CAREFUL' ? -0.16 : 0;
+        const holdUpPenalty = isHeldUpByDefender ? -0.28 : 0;
+
         // Phase- and style-dependent wheel-to-wheel speed profile (no flat arcade nitro)
-        if (committed && gapMPre > -6 && gapMPre < 24) {
+        if (committed && gapMPre > -4 && gapMPre < 24) {
           const t = car.passTimer ?? 0;
           const style: PassStyle = car.passStyle ?? 'STRAIGHT_TOW';
-          let duelDelta = 0.02;
+          let duelDelta = 0.014;
 
           if (t < PULL_OUT_SEC) {
             // Pull-out phase: gentle tow momentum as the attacker steps out of the draft
-            duelDelta = point.isStraight ? 0.022 : 0.016;
+            duelDelta = point.isStraight ? 0.016 : 0.011;
           } else if (style === 'DIVEBOMB') {
             // Brakes later into corner entry, slightly compromised apex, then consolidates on exit
             if (approachingCorner) {
-              duelDelta = 0.032;
-            } else if (inCorner && gapMPre > -1.5) {
-              duelDelta = -0.005;
-            } else {
-              duelDelta = 0.02;
-            }
-          } else if (style === 'OUTSIDE') {
-            // Carries higher minimum speed around the outside arc of the corner
-            duelDelta = inCorner ? 0.028 : 0.019;
-          } else if (style === 'SWITCHBACK') {
-            // Holds back fractionally before apex to square off the exit with superior traction
-            if (t < 1.35 && (approachingCorner || inCorner)) {
+              duelDelta = 0.024;
+            } else if (inCorner && gapMPre > -1.0) {
               duelDelta = -0.004;
-            } else if (!inCorner) {
-              duelDelta = 0.036;
             } else {
               duelDelta = 0.014;
             }
+          } else if (style === 'OUTSIDE') {
+            // Carries higher minimum speed around the outside arc of the corner
+            duelDelta = inCorner ? 0.022 : 0.015;
+          } else if (style === 'SWITCHBACK') {
+            // Holds back fractionally before apex to square off the exit with superior traction
+            if (t < 1.25 && (approachingCorner || inCorner)) {
+              duelDelta = -0.004;
+            } else if (!inCorner) {
+              duelDelta = 0.026;
+            } else {
+              duelDelta = 0.012;
+            }
           } else {
             // STRAIGHT_TOW: strongest while closing in the draft, tapers once alongside out of the slipstream
-            duelDelta = gapMPre > 4 ? 0.028 : 0.019;
+            duelDelta = 0.013 + 0.012 * Math.max(0, Math.min(1, gapMPre / 12));
           }
 
           const aeroSurge =
-            step.overrideActive ? 0.022 : step.activeAero === 'X' && point.isStraight ? 0.012 : 0;
-          towFactor = 1 + duelDelta + aeroSurge;
+            step.overrideActive ? 0.02 : step.activeAero === 'X' && point.isStraight ? 0.01 : 0;
+          // Taper positive surge to 0 once nose pulls ahead so cars don't rocket away right after passing
+          const aheadTaper = Math.max(0, Math.min(1, (gapMPre + 2.5) / 4.5));
+          const netBoost = duelDelta >= 0 ? (duelDelta + aeroSurge) * aheadTaper : duelDelta;
+          towFactor = 1 + netBoost;
           progressDelta *= towFactor;
         }
 
-        if (committed && (car.passTimer ?? 0) < PULL_OUT_SEC) {
-          const pullOutLimit = ahead.totalProgress - PULL_OUT_GAP_M / worldLenM - car.totalProgress;
-          if (progressDelta > pullOutLimit) {
-            progressDelta = Math.max(progressDelta * 0.9, Math.min(progressDelta, pullOutLimit));
+        if (committed && (car.passTimer ?? 0) < PULL_OUT_SEC && !isTeamSwapPass) {
+          if (gapMPre <= PULL_OUT_GAP_M) {
+            const aheadDelta = tickProgressDelta.get(ahead.driverId) ?? progressDelta;
+            progressDelta = Math.min(progressDelta, aheadDelta + (0.8 / worldLenM) * dtSec);
+          } else {
+            const pullOutLimit = ahead.totalProgress - PULL_OUT_GAP_M / worldLenM - car.totalProgress;
+            if (progressDelta > pullOutLimit) {
+              progressDelta = Math.max(0, pullOutLimit);
+            }
           }
         }
 
@@ -949,15 +980,6 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             car.passStyle = undefined;
           }
         }
-
-        const isTeamSwapPass =
-          car.isPlayer && ahead.isPlayer && ahead.strategy.teamOrder === 'SWAP';
-        const isHeldUpByDefender =
-          !car.isPlayer && ahead.isPlayer && ahead.strategy.teamOrder === 'HOLD_UP';
-        const attMode = car.strategy.overtakeMode ?? 'BALANCED';
-        const attBonus =
-          attMode === 'AGGRESSIVE' ? 0.22 : attMode === 'CAREFUL' ? -0.16 : 0;
-        const holdUpPenalty = isHeldUpByDefender ? -0.28 : 0;
 
         const nextProg = car.totalProgress + progressDelta;
         if (!committed && nextProg > ahead.totalProgress - minFollowProgress) {
@@ -980,10 +1002,21 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
               isInWheelToWheelFight(ordered, ahead, worldLenM) ||
               rng.next() > stepPassChance;
           if (blocked) {
-            progressDelta = Math.max(
-              progressDelta * 0.8,
-              Math.min(progressDelta, ahead.totalProgress - minFollowProgress - car.totalProgress)
-            );
+            const aheadDelta = tickProgressDelta.get(ahead.driverId) ?? progressDelta * 0.85;
+            const allowedDelta = ahead.totalProgress - minFollowProgress - car.totalProgress;
+            if (allowedDelta >= 0) {
+              progressDelta = Math.min(progressDelta, allowedDelta);
+            } else {
+              const hardFloor = Math.max(0, ahead.totalProgress - 6.2 / worldLenM - car.totalProgress);
+              progressDelta = Math.min(progressDelta, hardFloor, aheadDelta * 0.94);
+            }
+            // Sync longitudinal momentum when checked up behind a slower car so pull-out accelerates smoothly
+            if (unblockedDelta > 1e-7 && progressDelta < unblockedDelta * 0.97) {
+              const checkedPace = Math.max(0.48, cornerSpeedCurve * (progressDelta / unblockedDelta));
+              car.longitudinalPace = car.longitudinalPace !== undefined
+                ? car.longitudinalPace + (checkedPace - car.longitudinalPace) * 0.45
+                : checkedPace;
+            }
             // Blocked close behind on a straight or into braking: occasionally peek/feint alongside
             if (
               !isTeamSwapPass &&
@@ -1029,10 +1062,9 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             }
             car.passStyle = chosenStyle;
 
-            // Subtle pull-out momentum instead of an arcade nitro leap
-            const kick = point.isStraight ? 1.022 : 1.015;
-            towFactor = kick;
-            progressDelta *= kick;
+            // Subtle pull-out momentum instead of an arcade spike on commit
+            towFactor = 1.008;
+            progressDelta *= 1.008;
           }
           if (car.passTargetId === ahead.driverId && (car.isPlayer || ahead.isPlayer) && !committed) {
             addEvent(state, {
@@ -1156,10 +1188,23 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
 
     const prevCompletedLaps = Math.floor(Math.max(0, car.totalProgress));
     car.totalProgress += progressDelta;
+    tickProgressDelta.set(car.driverId, progressDelta);
     car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
     car.totalTime += dtSec;
     car.currentLapTime += dtSec;
-    car.speedKmh = step.speedKmh * launch * incPace * towFactor;
+    const achievedRatio =
+      unblockedDelta > 1e-7 ? Math.min(1.06, Math.max(0.78, progressDelta / unblockedDelta)) : 1;
+    const rawSpeedKmh =
+      step.speedKmh * launch * incPace * (cornerSpeedCurve / Math.max(0.5, targetPace)) * achievedRatio;
+    if (car.speedKmh < 5) {
+      car.speedKmh = rawSpeedKmh;
+    } else {
+      const smoothed = car.speedKmh + (rawSpeedKmh - car.speedKmh) * (1 - Math.exp(-dtSec * 4.5));
+      const maxDrop = 220 * dtSec;
+      const maxGain = 180 * dtSec;
+      car.speedKmh = Math.max(car.speedKmh - maxDrop, Math.min(car.speedKmh + maxGain, smoothed));
+    }
+    void towFactor;
     car.activeAero = step.activeAero;
     car.overrideActive = step.overrideActive && !car.incident;
     car.tyreMechanicalDeg = Math.min(100, car.tyreMechanicalDeg + step.mechWearDelta);

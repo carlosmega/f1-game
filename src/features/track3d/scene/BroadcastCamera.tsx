@@ -8,7 +8,7 @@ import type { SimWorkerClient } from '../../../sim/simClient';
 import { isSoftwareWebGL } from '../webgl';
 import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
-import { renderHoldMetres } from '../geometry/renderHold';
+import { renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { buildTracksideCameras, selectTracksideCamera } from '../geometry/tracksideCameras';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
@@ -154,10 +154,20 @@ export function BroadcastCameraAndAtmosphere({
     const gridSide = selected.gridPosition % 2 === 1 ? -gridLane : gridLane;
     const merge = Math.min(1, Math.max(0, (selected.totalProgress * trackLength) / 140));
     const mergeEase = merge * merge * (3 - 2 * merge);
-    let desiredCarLane = selected.inPitLane
-      ? pitLane
-      : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
-    if (!selected.inPitLane && selected.strategy.pitRequested && !selected.dnf && camProg >= 0.84) {
+    const liveRenderedLane = renderLaneMetres.get(selected.driverId);
+    let desiredCarLane =
+      liveRenderedLane !== undefined
+        ? liveRenderedLane
+        : selected.inPitLane
+          ? pitLane
+          : gridSide + (pose.racingLineLane - gridSide) * mergeEase;
+    if (
+      liveRenderedLane === undefined &&
+      !selected.inPitLane &&
+      selected.strategy.pitRequested &&
+      !selected.dnf &&
+      camProg >= 0.84
+    ) {
       const u = Math.max(0, Math.min(1, (camProg - 0.84) / 0.1));
       const pitEase = u * u * (3 - 2 * u);
       desiredCarLane += (pitEntryApron - desiredCarLane) * pitEase;
@@ -267,7 +277,7 @@ export function BroadcastCameraAndAtmosphere({
         const rHeld = (renderHoldMetres.get(battleRival.driverId) ?? 0) / Math.max(1, trackLength);
         const rProg = rawRp - rHeld < 0 ? rawRp - rHeld + 1 : rawRp - rHeld;
         const rPose = sampleHighResPose(samples, rProg);
-        const rLane = rPose.racingLineLane * laneWeight;
+        const rLane = (renderLaneMetres.get(battleRival.driverId) ?? rPose.racingLineLane) * laneWeight;
         const rx = rPose.x + rPose.rx * rLane;
         const ry = rPose.y - rLane * Math.sin(rPose.bankAngle);
         const rz = rPose.z + rPose.rz * rLane;

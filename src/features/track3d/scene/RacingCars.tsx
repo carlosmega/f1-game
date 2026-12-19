@@ -17,7 +17,7 @@ import { evaluateDnfRecovery, evaluateIncidentPose, lerpAngle } from '../geometr
 import { computeFrontWheelSteerAngles } from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
-import { renderHoldMetres } from '../geometry/renderHold';
+import { renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
@@ -237,8 +237,10 @@ export function RacingCarsRB22Instanced({
   }, [groups]);
 
   const heroGroupRef = useRef<THREE.Group | null>(null);
-  /** Per model group: instanced meshes of its near and far LOD. */
-  const groupRefs = useRef<Array<{ near: Array<THREE.InstancedMesh | null>; far: Array<THREE.InstancedMesh | null> }>>([]);
+  /** Per model group (keyed by group.key so async team GLB loading never shifts indices). */
+  const groupRefs = useRef(
+    new Map<string, { near: Array<THREE.InstancedMesh | null>; far: Array<THREE.InstancedMesh | null> }>()
+  );
   const nearCountsRef = useRef<number[]>([]);
   const farCountsRef = useRef<number[]>([]);
   const helmetsRef = useRef<THREE.InstancedMesh | null>(null);
@@ -363,6 +365,7 @@ export function RacingCarsRB22Instanced({
       lockupCooldownRef.current.clear();
       layout.reset();
       renderHoldMetres.clear();
+      renderLaneMetres.clear();
     }
 
     // Real culling: only visible rivals are written (compacted into slots 0..k-1) and
@@ -444,6 +447,7 @@ export function RacingCarsRB22Instanced({
         (incOverlay.overrideLane !== null
           ? incOverlay.overrideLane
           : actualLane + incOverlay.laneOffset) + dnfRecovery.pullOutOffset;
+      renderLaneMetres.set(car.driverId, renderLane);
 
       const surfaceY = pose.y - renderLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * renderLane;
@@ -619,7 +623,7 @@ export function RacingCarsRB22Instanced({
       const group = groups[gi];
       const useFar = group.near.length === 0 || dx * dx + dy * dy + dz * dz > farSq;
       const entries = useFar ? group.far : group.near;
-      const groupMeshes = groupRefs.current[gi];
+      const groupMeshes = groupRefs.current.get(group.key);
       if (!groupMeshes) continue;
       const refs = useFar ? groupMeshes.far : groupMeshes.near;
       const slot = useFar ? farCounts[gi]++ : nearCounts[gi]++;
@@ -669,7 +673,7 @@ export function RacingCarsRB22Instanced({
       }
     };
     for (let gi = 0; gi < groups.length; gi++) {
-      const groupMeshes = groupRefs.current[gi];
+      const groupMeshes = groupRefs.current.get(groups[gi].key);
       if (!groupMeshes) continue;
       flush(groupMeshes.near, groups[gi].near.length, nearCounts[gi]);
       flush(groupMeshes.far, groups[gi].far.length, farCounts[gi]);
@@ -736,7 +740,7 @@ export function RacingCarsRB22Instanced({
       </instancedMesh>
 
       {/* Rival cars: one set of instanced meshes per model group (near LOD close to the camera, far LOD beyond) */}
-      {groups.map((group, gi) => (
+      {groups.map((group) => (
         // cleanSkip: cars keep their real paint and sponsors in the "Limpio" style too.
         <group key={group.key} userData={{ cleanSkip: true }}>
           {group.near.map((entry, idx) => (
@@ -747,7 +751,11 @@ export function RacingCarsRB22Instanced({
               frustumCulled={false}
               visible={false}
               ref={(el) => {
-                const slots = (groupRefs.current[gi] ??= { near: [], far: [] });
+                let slots = groupRefs.current.get(group.key);
+                if (!slots) {
+                  slots = { near: [], far: [] };
+                  groupRefs.current.set(group.key, slots);
+                }
                 slots.near[idx] = el;
               }}
               args={[entry.geometry, entry.material, 20]}
@@ -761,7 +769,11 @@ export function RacingCarsRB22Instanced({
               frustumCulled={false}
               visible={false}
               ref={(el) => {
-                const slots = (groupRefs.current[gi] ??= { near: [], far: [] });
+                let slots = groupRefs.current.get(group.key);
+                if (!slots) {
+                  slots = { near: [], far: [] };
+                  groupRefs.current.set(group.key, slots);
+                }
                 slots.far[idx] = el;
               }}
               args={[entry.geometry, entry.material, 20]}

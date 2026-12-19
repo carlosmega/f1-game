@@ -478,7 +478,11 @@ export function evaluateCarPhysicsTick(params: {
 
   // 6. Instantaneous speed estimate (km/h) for HUD & visual motion feel
   const avgSpeedKmh = (circuit.lengthKm / effectiveLapTimeSec) * 3600;
-  const straightBoost = point.isStraight ? (activeAero === 'X' ? 1.29 : 1.18) : 0.78 - point.curvature * 0.28;
+  const straightBlend = Math.max(0, Math.min(1, 1 - point.curvature / 0.28));
+  const smoothStraight = straightBlend * straightBlend * (3 - 2 * straightBlend);
+  const aeroTopBoost = (activeAero === 'X' ? 1.27 : 1.17) + (point.isStraight ? 0.02 : 0);
+  const cornerGripFactor = 0.86 - point.curvature * 0.28;
+  const straightBoost = cornerGripFactor + (aeroTopBoost - cornerGripFactor) * smoothStraight;
   const overrideSpeedBoost = overrideActive ? 1.06 : 1.0;
   const speedKmh = Math.max(
     75,

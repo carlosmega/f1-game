@@ -4,3 +4,10 @@
  * stays on the car exactly where it is drawn.
  */
 export const renderHoldMetres = new Map<string, number>();
+
+/**
+ * Actual rendered lateral lane (metres from centreline) written by RacingCars every frame
+ * and read by BroadcastCamera so ONBOARD/CHASE cameras follow the car during overtakes
+ * instead of clipping straight through the rival ahead.
+ */
+export const renderLaneMetres = new Map<string, number>();

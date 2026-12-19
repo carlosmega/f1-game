@@ -76,6 +76,8 @@ export interface CarState {
   peekTimer?: number;
   /** Race elapsedTime (s) until this car may initiate another peek/feint. */
   peekCooldownUntil?: number;
+  /** Smoothed per-car longitudinal pace factor for realistic braking/acceleration inertia. */
+  longitudinalPace?: number;
   /** Standing start: seconds from lights out until this car moves. */
   reactionSec?: number;
   /** Standing start: launch quality (1 = clean, < 0.8 = wheelspin). */

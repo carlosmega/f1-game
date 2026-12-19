@@ -21,6 +21,15 @@ import { renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
+import {
+  type BodySpringState,
+  createBodySpring,
+  drawnLateralAccel,
+  kickBodySpring,
+  resetBodySpring,
+  stepBodySpring,
+} from '../geometry/carBodyDynamics';
+import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 
 
 interface RB22LodMeshEntry {
@@ -255,8 +264,10 @@ export function RacingCarsRB22Instanced({
   speedRef.current = simSpeed;
 
   const prevSpeedMapRef = useRef(new Map<string, number>());
-  const rollMapRef = useRef(new Map<string, number>());
-  const pitchMapRef = useRef(new Map<string, number>());
+  const bodyMapRef = useRef(new Map<string, BodySpringState>());
+  /** Last drawn position and heading per car, to measure the motion actually shown. */
+  const drawnMapRef = useRef(new Map<string, { x: number; z: number; heading: number }>());
+  const joltSeenRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
   /** Tracks last emitted incident timestamp per car so initial spark/smoke burst fires once. */
   const incidentBurstRef = useRef(new Map<string, number>());
@@ -294,6 +305,10 @@ export function RacingCarsRB22Instanced({
     return m;
   }, []);
   const posVec = useMemo(() => new THREE.Vector3(), []);
+  const flareVec = useMemo(() => new THREE.Vector3(), []);
+  // HDR colours (above 1) so the bloom pass picks the glow up.
+  const flareRed = useMemo(() => new THREE.Color(3.4, 0.22, 0.12), []);
+  const flareBlue = useMemo(() => new THREE.Color(0.35, 1.3, 2.6), []);
   const scaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const dynScaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const shadowScaleVec = useMemo(
@@ -337,6 +352,23 @@ export function RacingCarsRB22Instanced({
     return map;
   }, [roster.drivers]);
 
+  const worldPerReal = trackLength / Math.max(1, circuit.lengthKm * 1000);
+  const flares = useMemo(() => createRearLightFlares(21, 2.2), []);
+  useEffect(() => () => flares.dispose(), [flares]);
+  const ledLitRef = useRef<boolean[]>([]);
+  /** Rear LED position in car-model space (from the RB22's rain-light mesh). */
+  const ledLocal = useMemo(() => {
+    const led = farEntries.find((e) => e.colorRole === 'led');
+    const v = new THREE.Vector3();
+    if (!led) return v.set(0, 0.35, -2.3);
+    led.geometry.computeBoundingBox();
+    led.geometry.boundingBox!.getCenter(v);
+    v.applyMatrix4(led.worldMatrix);
+    // Nudge it just behind the lens so the car body does not depth-clip the glow.
+    v.z += Math.sign(v.z || -1) * 0.06;
+    return v;
+  }, [farEntries]);
+
   const layout = useMemo(
     () =>
       new CarLayout({
@@ -357,8 +389,9 @@ export function RacingCarsRB22Instanced({
     if (lastRaceIdRef.current !== state.raceId) {
       lastRaceIdRef.current = state.raceId;
       prevSpeedMapRef.current.clear();
-      rollMapRef.current.clear();
-      pitchMapRef.current.clear();
+      for (const b of bodyMapRef.current.values()) resetBodySpring(b);
+      drawnMapRef.current.clear();
+      joltSeenRef.current.clear();
       yawMapRef.current.clear();
       incidentBurstRef.current.clear();
       sparkCooldownRef.current.clear();
@@ -382,6 +415,7 @@ export function RacingCarsRB22Instanced({
     nearCounts.fill(0);
     farCounts.fill(0);
     let riderCount = 0;
+    let flareCount = 0;
 
     const cars = state.cars;
     const clampedDt = Math.min(0.05, delta);
@@ -427,25 +461,12 @@ export function RacingCarsRB22Instanced({
       const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
       const mergeEase = merge * merge * (3 - 2 * merge);
 
-      const targetRoll =
-        state.status === 'RACING' && !car.dnf
-          ? Math.max(-0.058, Math.min(0.058, -pose.signedCurvature * 2.6 * (car.speedKmh / 220)))
-          : 0;
-      const prevRoll = rollMapRef.current.get(car.driverId) ?? 0;
-      const smoothRoll = prevRoll + (targetRoll - prevRoll) * (1 - Math.exp(-clampedDt * 8));
-      rollMapRef.current.set(car.driverId, smoothRoll);
-
       const prevSpd = prevSpeedMapRef.current.get(car.driverId) ?? car.speedKmh;
       const smoothSpd = prevSpd + (car.speedKmh - prevSpd) * (1 - Math.exp(-clampedDt * 6));
       prevSpeedMapRef.current.set(car.driverId, smoothSpd);
       const accel = (smoothSpd - prevSpd) / Math.max(0.008, clampedDt);
-      const targetPitch =
-        state.status === 'RACING' && !car.dnf
-          ? Math.max(-0.024, Math.min(0.024, -accel * 0.00018))
-          : 0;
-      const prevPitch = pitchMapRef.current.get(car.driverId) ?? 0;
-      const smoothPitch = prevPitch + (targetPitch - prevPitch) * (1 - Math.exp(-clampedDt * 6.5));
-      pitchMapRef.current.set(car.driverId, smoothPitch);
+      // Real m/s²: time-lapse speeds change the sim speed faster per rendered second.
+      const longAccel = accel / 3.6 / Math.max(1, activeSpeed);
 
       // Apply physical incident trajectory overlay (contact wobble, lockup wide, spin, or crash slide-off)
       const incOverlay = evaluateIncidentPose(state.elapsedTime, car.incident, actualLane);
@@ -481,6 +502,51 @@ export function RacingCarsRB22Instanced({
             ? lerpAngle(prevYaw, desiredHeading, 1 - Math.exp(-clampedDt * 6))
             : lerpAngle(prevYaw, desiredHeading, yawDampRate);
       yawMapRef.current.set(car.driverId, carHeading);
+
+      // Sprung chassis driven by the motion actually drawn (as in slop-newyork's traffic):
+      // speed change → squat/dive, speed × nose turn rate → lean, impacts → a jolt.
+      let body = bodyMapRef.current.get(car.driverId);
+      if (!body) {
+        body = createBodySpring();
+        bodyMapRef.current.set(car.driverId, body);
+      }
+      const drawn = drawnMapRef.current.get(car.driverId);
+      const bodyLive = state.status === 'RACING' && !car.dnf && !incOverlay.isSpinning;
+      let latAccel = 0;
+      if (drawn && bodyLive) {
+        const moved = Math.hypot(cx - drawn.x, cz - drawn.z);
+        // A jump (pit exit, race reset) is not motion.
+        if (moved < 40) {
+          const dYaw = Math.atan2(
+            Math.sin(carHeading - drawn.heading),
+            Math.cos(carHeading - drawn.heading)
+          );
+          latAccel = drawnLateralAccel(
+            dYaw / clampedDt,
+            moved / clampedDt,
+            car.speedKmh / 3.6,
+            worldPerReal
+          );
+        }
+      }
+      if (drawn) {
+        drawn.x = cx;
+        drawn.z = cz;
+        drawn.heading = carHeading;
+      } else {
+        drawnMapRef.current.set(car.driverId, { x: cx, z: cz, heading: carHeading });
+      }
+      const inc = car.incident;
+      if (inc && joltSeenRef.current.get(car.driverId) !== inc.startedAt) {
+        joltSeenRef.current.set(car.driverId, inc.startedAt);
+        const strength =
+          inc.kind === 'CRASH' ? 2.4 : inc.kind === 'CONTACT' ? 1.3 : inc.kind === 'SPIN' ? 0.9 : 0.6;
+        // The car is pushed toward `side`, so the blow comes from the other side.
+        kickBodySpring(body, inc.kind === 'LOCKUP' ? 1 : 0.4, inc.kind === 'LOCKUP' ? 0 : -inc.side, strength);
+      }
+      if (activeSpeed > 0) {
+        stepBodySpring(body, bodyLive ? longAccel : 0, latAccel, clampedDt);
+      }
 
       // Trigger GPU-instanced titanium sparks & tire/engine smoke plumes for active incidents
       const fx = fxHandleRef.current;
@@ -551,8 +617,8 @@ export function RacingCarsRB22Instanced({
         }
       }
 
-      const carPitch = -pose.slopePitch + smoothPitch;
-      const carRoll = pose.bankAngle + smoothRoll;
+      const carPitch = -pose.slopePitch + body.pitch;
+      const carRoll = pose.bankAngle + body.roll;
       const visScale = dnfRecovery.scale;
       dynScaleVec.copy(scaleVec).multiplyScalar(visScale);
       dynShadowScaleVec.set(
@@ -565,6 +631,31 @@ export function RacingCarsRB22Instanced({
       euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, dynScaleVec);
+
+      // Rear LED glow (rain light / harvest flash) as an additive flare sprite.
+      const ledI = car.inPitLane
+        ? 0
+        : rearLightIntensity({
+            wetness: state.trackWetness,
+            longAccel: bodyLive ? longAccel : 0,
+            timeSec: clock.elapsedTime,
+            phase: i * 1.7,
+          });
+      ledLitRef.current[i] = ledI > 0.3;
+      if (ledI > 0 && visScale > 0.5) {
+        flareVec.copy(ledLocal).applyMatrix4(carMat);
+        cullSphere.center.copy(flareVec);
+        if (frustum.intersectsSphere(cullSphere)) {
+          flares.set(
+            flareCount++,
+            flareVec.x,
+            flareVec.y,
+            flareVec.z,
+            car.overrideActive ? flareBlue : flareRed,
+            ledI
+          );
+        }
+      }
 
       // 1. Grounded Dark AO Contact Shadow lying 100% flush with 3D hills & banked corners
       roadEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
@@ -618,7 +709,7 @@ export function RacingCarsRB22Instanced({
         riderCount++;
       }
 
-      const blink = state.trackWetness > 20 && Math.sin(clock.elapsedTime * 11 + i) > 0;
+      const blink = ledLitRef.current[i];
 
       // 3. Rival chassis: near LOD (55K tris) close to camera, far LOD (21K tris) beyond farLodDistance
       const dx = cx - camPos.x;
@@ -654,6 +745,7 @@ export function RacingCarsRB22Instanced({
       }
     }
 
+    flares.commit(flareCount);
     shadowsRef.current.instanceMatrix.needsUpdate = true;
     if (helmetsRef.current) {
       helmetsRef.current.count = riderCount;
@@ -799,6 +891,9 @@ export function RacingCarsRB22Instanced({
         <octahedronGeometry args={[0.95, 0]} />
         <meshBasicMaterial color="#22c55e" wireframe />
       </mesh>
+
+      {/* Additive glow on each car's rear LED (rain light, harvest flash) */}
+      <primitive object={flares.points} />
 
       {/* GPU-Instanced Titanium Sparks & Tyre/Engine Smoke for Contacts, Lockups, Spins & Crashes */}
       <IncidentEffects handleRef={fxHandleRef} />

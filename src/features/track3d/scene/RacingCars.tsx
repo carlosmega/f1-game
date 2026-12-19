@@ -30,6 +30,15 @@ import {
   stepBodySpring,
 } from '../geometry/carBodyDynamics';
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
+import { createSkidMarks } from './skidMarks';
+
+/** Tyre contact points in car-model space (RB22: wheels at x ±0.78, axles at z ±1.95). */
+const WHEELS: ReadonlyArray<readonly [string, number, number, number]> = [
+  [':fl', 0.78, 1.95, 1],
+  [':fr', -0.78, 1.95, 1],
+  [':rl', 0.78, -1.95, 1],
+  [':rr', -0.78, -1.95, 1],
+];
 
 
 interface RB22LodMeshEntry {
@@ -353,6 +362,62 @@ export function RacingCarsRB22Instanced({
   }, [roster.drivers]);
 
   const worldPerReal = trackLength / Math.max(1, circuit.lengthKm * 1000);
+  const skids = useMemo(() => createSkidMarks(900), []);
+  useEffect(() => () => skids.dispose(), [skids]);
+  /** A short front-wheel lock under braking (no incident): mark one wheel until `until`. */
+  const lockupMarkRef = useRef(new Map<string, { until: number; side: number }>());
+  const wheelVec = useMemo(() => new THREE.Vector3(), []);
+  const layTyreMarks = (
+    car: (typeof simClient.latestFrame & object)['cars'][number],
+    carMat: THREE.Matrix4,
+    roadY: number,
+    clockT: number,
+    raceT: number,
+    visScale: number,
+    cx: number,
+    cz: number,
+    rx: number,
+    rz: number
+  ) => {
+    const inc = car.incident;
+    const age = inc ? raceT - inc.startedAt : 0;
+    const lock = lockupMarkRef.current.get(car.driverId);
+    let front = 0;
+    let rear = 0;
+    let onlySide = 0;
+    if (visScale > 0.5 && car.speedKmh > 15 && !car.inPitLane) {
+      if (inc?.kind === 'LOCKUP' && age < inc.durationSec * 0.6) front = 0.9;
+      else if (inc?.kind === 'SPIN' && age < inc.durationSec * 0.75) {
+        rear = 1;
+        front = 0.6;
+      } else if (inc?.kind === 'CRASH' && age < inc.durationSec * 0.6) {
+        rear = 1;
+        front = 1;
+      } else if (lock && clockT < lock.until) {
+        front = 0.7;
+        onlySide = lock.side;
+      }
+    }
+    const width = 0.3 * CAR_SCALE;
+    for (const [suffix, lx, lz, strength] of WHEELS) {
+      const key = car.driverId + suffix;
+      const level = lz > 0 ? front : rear;
+      if (level <= 0) {
+        skids.lift(key);
+        continue;
+      }
+      wheelVec.set(lx, 0, lz).applyMatrix4(carMat);
+      // A single locked front wheel is the inside one: the side the lock-up puff came from.
+      if (onlySide !== 0 && lz > 0) {
+        const lateral = (wheelVec.x - cx) * rx + (wheelVec.z - cz) * rz;
+        if (Math.sign(lateral) !== onlySide) {
+          skids.lift(key);
+          continue;
+        }
+      }
+      skids.mark(key, wheelVec.x, roadY, wheelVec.z, width, level * strength);
+    }
+  };
   const flares = useMemo(() => createRearLightFlares(21, 2.2), []);
   useEffect(() => () => flares.dispose(), [flares]);
   const ledLitRef = useRef<boolean[]>([]);
@@ -391,6 +456,8 @@ export function RacingCarsRB22Instanced({
       prevSpeedMapRef.current.clear();
       for (const b of bodyMapRef.current.values()) resetBodySpring(b);
       drawnMapRef.current.clear();
+      lockupMarkRef.current.clear();
+      skids.clear();
       joltSeenRef.current.clear();
       yawMapRef.current.clear();
       incidentBurstRef.current.clear();
@@ -511,6 +578,17 @@ export function RacingCarsRB22Instanced({
         bodyMapRef.current.set(car.driverId, body);
       }
       const drawn = drawnMapRef.current.get(car.driverId);
+      // Drawn velocity (world units per rendered second), for effects that carry momentum.
+      let carVx = 0;
+      let carVz = 0;
+      if (drawn && clampedDt > 0 && activeSpeed > 0) {
+        const vx = (cx - drawn.x) / clampedDt;
+        const vz = (cz - drawn.z) / clampedDt;
+        if (vx * vx + vz * vz < 200 * 200) {
+          carVx = vx;
+          carVz = vz;
+        }
+      }
       const bodyLive = state.status === 'RACING' && !car.dnf && !incOverlay.isSpinning;
       let latAccel = 0;
       if (drawn && bodyLive) {
@@ -556,22 +634,22 @@ export function RacingCarsRB22Instanced({
         if (lastBurst !== inc.startedAt) {
           incidentBurstRef.current.set(car.driverId, inc.startedAt);
           if (inc.kind === 'CRASH') {
-            fx.emitSparks(cx, cy + 0.15, cz, 26);
-            fx.emitSmoke(cx, cy + 0.2, cz, 12, true);
+            fx.emitSparks(cx, cy + 0.15, cz, 26, carVx, carVz);
+            fx.emitSmoke(cx, cy + 0.2, cz, 12, true, carVx, carVz);
           } else if (inc.kind === 'CONTACT') {
-            fx.emitSparks(cx, cy + 0.12, cz, 18);
+            fx.emitSparks(cx, cy + 0.12, cz, 18, carVx, carVz);
           } else if (inc.kind === 'SPIN') {
-            fx.emitSmoke(cx, cy + 0.1, cz, 10, false);
+            fx.emitSmoke(cx, cy + 0.1, cz, 10, false, carVx, carVz);
           } else if (inc.kind === 'LOCKUP') {
-            fx.emitSmoke(cx, cy + 0.08, cz, 8, false);
+            fx.emitSmoke(cx, cy + 0.08, cz, 8, false, carVx, carVz);
           }
         } else if (emitPeriodicSmoke) {
           const age = state.elapsedTime - inc.startedAt;
           if (inc.kind === 'CRASH' && age < 12) {
-            fx.emitSmoke(cx, cy + 0.28, cz, age < inc.durationSec ? 3 : 1, true);
-            if (age < inc.durationSec * 0.7) fx.emitSparks(cx, cy + 0.1, cz, 4);
+            fx.emitSmoke(cx, cy + 0.28, cz, age < inc.durationSec ? 3 : 1, true, carVx, carVz);
+            if (age < inc.durationSec * 0.7) fx.emitSparks(cx, cy + 0.1, cz, 4, carVx, carVz);
           } else if ((inc.kind === 'SPIN' || inc.kind === 'LOCKUP') && age < inc.durationSec * 0.7) {
-            fx.emitSmoke(cx, cy + 0.1, cz, 2, false);
+            fx.emitSmoke(cx, cy + 0.1, cz, 2, false, carVx, carVz);
           }
         }
       } else if (fx && state.status === 'RACING' && !car.inPitLane && !car.dnf) {
@@ -596,7 +674,9 @@ export function RacingCarsRB22Instanced({
               cz + backZ * 1.65,
               backX,
               backZ,
-              car.overrideActive ? 4 : 2
+              car.overrideActive ? 4 : 2,
+              carVx,
+              carVz
             );
             sparkCooldownRef.current.set(car.driverId, nowT + (car.overrideActive ? 0.065 : 0.11));
           }
@@ -609,6 +689,10 @@ export function RacingCarsRB22Instanced({
             const wheelOffX = -backX * 1.28 + pose.rx * (innerSign * 0.55);
             const wheelOffZ = -backZ * 1.28 + pose.rz * (innerSign * 0.55);
             fx.emitLockupPuff(cx + wheelOffX, surfaceY + 0.08, cz + wheelOffZ, backX, backZ);
+            lockupMarkRef.current.set(car.driverId, {
+              until: nowT + 0.45,
+              side: innerSign,
+            });
             lockupCooldownRef.current.set(
               car.driverId,
               nowT + (car.passStyle === 'DIVEBOMB' ? 3.2 : 5.5)
@@ -631,6 +715,9 @@ export function RacingCarsRB22Instanced({
       euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, dynScaleVec);
+
+      // Rubber laid by locked or sliding tyres.
+      layTyreMarks(car, carMat, surfaceY + 0.096, clock.elapsedTime, state.elapsedTime, visScale, cx, cz, pose.rx, pose.rz);
 
       // Rear LED glow (rain light / harvest flash) as an additive flare sprite.
       const ledI = car.inPitLane
@@ -891,6 +978,9 @@ export function RacingCarsRB22Instanced({
         <octahedronGeometry args={[0.95, 0]} />
         <meshBasicMaterial color="#22c55e" wireframe />
       </mesh>
+
+      {/* Tyre marks from lock-ups, spins and crashes */}
+      <primitive object={skids.mesh} />
 
       {/* Additive glow on each car's rear LED (rain light, harvest flash) */}
       <primitive object={flares.points} />

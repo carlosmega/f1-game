@@ -65,6 +65,9 @@ export function BroadcastCameraAndAtmosphere({
   const followingMode = useRef<string | null>(null);
   const smoothChaseYaw = useRef<number | null>(null);
   const smoothCamRoll = useRef(0);
+  /** Camera's own smoothed view of the car's speed (km/h) and acceleration (km/h per sim s). */
+  const camSpeedRef = useRef<number | null>(null);
+  const camAccelRef = useRef(0);
   const smoothCamLane = useRef<number | null>(null);
   const activeStationIdxRef = useRef<number | null>(null);
   const duelBlendRef = useRef(0);
@@ -214,7 +217,18 @@ export function BroadcastCameraAndAtmosphere({
     const rigVal = theatre.broadcastRig.value;
     const pitVal = theatre.pitCam.value;
     const zoom = pitVal.zoomFactor;
-    const speedNorm = Math.max(0, Math.min(1, (selected.speedKmh - 70) / 260));
+    // Sense of speed (pmndrs racing-game, slop-newyork): the lens widens and the chase rig
+    // trails further as speed builds, and closes in under braking, from a smoothed speed so
+    // the 20 Hz sim never makes the framing twitch.
+    const camDt = Math.min(delta, 0.1);
+    const prevCamSpeed = camSpeedRef.current ?? selected.speedKmh;
+    const camSpeed = prevCamSpeed + (selected.speedKmh - prevCamSpeed) * (1 - Math.exp(-camDt * 3));
+    camSpeedRef.current = camSpeed;
+    const rawCamAccel = camDt > 0 ? (camSpeed - prevCamSpeed) / camDt / Math.max(1, activeSpeed) : 0;
+    camAccelRef.current += (rawCamAccel - camAccelRef.current) * (1 - Math.exp(-camDt * 4));
+    const flowNorm = Math.max(0, Math.min(1, (camSpeed - 70) / 260));
+    // 150 km/h per second is about 4 g: a full stamp on the brakes.
+    const brakeNorm = Math.max(0, Math.min(1, -camAccelRef.current / 150));
 
     // Trailing chase yaw: lags gently behind car heading on turn-in to showcase the 3/4 car silhouette carving apexes
     if (smoothChaseYaw.current === null) {
@@ -320,7 +334,7 @@ export function BroadcastCameraAndAtmosphere({
       }
     } else if (mode === 'CHASE') {
       // Keep distance steady so car acceleration and braking feel 100% natural and uniform
-      const dist = 7.8 * zoom;
+      const dist = 7.8 * zoom * (1 + 0.08 * flowNorm - 0.1 * brakeNorm);
       const slopeLift = Math.sin(pose.slopePitch);
       // Low-slung cinematic chase position using slightly trailing chaseYaw
       targetPos.set(
@@ -403,6 +417,14 @@ export function BroadcastCameraAndAtmosphere({
     const rollK = 1 - Math.exp(-Math.min(delta, 0.1) * 5.5);
     smoothCamRoll.current += (targetRoll - smoothCamRoll.current) * rollK;
     camera.rotation.z += (mode === 'TV_TRACKSIDE' ? 0 : pitVal.dutchRoll) + smoothCamRoll.current;
+    if ((mode === 'CHASE' || mode === 'ONBOARD') && activeSpeed > 0) {
+      // Speed buzz: two sines at unrelated rates so it never reads as a regular wobble.
+      const amp =
+        flowNorm * flowNorm * (mode === 'ONBOARD' ? 0.0034 : 0.0016) * (1 + 0.6 * brakeNorm);
+      const t = clock.elapsedTime;
+      camera.rotation.z += Math.sin(t * 27) * amp;
+      camera.rotation.x += Math.sin(t * 30.7 + 1.3) * amp * 0.7;
+    }
 
     if (camera instanceof THREE.PerspectiveCamera) {
       // Portrait phones have narrow horizontal framing at 45° vertical FOV; boost FOV gently so the full track fits!
@@ -411,9 +433,9 @@ export function BroadcastCameraAndAtmosphere({
         mode === 'TV_TRACKSIDE' && tracksideFov !== null
           ? tracksideFov + portraitBoost * 0.72
           : (mode === 'ONBOARD'
-              ? 56 + speedNorm * 3.5
+              ? 56 + flowNorm * 9 - brakeNorm * 2
               : mode === 'CHASE'
-                ? 46 + speedNorm * 3.5
+                ? 46 + flowNorm * 7 - brakeNorm * 2
                 : rigVal.fov) + portraitBoost;
       if (didTracksideCut) {
         camera.fov = targetFov;

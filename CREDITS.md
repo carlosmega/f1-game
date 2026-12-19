@@ -40,3 +40,12 @@ Modelos de entorno real colocados alrededor del trazado GPS. La pista, los piano
 - **Archivo**: `src/domain/circuits/circuitGpsData.ts`
 - **Fuente**: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (`mx-1962`, `gb-1948`, `it-1922`, `be-1925`, `br-1940`, `mc-1929`, `sg-2008`)
 - **Licencia**: [MIT License](https://github.com/bacinger/f1-circuits/blob/master/LICENSE)
+
+## Técnicas de Movimiento y Efectos (referencias de código abierto)
+
+Técnicas reimplementadas a partir de estos proyectos (ninguno de sus archivos se copió tal cual):
+
+- **slop-newyork** — © 2026 Mr.doob, licencia MIT (https://github.com/mrdoob/slop-newyork): muelles de carrocería, seguimiento tipo IDM, cámara con campo de visión según velocidad.
+- **racing-game** — © 2021 pmndrs y colaboradores, licencia MIT (https://github.com/pmndrs/racing-game) y su fork **jp-racing** (https://github.com/Jewgah/jp-racing): vibración de cámara según velocidad, marcas de neumático instanciadas en anillo.
+- **REDLINE** — © 2026 Victor Galvez, licencia MIT (https://github.com/victorgalvez56/racing-game): reproducción con retardo fijo de los fotogramas de red.
+- **HexGL** — © 2015 Thibaut Despoulain (https://github.com/BKcore/HexGL): solo la idea de que las chispas conserven parte de la velocidad del vehículo.

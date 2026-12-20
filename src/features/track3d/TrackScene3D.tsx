@@ -98,16 +98,6 @@ export function TrackScene3D({
             toneMappingExposure: 1.04,
           }}
         >
-          <BroadcastCameraAndAtmosphere
-            simClient={simClient}
-            circuit={circuit}
-            samples={samples}
-            selectedDriverId={selectedDriverId}
-            cameraMode={cameraMode}
-            simSpeed={simSpeed}
-            profile={profile}
-            clean={clean}
-          />
           <CleanStyle enabled={clean} />
           <Suspense fallback={null}>
             <CircuitEnvironment
@@ -136,6 +126,7 @@ export function TrackScene3D({
               <ShaderWarmup />
             </Suspense>
           </SilentPropBoundary>
+          {/* Mounted before BroadcastCamera so useFrame writes this frame's pose/heading before camera reads it. */}
           <Suspense fallback={null}>
             <RacingCarsRB22Instanced
               simClient={simClient}
@@ -149,6 +140,16 @@ export function TrackScene3D({
             />
             <ShaderWarmup />
           </Suspense>
+          <BroadcastCameraAndAtmosphere
+            simClient={simClient}
+            circuit={circuit}
+            samples={samples}
+            selectedDriverId={selectedDriverId}
+            cameraMode={cameraMode}
+            simSpeed={simSpeed}
+            profile={profile}
+            clean={clean}
+          />
           <EngineSound
             enabled={soundEnabled}
             simSpeed={simSpeed}

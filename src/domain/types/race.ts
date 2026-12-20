@@ -85,6 +85,8 @@ export interface CarState {
   longSpeed?: number;
   /** Authoritative simulated lateral position on track (world m from centreline, +right). */
   simLane?: number;
+  /** Authoritative simulated lateral deviation from the base racing line (world m, +right). */
+  simDev?: number;
   /** Simulated lateral velocity (world m/s, +right). */
   simLatVel?: number;
   /** Committed avoidance/passing side in the 2D simulator (-1 left, +1 right). */

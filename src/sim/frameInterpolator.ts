@@ -7,6 +7,7 @@ interface BufferedFrame {
   arrival: number;
   progress: Map<string, number>;
   lane: Map<string, number>;
+  dev: Map<string, number>;
 }
 
 const TICK_S = TICK_MS / 1000;
@@ -45,10 +46,14 @@ export class FrameInterpolator {
   push(frame: RaceFrame, nowMs: number): void {
     const progress = new Map<string, number>();
     const lane = new Map<string, number>();
+    const dev = new Map<string, number>();
     for (const car of frame.cars) {
       progress.set(car.driverId, car.totalProgress);
       if (car.simLane !== undefined && Number.isFinite(car.simLane)) {
         lane.set(car.driverId, car.simLane);
+      }
+      if (car.simDev !== undefined && Number.isFinite(car.simDev)) {
+        dev.set(car.driverId, car.simDev);
       }
     }
 
@@ -63,13 +68,14 @@ export class FrameInterpolator {
         // Same sim instant (paused, or a snapshot triggered by a command): refresh in place.
         last.progress = progress;
         last.lane = lane;
+        last.dev = dev;
         return;
       } else {
         this.rate = Math.min(64, Math.max(0.05, dt / TICK_S));
       }
     }
 
-    this.frames.push({ t: frame.elapsedTime, arrival: nowMs, progress, lane });
+    this.frames.push({ t: frame.elapsedTime, arrival: nowMs, progress, lane, dev });
     if (this.frames.length > MAX_FRAMES) this.frames.shift();
   }
 
@@ -153,6 +159,11 @@ export class FrameInterpolator {
   /** Interpolated simulated lateral offset (world metres from centreline, +right). */
   laneOf(driverId: string): number | undefined {
     return this.sampleMonotone(driverId, (f) => f.lane, TELEPORT_LANE_M);
+  }
+
+  /** Interpolated lateral deviation from the base racing line (world metres, +right). */
+  devOf(driverId: string): number | undefined {
+    return this.sampleMonotone(driverId, (f) => f.dev, TELEPORT_LANE_M);
   }
 
   /** Interpolated lap progress in [0, 1). */

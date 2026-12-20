@@ -188,7 +188,7 @@ export function BroadcastCameraAndAtmosphere({
     }
 
     const mode = modeRef.current;
-    const laneWeight = mode === 'ONBOARD' ? 1.0 : mode === 'CHASE' ? 0.72 : 0.45;
+    const laneWeight = mode === 'ONBOARD' ? 1.0 : mode === 'CHASE' ? 0.95 : 0.45;
     const camLane = smoothCamLane.current * laneWeight;
     const sx = pose.x + pose.rx * camLane;
     const sy = pose.y - camLane * Math.sin(pose.bankAngle);
@@ -203,6 +203,11 @@ export function BroadcastCameraAndAtmosphere({
     const arcScale = Math.max(0.45, Math.min(1.55, 1 - camLane * pose.signedCurvature));
     const lineSlope = selected.inPitLane ? 0 : pose.racingLineSlope * mergeEase;
     const carLineHeading = pose.heading - Math.atan2(lineSlope, arcScale);
+    const isOutOfControl =
+      selected.incident?.kind === 'SPIN' || selected.incident?.kind === 'CRASH';
+    const rawRenderHeading = renderHeadingRad.get(selected.driverId);
+    const liveHeading =
+      !isOutOfControl && rawRenderHeading !== undefined ? rawRenderHeading : carLineHeading;
 
     if (dirLightRef.current && sunTargetRef.current) {
       sunTargetRef.current.position.set(sx, sy, sz);
@@ -240,14 +245,14 @@ export function BroadcastCameraAndAtmosphere({
       stepChaseRig(rig, latG, camAccelRef.current / 3.6 / 9.81, camDt);
     }
 
-    // Trailing chase yaw: follows the car's racing-line heading with crisp turn-in damping
+    // Trailing chase yaw: follows the car's live drawn heading crisply without corner lag
     if (smoothChaseYaw.current === null) {
-      smoothChaseYaw.current = carLineHeading;
+      smoothChaseYaw.current = liveHeading;
     } else {
-      let yawDelta = carLineHeading - smoothChaseYaw.current;
+      let yawDelta = liveHeading - smoothChaseYaw.current;
       while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
       while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
-      const yawFollow = 1 - Math.exp(-Math.min(delta, 0.1) * 6.4 * speedBoost);
+      const yawFollow = 1 - Math.exp(-Math.min(delta, 0.1) * 12.5 * speedBoost);
       smoothChaseYaw.current += yawDelta * yawFollow;
     }
     const chaseYaw = smoothChaseYaw.current;
@@ -355,29 +360,25 @@ export function BroadcastCameraAndAtmosphere({
       const sway = chaseRigOffsets(rig, zoom);
       targetPos.add(
         swayVec.set(
-          pose.rx * sway.side - Math.sin(chaseYaw) * sway.back,
+          pose.rx * sway.side * 0.38 - Math.sin(chaseYaw) * sway.back,
           sway.lift,
-          pose.rz * sway.side - Math.cos(chaseYaw) * sway.back
+          pose.rz * sway.side * 0.38 - Math.cos(chaseYaw) * sway.back
         )
       );
-      // Anticipate the sweeping bend ahead (blend immediate forward + racing line 40 m ahead)
-      const fwdX = sx + Math.sin(carLineHeading) * 14;
-      const fwdY = sy + 0.78 + slopeLift * 14;
-      const fwdZ = sz + Math.cos(carLineHeading) * 14;
+      // Anchor look-ahead primarily along the car's live heading so approaching corners don't pan sideways early
+      const fwdX = sx + Math.sin(liveHeading) * 16;
+      const fwdY = sy + 0.78 + slopeLift * 16;
+      const fwdZ = sz + Math.cos(liveHeading) * 16;
       lookAtPos.set(
-        fwdX * 0.52 + aheadX * 0.48,
-        fwdY * 0.55 + (aheadY + 0.85) * 0.45,
-        fwdZ * 0.52 + aheadZ * 0.48
+        fwdX * 0.82 + aheadX * 0.18,
+        fwdY * 0.82 + (aheadY + 0.85) * 0.18,
+        fwdZ * 0.82 + aheadZ * 0.18
       );
-      lookAtPos.add(swayVec.set(pose.rx * sway.lookSide, sway.lookLift, pose.rz * sway.lookSide));
+      lookAtPos.add(swayVec.set(pose.rx * sway.lookSide * 0.38, sway.lookLift, pose.rz * sway.lookSide * 0.38));
       // Subtle horizon tilt into the banked corner for physical G-force & camber feel
       targetRoll = Math.max(-0.055, Math.min(0.055, pose.bankAngle * 0.52 - pose.signedCurvature * 1.1));
     } else if (mode === 'ONBOARD') {
       const slopeLift = Math.sin(pose.slopePitch);
-      const isOutOfControl =
-        selected.incident?.kind === 'SPIN' || selected.incident?.kind === 'CRASH';
-      const liveHeading =
-        (!isOutOfControl && renderHeadingRad.get(selected.driverId)) || carLineHeading;
       targetPos.set(
         sx - Math.sin(liveHeading) * 0.34,
         sy + 1.12,
@@ -395,9 +396,9 @@ export function BroadcastCameraAndAtmosphere({
       const fwdY = sy + 0.72 + slopeLift * 26;
       const fwdZ = sz + Math.cos(liveHeading) * 26;
       lookAtPos.set(
-        fwdX * 0.6 + aheadX * 0.4,
-        fwdY * 0.6 + (aheadY + 0.75) * 0.4,
-        fwdZ * 0.6 + aheadZ * 0.4
+        fwdX * 0.82 + aheadX * 0.18,
+        fwdY * 0.82 + (aheadY + 0.75) * 0.18,
+        fwdZ * 0.82 + aheadZ * 0.18
       );
       lookAtPos.add(swayVec.set(0, lean.lookLift, 0));
       targetRoll = Math.max(-0.075, Math.min(0.075, pose.bankAngle * 0.7));
@@ -419,7 +420,7 @@ export function BroadcastCameraAndAtmosphere({
     }
 
     // Frame-rate independent damping: the same response at 30, 60 or 120 fps
-    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 8.5 : 7.5;
+    const baseRate = mode === 'ONBOARD' ? 20 : mode === 'CHASE' ? 16 : 7.5;
     const k = 1 - Math.exp(-Math.min(delta, 0.1) * baseRate * speedBoost);
 
     if (mode === 'TV_TRACKSIDE' && tracksideFov !== null) {

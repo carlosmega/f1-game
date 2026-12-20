@@ -28,6 +28,7 @@ export type LayoutCar = Pick<
   peekTargetId?: string;
   pitTimer?: number;
   simLane?: number;
+  simDev?: number;
   strategy?: Pick<CarFrame['strategy'], 'pitRequested'>;
 };
 
@@ -136,6 +137,7 @@ export class CarLayout {
   private readonly prevHoldList: number[] = [];
   private readonly preGuardLanes: number[] = [];
   private readonly preGuardDevSteps: number[] = [];
+  private readonly escapeLanes: Array<number | null> = [];
   private readonly cumShift: number[] = [];
 
   private readonly opts: CarLayoutOptions;
@@ -168,6 +170,7 @@ export class CarLayout {
    * @param activeSpeed simulation speed multiplier.
    * @param elapsedTime optional simulation elapsed time (s) for incident/DNF obstacle avoidance.
    * @param simLanes optional authoritative interpolated lateral positions (m) from the 2D simulator.
+   * @param simDevs optional authoritative interpolated deviations from the base racing line (m).
    */
   step(
     cars: readonly LayoutCar[],
@@ -175,7 +178,8 @@ export class CarLayout {
     clampedDt: number,
     activeSpeed: number,
     elapsedTime?: number,
-    simLanes?: readonly (number | undefined)[]
+    simLanes?: readonly (number | undefined)[],
+    simDevs?: readonly (number | undefined)[]
   ): CarLayoutResult {
     const { samples, trackLength, isStreet, driverLineBias } = this.opts;
     const circuit = { lengthKm: this.opts.circuitLengthKm };
@@ -196,11 +200,14 @@ export class CarLayout {
     const hasPrevRaw = this.hasPrevRaw;
     const pinnedFlags = this.pinnedFlags;
     const removedFlags = this.removedFlags;
+    const escapeLanes = this.escapeLanes;
     rawProgs.length = cars.length;
     rawAdvances.length = cars.length;
     hasPrevRaw.length = cars.length;
     pinnedFlags.length = cars.length;
     removedFlags.length = cars.length;
+    escapeLanes.length = cars.length;
+    escapeLanes.fill(null);
     const traffic = this.traffic;
     const idxById = this.idxById;
     idxById.clear();
@@ -559,6 +566,7 @@ export class CarLayout {
               }
             }
             want = bestLane;
+            escapeLanes[i] = bestLane;
             this.sideMap.set(car.driverId, chosenSide);
           }
         }
@@ -666,9 +674,12 @@ export class CarLayout {
       const baseLine = gridSide + (pose.racingLineLane - gridSide) * mergeEase;
       baseLines[i] = baseLine;
       const forwardSpeedMps = (car.speedKmh / 3.6) * worldScaleRatio;
+      const authDev = simDevs?.[i] ?? car.simDev;
       const authLane = simLanes?.[i] ?? car.simLane;
+      const hasAuthDev = authDev !== undefined && Number.isFinite(authDev);
+      const hasAuthLane = authLane !== undefined && Number.isFinite(authLane);
 
-      if (authLane !== undefined && Number.isFinite(authLane)) {
+      if (hasAuthDev || hasAuthLane) {
         if (car.inPitLane) {
           const pitTarget = traffic[i].lane;
           this.laneMap.set(car.driverId, pitTarget);
@@ -682,9 +693,20 @@ export class CarLayout {
         }
 
         // Unified 2D simulation mode: smoothly follow the simulator's C1-interpolated lateral
-        // trajectory and bound per-frame dev step so combined tracking + Pass 4.5 guardrail stay smooth.
+        // deviation around the zero-lag racing line and bound per-frame dev step so combined
+        // tracking + Pass 4.5 guardrail stay smooth.
         const dtSafe = Math.max(0.008, clampedDt);
-        const targetDev = authLane - baseLine;
+        const rawTargetDev = hasAuthDev ? authDev : authLane! - baseLine;
+        const holdNow = this.holdMap.get(car.driverId) ?? 0;
+        const escLane = escapeLanes[i];
+        const holdBlend =
+          escLane !== null && !car.dnf && !car.incident && holdNow > 0.5
+            ? Math.min(1, (holdNow - 0.5) / 1.5)
+            : 0;
+        const targetDev =
+          holdBlend > 0
+            ? rawTargetDev + (escLane! - baseLine - rawTargetDev) * holdBlend
+            : rawTargetDev;
         const prevDev = this.devMap.get(car.driverId) ?? targetDev;
         const spdScale = Math.max(1, Math.min(4.0, activeSpeed));
         const dtScaleAuth = Math.max(0.25, Math.min(2.5, dtSafe * 60));
@@ -704,9 +726,7 @@ export class CarLayout {
           const arcScale = Math.max(0.45, Math.min(1.55, 1 - actualLane * pose.signedCurvature));
           const arcFwd = Math.max(forwardSpeedMps * arcScale, 4.5);
           const rawSteer = -Math.atan2(smoothVel, arcFwd);
-          const speedFactor = Math.min(1, forwardSpeedMps / 22);
-          const cornerBite = Math.max(-0.022, Math.min(0.022, -pose.signedCurvature * 0.68 * speedFactor));
-          steerYawOffset = Math.max(-0.122, Math.min(0.122, rawSteer + cornerBite));
+          steerYawOffset = Math.max(-0.122, Math.min(0.122, rawSteer));
         }
 
         this.laneMap.set(car.driverId, actualLane);
@@ -833,6 +853,26 @@ export class CarLayout {
 
     for (let i = 0; i < cars.length; i++) {
       prevHold.set(cars[i].driverId, holds[i]);
+      if (
+        !cars[i].inPitLane &&
+        !removedFlags[i] &&
+        !pinnedFlags[i] &&
+        Math.abs(holds[i] - prevHoldList[i]) > 1e-4
+      ) {
+        let pNew = rawProgs[i] - holds[i] / trackLength;
+        if (pNew < 0) pNew += 1;
+        const newPose = sampleHighResPose(samples, pNew);
+        const gridSide = cars[i].gridPosition % 2 === 1 ? -gridLane : gridLane;
+        const merge = Math.min(1, Math.max(0, (cars[i].totalProgress * trackLength) / START_MERGE_M));
+        const mergeEase = merge * merge * (3 - 2 * merge);
+        const newBaseLine = gridSide + (newPose.racingLineLane - gridSide) * mergeEase;
+        const dev = this.devMap.get(cars[i].driverId) ?? actualLanes[i] - baseLines[i];
+        baseLines[i] = newBaseLine;
+        curvatures[i] = newPose.signedCurvature;
+        actualLanes[i] = newBaseLine + dev;
+        this.laneMap.set(cars[i].driverId, actualLanes[i]);
+        this.arcs[i] = 1 - actualLanes[i] * newPose.signedCurvature;
+      }
     }
 
     // Pass 4.5: asymmetric, rate-limited physical contact guardrail using THIS frame's actual drawn positions
@@ -862,15 +902,13 @@ export class CarLayout {
       const boundedWant = Math.sign(wantDelta) * Math.min(Math.abs(wantDelta), remCap);
       const prevDevStep = this.preGuardDevSteps[idx] ?? 0;
       let nextDelta = boundedWant;
-      if (prevDevStep !== 0) {
-        const prevTotal = prevDevStep + cumShift[idx];
-        const minDelta = -totalMaxDevStep - prevTotal;
-        const maxDelta = totalMaxDevStep - prevTotal;
-        if (minDelta <= maxDelta) {
-          nextDelta = Math.max(minDelta, Math.min(maxDelta, nextDelta));
-        } else {
-          nextDelta = 0;
-        }
+      const prevTotal = prevDevStep + cumShift[idx];
+      const minDelta = -totalMaxDevStep - prevTotal;
+      const maxDelta = totalMaxDevStep - prevTotal;
+      if (minDelta <= maxDelta) {
+        nextDelta = Math.max(minDelta, Math.min(maxDelta, nextDelta));
+      } else {
+        nextDelta = 0;
       }
       let next = cur + nextDelta;
       if (!allowBeyondBound) {

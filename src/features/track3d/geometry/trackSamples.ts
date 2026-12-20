@@ -1,8 +1,7 @@
-import * as THREE from 'three';
 import type { CircuitDefinition } from '../../../domain/types';
 import { WORLD_TRACK_SCALE, circuitWorldScale } from '../../../domain/circuits/circuits';
 import { HIGH_RES_TRACK_SAMPLES } from '../constants';
-import { cleanCenterline } from './cleanCenterline';
+import { cleanCenterline, sampleClosedCentripetalSpaced } from './cleanCenterline';
 import { solveOptimalRacingLine } from './racingLine';
 
 /** Tightest corner the rebuilt course may have (world metres): sweeping GP arcs like Slow Roads. */
@@ -75,15 +74,14 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   const scale = circuitWorldScale(circuit);
   const scaleRatio = scale / WORLD_TRACK_SCALE;
   const yScale = Math.min(scale, WORLD_TRACK_SCALE * 1.35);
-  const ctrl = rawPts.map(
-    (p) => new THREE.Vector3(p.x * scale, p.y * yScale, p.z * scale)
-  );
+  const ctrl = rawPts.map((p) => ({
+    x: p.x * scale,
+    y: p.y * yScale,
+    z: p.z * scale,
+  }));
 
-  const curve = new THREE.CatmullRomCurve3(ctrl, true, 'centripetal', 0.5);
-  // Three's default arc-length table (200 divisions) is far coarser than our sample count, which
-  // left samples unevenly spaced (±25%): cars mapped by progress visibly surged and slowed in corners.
-  curve.arcLengthDivisions = HIGH_RES_TRACK_SAMPLES * 8;
-  const raw = curve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES).slice(0, -1);
+  // Shared pure-TS centripetal Catmull-Rom resampler (matches simTrack2D bit-for-bit on every circuit).
+  const raw = sampleClosedCentripetalSpaced(ctrl, HIGH_RES_TRACK_SAMPLES);
 
   // Rebuild the course as sweeping straights + clothoid-eased arcs (no cusps, no wobble), then
   // resample it evenly so lap progress maps to uniform distance.
@@ -96,15 +94,11 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
       anchorMetres: (isStreet ? 42 : 55) * Math.min(1.4, scaleRatio),
     }
   );
-  const cleanCurve = new THREE.CatmullRomCurve3(
-    raw.map((p, i) => new THREE.Vector3(clean.x[i], p.y, clean.z[i])),
-    true,
-    'centripetal',
-    0.5
+  const spaced = sampleClosedCentripetalSpaced(
+    raw.map((p, i) => ({ x: clean.x[i], y: p.y, z: clean.z[i] })),
+    HIGH_RES_TRACK_SAMPLES
   );
-  cleanCurve.arcLengthDivisions = HIGH_RES_TRACK_SAMPLES * 8;
-  const spaced = cleanCurve.getSpacedPoints(HIGH_RES_TRACK_SAMPLES);
-  const count = spaced.length - 1;
+  const count = spaced.length;
   const out: HighResTrackSample[] = [];
   let arcDist = 0;
 

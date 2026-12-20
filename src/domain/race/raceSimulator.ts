@@ -416,6 +416,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     const driver = findDriver(roster, car.driverId);
     Object.assign(car, rollLaunchTraits(rng, driver.consistency, startWeather !== 'DRY'));
     car.simLane = initialGridLane2D(simTrack, car.gridPosition);
+    car.simDev = 0;
     car.simLatVel = 0;
     car.simSide = undefined;
   }

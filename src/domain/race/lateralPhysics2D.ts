@@ -8,6 +8,7 @@ export const SIM_CAR_WIDTH_M = 2.0 * SIM_CAR_SCALE; // 1.52 m
 export const SIM_START_MERGE_M = 140;
 
 const pitInitialTimers = new WeakMap<CarState, number>();
+const lastWrittenLane = new WeakMap<CarState, number>();
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -23,6 +24,7 @@ let scratchCum = new Float64Array(0);
 let scratchProg = new Float64Array(0);
 let scratchLane = new Float64Array(0);
 let scratchSpeed = new Float64Array(0);
+let scratchBase = new Float64Array(0);
 const scratchById = new Map<string, number>();
 const corridorHitResult: { ahead: CarState; gapM: number } = {
   ahead: null as unknown as CarState,
@@ -45,6 +47,7 @@ function ensureScratch(n: number): void {
     scratchProg = new Float64Array(n);
     scratchLane = new Float64Array(n);
     scratchSpeed = new Float64Array(n);
+    scratchBase = new Float64Array(n);
   }
 }
 
@@ -216,6 +219,7 @@ function stepLateralSubstep(
   const progs = scratchProg;
   const lanes = scratchLane;
   const speeds = scratchSpeed;
+  const bases = scratchBase;
 
   for (let i = 0; i < n; i++) {
     const car = cars[i];
@@ -224,6 +228,7 @@ function stepLateralSubstep(
     if (lane === undefined || !Number.isFinite(lane)) {
       lane = initialGridLane2D(track, car.gridPosition);
       car.simLane = lane;
+      car.simDev = 0;
       car.simLatVel = 0;
     }
     if (car.simLatVel === undefined || !Number.isFinite(car.simLatVel)) {
@@ -231,6 +236,7 @@ function stepLateralSubstep(
     }
     prevLanes[i] = lane;
     lanes[i] = lane;
+    bases[i] = lane;
     progs[i] = car.lapProgress;
     speeds[i] = car.longSpeed ?? (car.speedKmh / 3.6) * speedFallbackFactor;
     ignoreFlags[i] = 0;
@@ -256,6 +262,7 @@ function stepLateralSubstep(
     if (car.dnf || car.finished) {
       ignoreFlags[i] = 1;
       desiredLanes[i] = prevLanes[i];
+      bases[i] = prevLanes[i];
       continue;
     }
 
@@ -276,6 +283,8 @@ function stepLateralSubstep(
       } else {
         desiredLanes[i] = track.pitLane;
       }
+      bases[i] = prevLanes[i];
+      car.simDev = undefined;
       car.simSide = undefined;
       continue;
     }
@@ -286,6 +295,7 @@ function stepLateralSubstep(
       ignoreFlags[i] = 1;
       pinnedFlags[i] = Math.abs(prevLanes[i]) <= maxPassLane + 1.5 ? 1 : 0;
       desiredLanes[i] = prevLanes[i];
+      bases[i] = prevLanes[i];
       continue;
     }
 
@@ -312,6 +322,8 @@ function stepLateralSubstep(
     const gridSide = initialGridLane2D(track, car.gridPosition);
     const merge = clamp((car.totalProgress * L) / SIM_START_MERGE_M, 0, 1);
     const mergeEase = merge * merge * (3 - 2 * merge);
+    const baseLine = gridSide + (racingLineLane - gridSide) * mergeEase;
+    bases[i] = baseLine;
     const cornerFade = Math.max(0.12, 1 - Math.abs(signedCurv * scaleRatio) * 32);
     const bias = cachedDriverBias(car.driverId, i, n) * cornerFade;
     const racingLine = clamp(
@@ -496,7 +508,9 @@ function stepLateralSubstep(
     desiredLanes[i] = want;
   }
 
-  // Unconditionally stable analytic critically-damped 2nd-order steering spring.
+  // Unconditionally stable analytic critically-damped 2nd-order steering spring on deviation
+  // relative to the zero-lag optimal racing line (`bases[i]`), so cars hit every apex dead-on
+  // while overtakes, defences, merges, and traffic avoidance stay smooth S-curves.
   const nextLanes = scratchNext;
   const maxTrackBound = maxPassLane + 0.35;
   for (let i = 0; i < n; i++) {
@@ -509,35 +523,50 @@ function stepLateralSubstep(
         } else {
           car.simLane = prevLanes[i] + diff * (1 - Math.exp(-dt * 5.5));
         }
+        car.simDev = undefined;
         car.simLatVel = 0;
+      } else {
+        car.simDev = car.simDev ?? 0;
       }
       nextLanes[i] = car.simLane!;
+      lastWrittenLane.set(car, car.simLane!);
       continue;
     }
+
+    const baseLine = bases[i];
+    const desiredDev = desiredLanes[i] - baseLine;
+    const prevWritten = lastWrittenLane.get(car);
+    const curDev =
+      car.simDev !== undefined &&
+      Number.isFinite(car.simDev) &&
+      prevWritten !== undefined &&
+      Math.abs(prevWritten - prevLanes[i]) <= 1e-4
+        ? car.simDev
+        : prevLanes[i] - baseLine;
 
     const urg = urgencies[i];
     const omega = 1.9 * urg;
     const fwdMps = Math.max(0.1, speeds[i]);
     const maxLatVel = Math.min(3.0 * urg, Math.max(0.16, fwdMps * (0.24 + 0.08 * (urg - 1))));
-    const curLane = prevLanes[i];
-    const desired = desiredLanes[i];
-    const err = curLane - desired;
+    const err = curDev - desiredDev;
     const v0 = car.simLatVel!;
     const e = Math.exp(-omega * dt);
     const nextErr = (err + (v0 + omega * err) * dt) * e;
     let vel = (v0 - omega * (v0 + omega * err) * dt) * e;
     vel = clamp(vel, -maxLatVel, maxLatVel);
     const maxStep = maxLatVel * dt;
-    const rawDelta = desired + nextErr - curLane;
-    let lane = curLane + clamp(rawDelta, -maxStep, maxStep);
-    if (Math.abs(desired - lane) < 0.002 && Math.abs(vel) < 0.02) {
-      lane = desired;
+    const rawDelta = desiredDev + nextErr - curDev;
+    let nextDev = curDev + clamp(rawDelta, -maxStep, maxStep);
+    if (Math.abs(desiredDev - nextDev) < 0.002 && Math.abs(vel) < 0.02) {
+      nextDev = desiredDev;
       vel = 0;
     }
-    lane = clamp(lane, -maxTrackBound, maxTrackBound);
+    const lane = clamp(baseLine + nextDev, -maxTrackBound, maxTrackBound);
     car.simLane = lane;
+    car.simDev = lane - baseLine;
     car.simLatVel = vel;
     nextLanes[i] = lane;
+    lastWrittenLane.set(car, lane);
   }
 
   // Gentle asymmetric, rate-limited 2D hull separation guardrail (leader holds line, trailing yields).
@@ -641,10 +670,11 @@ function stepLateralSubstep(
 
   for (let i = 0; i < n; i++) {
     if (ignoreFlags[i] || Math.abs(cumShift[i]) <= 1e-5) continue;
-    const delta = nextLanes[i] - prevLanes[i];
     cars[i].simLane = nextLanes[i];
+    cars[i].simDev = nextLanes[i] - bases[i];
+    lastWrittenLane.set(cars[i], nextLanes[i]);
     const vPrev = cars[i].simLatVel ?? 0;
-    const pushV = clamp(delta / Math.max(0.008, dt), -3.5, 3.5);
+    const pushV = clamp(cumShift[i] / Math.max(0.008, dt), -3.5, 3.5);
     cars[i].simLatVel = vPrev * cumShift[i] < 0 ? pushV * 0.25 : vPrev * 0.65 + pushV * 0.35;
   }
   void elapsedTime;

@@ -96,10 +96,7 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
     const arcScale = Math.max(0.45, Math.min(1.55, 1 - lane * signedCurvature));
     const arcFwd = Math.max(forwardSpeedMps * arcScale, 4.5);
     const rawSteer = -Math.atan2(vel, arcFwd);
-    // Subtle F1 front-end turn-in bite into sweeping corners (max ±1.25°)
-    const speedFactor = Math.min(1, forwardSpeedMps / 22);
-    const cornerBite = Math.max(-0.022, Math.min(0.022, -signedCurvature * 0.68 * speedFactor));
-    steerYawOffset = Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, rawSteer + cornerBite));
+    steerYawOffset = Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, rawSteer));
   }
 
   return { lane, vel, steerYawOffset };
@@ -107,6 +104,7 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
 
 export interface TrajectoryHeadingInput {
   poseHeading: number;
+  prevPoseHeading?: number;
   signedCurvature: number;
   lineTangentYaw: number;
   devSteerYaw: number;
@@ -135,7 +133,7 @@ export interface TrajectoryHeadingOutput {
 export function stepTrajectoryHeading(input: TrajectoryHeadingInput): TrajectoryHeadingOutput {
   const {
     poseHeading,
-    signedCurvature,
+    prevPoseHeading,
     lineTangentYaw,
     devSteerYaw,
     dx,
@@ -180,21 +178,19 @@ export function stepTrajectoryHeading(input: TrajectoryHeadingInput): Trajectory
   let targetRel = fallbackRel;
   if (moved > 0.025 && moved < 25) {
     const velHeading = Math.atan2(dx!, dz!);
-    const velRel = Math.max(-0.32, Math.min(0.32, wrapAngleDelta(velHeading - poseHeading)));
+    const midPoseHeading =
+      prevPoseHeading !== undefined ? lerpAngle(prevPoseHeading, poseHeading, 0.5) : poseHeading;
+    const velRel = Math.max(-0.32, Math.min(0.32, wrapAngleDelta(velHeading - midPoseHeading)));
     const velWeight = Math.max(0, Math.min(1, (moved - 0.025) / 0.06));
     targetRel = fallbackRel + (velRel - fallbackRel) * velWeight;
   }
 
-  const relDamp = 1 - Math.exp(-dt * 34 * Math.max(1, Math.min(3.0, simSpeed * 0.85)));
+  const relDamp = 1 - Math.exp(-dt * 55 * Math.max(1, Math.min(3.0, simSpeed * 0.85)));
   const relYaw =
     prevRelYaw === undefined ? targetRel : prevRelYaw + (targetRel - prevRelYaw) * relDamp;
-  const speedFactor = Math.min(1, speedKmh / 100);
-  const cornerBite = inPitLane
-    ? 0
-    : Math.max(-0.018, Math.min(0.018, -signedCurvature * 0.55 * speedFactor));
 
   return {
-    carHeading: poseHeading + relYaw + cornerBite + incidentYawOffset,
+    carHeading: poseHeading + relYaw + incidentYawOffset,
     relYaw,
   };
 }

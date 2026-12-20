@@ -148,51 +148,57 @@ describe('2nd-order car steering kinematics & smooth traffic transitions', () =>
   });
 
   it('tracks tight circular hairpins with zero heading lag via stepTrajectoryHeading', () => {
-    const radius = 25;
-    const speed = 25;
-    const dt = 1 / 60;
-    const k = 1 / radius;
-    let theta = 0;
-    let prevX = Math.cos(theta) * radius;
-    let prevZ = Math.sin(theta) * radius;
-    let prevRelYaw: number | undefined;
-    let prevWorldYaw: number | undefined;
-    let maxErrDeg = 0;
+    const runHairpin = (simSpeed: number) => {
+      const radius = 25;
+      const speed = 25 * simSpeed;
+      const dt = 1 / 60;
+      const k = 1 / radius;
+      let theta = 0;
+      let prevX = Math.cos(theta) * radius;
+      let prevZ = Math.sin(theta) * radius;
+      let prevPoseHeading = Math.atan2(-Math.sin(theta), Math.cos(theta));
+      let prevRelYaw: number | undefined;
+      let prevWorldYaw: number | undefined;
+      let maxErrDeg = 0;
 
-    for (let f = 1; f <= 60; f++) {
-      theta += (speed / radius) * dt;
-      const x = Math.cos(theta) * radius;
-      const z = Math.sin(theta) * radius;
-      const dx = x - prevX;
-      const dz = z - prevZ;
-      prevX = x;
-      prevZ = z;
-      const poseHeading = Math.atan2(-Math.sin(theta), Math.cos(theta));
-      const out = stepTrajectoryHeading({
-        poseHeading,
-        signedCurvature: k,
-        lineTangentYaw: 0,
-        devSteerYaw: 0,
-        dx,
-        dz,
-        prevRelYaw,
-        prevWorldYaw,
-        speedKmh: 90,
-        dtSec: dt,
-        simSpeed: 1,
-        isSpinning: false,
-        incidentYawOffset: 0,
-        inPitLane: false,
-        isDnf: false,
-      });
-      prevRelYaw = out.relYaw;
-      prevWorldYaw = out.carHeading;
-      const actualHeading = Math.atan2(dx, dz);
-      const errDeg = Math.abs(wrapAngleDelta(out.carHeading - actualHeading)) * (180 / Math.PI);
-      if (errDeg > maxErrDeg) maxErrDeg = errDeg;
-    }
+      for (let f = 1; f <= 60; f++) {
+        theta += (speed / radius) * dt;
+        const x = Math.cos(theta) * radius;
+        const z = Math.sin(theta) * radius;
+        const dx = x - prevX;
+        const dz = z - prevZ;
+        prevX = x;
+        prevZ = z;
+        const poseHeading = Math.atan2(-Math.sin(theta), Math.cos(theta));
+        const out = stepTrajectoryHeading({
+          poseHeading,
+          prevPoseHeading,
+          signedCurvature: k,
+          lineTangentYaw: 0,
+          devSteerYaw: 0,
+          dx,
+          dz,
+          prevRelYaw,
+          prevWorldYaw,
+          speedKmh: 90,
+          dtSec: dt,
+          simSpeed,
+          isSpinning: false,
+          incidentYawOffset: 0,
+          inPitLane: false,
+          isDnf: false,
+        });
+        prevPoseHeading = poseHeading;
+        prevRelYaw = out.relYaw;
+        prevWorldYaw = out.carHeading;
+        const errDeg = Math.abs(wrapAngleDelta(out.carHeading - poseHeading)) * (180 / Math.PI);
+        if (errDeg > maxErrDeg) maxErrDeg = errDeg;
+      }
+      return maxErrDeg;
+    };
 
-    expect(maxErrDeg).toBeLessThan(2.5);
+    expect(runHairpin(1)).toBeLessThan(0.6);
+    expect(runHairpin(4)).toBeLessThan(0.6);
   });
 
   it('preserves heading while paused and tracks incidentYawOffset smoothly during spins', () => {

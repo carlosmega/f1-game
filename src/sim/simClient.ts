@@ -42,6 +42,7 @@ export class SimWorkerClient {
   /** Last frame (tick rate). Always at least as fresh as `latestState`. */
   public latestFrame: RaceFrame | null = null;
   private interpolator = new FrameInterpolator();
+  private lastSyncMs = -Infinity;
 
   constructor() {
     this.simWorker = new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' });
@@ -70,11 +71,28 @@ export class SimWorkerClient {
   }
 
   /**
+   * Advances the interpolation clock once per rendered frame so every car and the camera
+   * sample the exact same simulation instant.
+   */
+  syncRenderClock(nowMs = performance.now()): void {
+    this.interpolator.advance(nowMs);
+    this.lastSyncMs = nowMs;
+  }
+
+  private maybeAdvance(): void {
+    const now = performance.now();
+    if (now - this.lastSyncMs > 4) {
+      this.interpolator.advance(now);
+      this.lastSyncMs = now;
+    }
+  }
+
+  /**
    * Smooth lap progress (0–1) of a car for the current display frame. Renderers must use this
    * for positions instead of `latestFrame.cars[i].lapProgress`, which only changes at 20 Hz.
    */
   renderLapProgress(driverId: string): number | undefined {
-    this.interpolator.advance(performance.now());
+    this.maybeAdvance();
     return this.interpolator.lapProgressOf(driverId);
   }
 
@@ -82,8 +100,16 @@ export class SimWorkerClient {
    * Smooth simulated lateral offset (world metres from centreline, +right) for the current frame.
    */
   renderLane(driverId: string): number | undefined {
-    this.interpolator.advance(performance.now());
+    this.maybeAdvance();
     return this.interpolator.laneOf(driverId);
+  }
+
+  /**
+   * Smooth simulated lateral deviation from the base racing line (world metres, +right).
+   */
+  renderDev(driverId: string): number | undefined {
+    this.maybeAdvance();
+    return this.interpolator.devOf(driverId);
   }
 
   private post(msg: SimInbound): void {

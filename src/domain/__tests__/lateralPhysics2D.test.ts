@@ -7,6 +7,7 @@ import {
 } from '../circuits/circuits';
 import {
   SIM_CAR_WIDTH_M,
+  driverLineBias2D,
   findNearestAheadInCorridor,
   stepLateralPhysics2D,
 } from '../race/lateralPhysics2D';
@@ -113,5 +114,47 @@ describe('circuitWorldScale & unified 2D lateral physics', () => {
     expect(Math.abs((att.simLane ?? 0) - (lead.simLane ?? 0))).toBeGreaterThan(SIM_CAR_WIDTH_M + 0.5);
     expect(maxLeadMove).toBeLessThan(0.25);
     expect(maxStep).toBeLessThan(0.12);
+  });
+
+  it('tracks racingLineLane + bias with zero spring lag around corners and straights after grid merge', () => {
+    for (const id of ['mexico', 'monza'] as const) {
+      const circuit = getCircuitById(id);
+      const track = getSimTrack2D(circuit);
+      const L = worldTrackLengthM(circuit);
+      const state = createInitialRaceState({
+        circuitId: id,
+        playerTeamId: 'redbull',
+        seed: 2026,
+        forceWeather: 'DRY',
+      });
+      const car = state.cars[0];
+      car.lapProgress = 0.08;
+      car.totalProgress = 2.08;
+      const startSample = sampleSimTrack2D(track, car.lapProgress);
+      const rawBias = driverLineBias2D(car.driverId, 0, 1);
+      const startFade = Math.max(0.12, 1 - Math.abs(startSample.signedCurvature * track.scaleRatio) * 32);
+      car.simDev = rawBias * startFade;
+      car.simLane = startSample.racingLineLane + car.simDev;
+      car.simLatVel = 0;
+      car.speedKmh = 260;
+      car.longSpeed = (260 / 3.6) * track.scaleRatio * 0.76;
+
+      let maxErr = 0;
+      const dt = 0.05;
+      const lapSteps = Math.ceil(L / (car.longSpeed * dt));
+      for (let step = 0; step < lapSteps; step++) {
+        car.lapProgress = (car.lapProgress + (car.longSpeed * dt) / L) % 1;
+        car.totalProgress += (car.longSpeed * dt) / L;
+        stepLateralPhysics2D([car], circuit, dt, step * dt);
+        const s = sampleSimTrack2D(track, car.lapProgress);
+        const fade = Math.max(0.12, 1 - Math.abs(s.signedCurvature * track.scaleRatio) * 32);
+        const target = Math.max(
+          -track.maxPassLane + 0.45,
+          Math.min(track.maxPassLane - 0.45, s.racingLineLane + rawBias * fade)
+        );
+        maxErr = Math.max(maxErr, Math.abs((car.simLane ?? 0) - target));
+      }
+      expect(maxErr).toBeLessThan(0.18);
+    }
   });
 });

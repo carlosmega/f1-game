@@ -5,7 +5,7 @@ import { SeededRNG } from '../../../domain/rng';
 import { TICK_MS, toRaceFrame } from '../../../sim/protocol';
 import { FrameInterpolator } from '../../../sim/frameInterpolator';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
-import { stepTrajectoryHeading, wrapAngleDelta } from '../geometry/carKinematics';
+import { lerpAngle, stepTrajectoryHeading, wrapAngleDelta } from '../geometry/carKinematics';
 import { buildHighResTrackSamples, sampleHighResPose } from '../geometry/trackSamples';
 import { CAR_LENGTH_M, CAR_WIDTH_M, CarLayout } from '../geometry/carLayout';
 
@@ -68,7 +68,7 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
   let nextTick = TICK_MS;
   const prevDrawn = new Map<string, number>();
   const prevDevMap = new Map<string, number>();
-  const prevPosMap = new Map<string, { x: number; z: number }>();
+  const prevPosMap = new Map<string, { x: number; z: number; poseHeading: number }>();
   const prevRelYawMap = new Map<string, number>();
   const prevWorldYawMap = new Map<string, number>();
   const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
@@ -81,6 +81,7 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
   let maxLatJumpM = 0;
   let maxUnheldCrabErrDeg = 0;
   const crabErrs: number[] = [];
+  const unheldCrabErrs: number[] = [];
   let frames = 0;
   let overlapFrames = 0;
   let deepOverlapFrames = 0;
@@ -97,13 +98,15 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
     const cars = frame.cars;
     raw.length = cars.length;
     const simLanes: Array<number | undefined> = new Array(cars.length);
+    const simDevs: Array<number | undefined> = new Array(cars.length);
     for (let i = 0; i < cars.length; i++) {
       const id = cars[i].driverId;
       raw[i] = interp.lapProgressOf(id) ?? cars[i].lapProgress;
       simLanes[i] = interp.laneOf(id) ?? cars[i].simLane;
+      simDevs[i] = interp.devOf(id) ?? cars[i].simDev;
     }
 
-    const res = layout.step(cars, raw, renderDtSec, 1, undefined, simLanes);
+    const res = layout.step(cars, raw, renderDtSec, 1, undefined, simLanes, simDevs);
     const activeBoxes: (Box | null)[] = new Array(cars.length).fill(null);
 
     for (let i = 0; i < cars.length; i++) {
@@ -140,12 +143,13 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
       const prevPos = prevPosMap.get(c.driverId);
       const dx = prevPos ? cx - prevPos.x : undefined;
       const dz = prevPos ? cz - prevPos.z : undefined;
-      prevPosMap.set(c.driverId, { x: cx, z: cz });
+      prevPosMap.set(c.driverId, { x: cx, z: cz, poseHeading: pose.heading });
 
       const arcScale = Math.max(0.45, Math.min(1.55, 1 - lane * pose.signedCurvature));
       const lineTangentYaw = -Math.atan2(pose.racingLineSlope * mergeEase, arcScale);
       const hStep = stepTrajectoryHeading({
         poseHeading: pose.heading,
+        prevPoseHeading: prevPos?.poseHeading,
         signedCurvature: pose.signedCurvature,
         lineTangentYaw,
         devSteerYaw: res.steerYaws[i],
@@ -161,6 +165,10 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
         inPitLane: false,
         isDnf: false,
       });
+      const midPoseHeading = prevPos
+        ? lerpAngle(prevPos.poseHeading, pose.heading, 0.5)
+        : pose.heading;
+      const chordAlignedHeading = midPoseHeading + hStep.relYaw;
       prevRelYawMap.set(c.driverId, hStep.relYaw);
       prevWorldYawMap.set(c.driverId, hStep.carHeading);
 
@@ -178,10 +186,13 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
         const moved = Math.hypot(dx, dz);
         if (moved > 0.15) {
           const actualHeading = Math.atan2(dx, dz);
-          const errDeg = Math.abs(wrapAngleDelta(hStep.carHeading - actualHeading)) * (180 / Math.PI);
+          const errDeg = Math.abs(wrapAngleDelta(chordAlignedHeading - actualHeading)) * (180 / Math.PI);
           crabErrs.push(errDeg);
-          if (res.holds[i] < 0.1 && moved > 0.25 && errDeg > maxUnheldCrabErrDeg) {
-            maxUnheldCrabErrDeg = errDeg;
+          if (res.holds[i] < 0.1 && moved > 0.25) {
+            unheldCrabErrs.push(errDeg);
+            if (errDeg > maxUnheldCrabErrDeg) {
+              maxUnheldCrabErrDeg = errDeg;
+            }
           }
         }
       }
@@ -225,7 +236,9 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
   }
 
   crabErrs.sort((a, b) => a - b);
+  unheldCrabErrs.sort((a, b) => a - b);
   const p99CrabErrDeg = crabErrs[Math.floor(crabErrs.length * 0.99)] ?? 0;
+  const p99UnheldCrabErrDeg = unheldCrabErrs[Math.floor(unheldCrabErrs.length * 0.99)] ?? 0;
 
   return {
     backwardsCount,
@@ -233,6 +246,7 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
     maxHold,
     maxLatJumpM,
     p99CrabErrDeg,
+    p99UnheldCrabErrDeg,
     maxUnheldCrabErrDeg,
     overlapShare: overlapFrames / Math.max(1, frames),
     deepOverlapFrames,
@@ -248,6 +262,7 @@ describe('60 FPS car motion continuity & anti-overlap', () => {
       expect(r.maxHold).toBeLessThan(18);
       expect(r.maxLatJumpM).toBeLessThan(0.14);
       expect(r.p99CrabErrDeg).toBeLessThan(2.5);
+      expect(r.p99UnheldCrabErrDeg).toBeLessThan(1.5);
       expect(r.maxUnheldCrabErrDeg).toBeLessThan(5.0);
       expect(r.overlapShare).toBeLessThan(0.02);
       expect(r.deepOverlapFrames).toBe(0);

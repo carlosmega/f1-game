@@ -1,6 +1,15 @@
 import { WORLD_TRACK_SCALE, circuitWorldScale, worldTrackLengthM } from '../circuits/circuits';
+import {
+  cleanCenterline,
+  sampleClosedCentripetalSpaced,
+  type SplinePoint3D,
+} from '../circuits/cleanCenterline';
 import { solveOptimalRacingLine } from '../circuits/racingLine';
 import type { CircuitDefinition } from '../types';
+
+const SIM_TRACK_SAMPLES = 960;
+const MIN_CORNER_RADIUS_PERM = 18;
+const MIN_CORNER_RADIUS_STREET = 14;
 
 export interface SimTrack2DSample {
   x: number;
@@ -37,8 +46,8 @@ function wrapAngle(d: number): number {
 
 /**
  * Pure Three.js-free 2D track profile shared by the race simulator's lateral physics engine.
- * Built once per circuit from `sampledPoints` scaled by `circuitWorldScale(circuit)` so the
- * simulator's racing line and track corridor match the 3D scene.
+ * Shares `sampleClosedCentripetalSpaced` and `cleanCenterline` with `trackSamples.ts` so the
+ * simulator's racing line matches the 3D scene bit-for-bit on every circuit.
  */
 export function getSimTrack2D(circuit: CircuitDefinition): SimTrack2D {
   const existing = cache.get(circuit);
@@ -48,14 +57,40 @@ export function getSimTrack2D(circuit: CircuitDefinition): SimTrack2D {
   const scale = circuitWorldScale(circuit);
   const scaleRatio = scale / WORLD_TRACK_SCALE;
   const worldLenM = worldTrackLengthM(circuit);
-  const raw = circuit.sampledPoints ?? circuit.controlPoints;
-  const n = raw.length;
+  const rawPts =
+    circuit.controlPoints.length >= 16 ? circuit.controlPoints : (circuit.sampledPoints ?? []);
 
-  const pts = raw.map((p) => ({ x: p.x * scale, z: p.z * scale }));
+  let pts: SplinePoint3D[] = [];
+  if (rawPts.length >= 4) {
+    const yScale = Math.min(scale, WORLD_TRACK_SCALE * 1.35);
+    const ctrl: SplinePoint3D[] = rawPts.map((p) => ({
+      x: p.x * scale,
+      y: p.y * yScale,
+      z: p.z * scale,
+    }));
+    const raw = sampleClosedCentripetalSpaced(ctrl, SIM_TRACK_SAMPLES);
+    const clean = cleanCenterline(
+      raw.map((p) => p.x),
+      raw.map((p) => p.z),
+      {
+        minRadius: (isStreet ? MIN_CORNER_RADIUS_STREET : MIN_CORNER_RADIUS_PERM) * Math.min(1.55, scaleRatio),
+        easeMetres: (isStreet ? 14 : 22) * Math.min(1.4, scaleRatio),
+        anchorMetres: (isStreet ? 42 : 55) * Math.min(1.4, scaleRatio),
+      }
+    );
+    const cleanCtrl: SplinePoint3D[] = raw.map((p, i) => ({ x: clean.x[i], y: p.y, z: clean.z[i] }));
+    pts = sampleClosedCentripetalSpaced(cleanCtrl, SIM_TRACK_SAMPLES);
+  }
+
+  const n = pts.length;
   const arcDists = new Float64Array(n);
   let totalDist = 0;
   for (let i = 1; i < n; i++) {
-    totalDist += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    totalDist += Math.hypot(
+      pts[i].x - pts[i - 1].x,
+      pts[i].y - pts[i - 1].y,
+      pts[i].z - pts[i - 1].z
+    );
     arcDists[i] = totalDist;
   }
 
@@ -73,7 +108,7 @@ export function getSimTrack2D(circuit: CircuitDefinition): SimTrack2D {
     headings[i] = Math.atan2(tx, tz);
   }
 
-  const avgSegLen = n > 1 ? totalDist / (n - 1) : 4.0;
+  const avgSegLen = n > 1 ? totalDist / (n - 1) : 2.0;
   const rawCurv = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const prev = (i - 2 + n) % n;
@@ -82,7 +117,7 @@ export function getSimTrack2D(circuit: CircuitDefinition): SimTrack2D {
   }
 
   const minClamp = isStreet ? 4.4 : 5.2;
-  const win = 4;
+  const win = 8;
   const rlInput = [];
   const signedCurv = new Float64Array(n);
   for (let i = 0; i < n; i++) {

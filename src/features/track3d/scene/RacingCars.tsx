@@ -383,7 +383,8 @@ export function RacingCarsRB22Instanced({
   const prevSpeedMapRef = useRef(new Map<string, number>());
   const bodyMapRef = useRef(new Map<string, BodySpringState>());
   /** Last drawn position and heading per car, to measure the motion actually shown. */
-  const drawnMapRef = useRef(new Map<string, { x: number; z: number; heading: number }>());
+  const drawnMapRef = useRef(new Map<string, { x: number; z: number; heading: number; poseHeading: number }>());
+  const selectedPosRef = useRef<{ x: number; z: number; valid: boolean }>({ x: 0, z: 0, valid: false });
   const joltSeenRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
   const relYawMapRef = useRef(new Map<string, number>());
@@ -401,6 +402,7 @@ export function RacingCarsRB22Instanced({
   const fxHandleRef = useRef<IncidentEffectsHandle | null>(null);
   const rawInRef = useRef<number[]>([]);
   const simLaneInRef = useRef<Array<number | undefined>>([]);
+  const simDevInRef = useRef<Array<number | undefined>>([]);
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
@@ -615,15 +617,21 @@ export function RacingCarsRB22Instanced({
     const emitPeriodicSmoke = smokeEmitAccumRef.current >= 0.085;
     if (emitPeriodicSmoke) smokeEmitAccumRef.current = 0;
 
+    // Sync interpolation clock once so all 20 cars and the camera sample the exact same instant.
+    simClient.syncRenderClock();
+
     // Where each car sits: racing line, overtakes, spacing, sideways inertia, hold-back.
     const rawIn = rawInRef.current;
     const simLaneIn = simLaneInRef.current;
+    const simDevIn = simDevInRef.current;
     rawIn.length = cars.length;
     simLaneIn.length = cars.length;
+    simDevIn.length = cars.length;
     for (let i = 0; i < cars.length; i++) {
       const id = cars[i].driverId;
       rawIn[i] = simClient.renderLapProgress(id) ?? cars[i].lapProgress;
       simLaneIn[i] = simClient.renderLane(id) ?? cars[i].simLane;
+      simDevIn[i] = simClient.renderDev(id) ?? cars[i].simDev;
     }
     const { rawProgs, holds, lanes: actualLanes, steerYaws } = layout.step(
       cars,
@@ -631,9 +639,20 @@ export function RacingCarsRB22Instanced({
       clampedDt,
       activeSpeed,
       state.elapsedTime,
-      simLaneIn
+      simLaneIn,
+      simDevIn
     );
     for (let i = 0; i < cars.length; i++) renderHoldMetres.set(cars[i].driverId, holds[i]);
+    selectedPosRef.current.valid = false;
+    const selIdx = cars.findIndex((c) => c.driverId === selectedRef.current);
+    if (selIdx >= 0) {
+      let sp = rawProgs[selIdx] - holds[selIdx] / trackLength;
+      if (sp < 0) sp += 1;
+      const spose = sampleHighResPose(samples, sp);
+      selectedPosRef.current.x = spose.x + spose.rx * actualLanes[selIdx];
+      selectedPosRef.current.z = spose.z + spose.rz * actualLanes[selIdx];
+      selectedPosRef.current.valid = true;
+    }
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
@@ -689,6 +708,7 @@ export function RacingCarsRB22Instanced({
       const lineTangentYaw = -Math.atan2(lineSlope, arcScale);
       const headingStep = stepTrajectoryHeading({
         poseHeading: pose.heading,
+        prevPoseHeading: drawn?.poseHeading,
         signedCurvature: pose.signedCurvature,
         lineTangentYaw,
         devSteerYaw: steerYaws[i],
@@ -774,8 +794,9 @@ export function RacingCarsRB22Instanced({
         drawn.x = cx;
         drawn.z = cz;
         drawn.heading = carHeading;
+        drawn.poseHeading = pose.heading;
       } else {
-        drawnMapRef.current.set(car.driverId, { x: cx, z: cz, heading: carHeading });
+        drawnMapRef.current.set(car.driverId, { x: cx, z: cz, heading: carHeading, poseHeading: pose.heading });
       }
       const inc = car.incident;
       if (inc && joltSeenRef.current.get(car.driverId) !== inc.startedAt) {
@@ -950,8 +971,11 @@ export function RacingCarsRB22Instanced({
       const dz = cz - camPos.z;
       const distSq = dx * dx + dy * dy + dz * dz;
 
-      // Never cull a rival sweeping close beside the camera (onboard/chase/trackside cuts).
-      if (distSq >= 45 * 45) {
+      // Never cull a rival sweeping close beside the camera or the selected car (onboard/chase/trackside cuts).
+      const selPos = selectedPosRef.current;
+      const nearHero =
+        selPos.valid && (cx - selPos.x) ** 2 + (cz - selPos.z) ** 2 < 45 * 45;
+      if (distSq >= 45 * 45 && !nearHero) {
         cullSphere.center.set(cx, cy, cz);
         if (!frustum.intersectsSphere(cullSphere)) continue;
       }

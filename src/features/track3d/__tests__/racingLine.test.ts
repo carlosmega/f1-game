@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CIRCUITS, WORLD_TRACK_SCALE, circuitWorldScale } from '../../../domain/circuits/circuits';
+import { getSimTrack2D, sampleSimTrack2D } from '../../../domain/race/simTrack2D';
 import { solveOptimalRacingLine } from '../geometry/racingLine';
 import { sampleRacingLineColor } from '../geometry/trackGeometry';
-import { buildHighResTrackSamples } from '../geometry/trackSamples';
+import { buildHighResTrackSamples, sampleHighResPose } from '../geometry/trackSamples';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 
 describe('F1 optimal minimum-curvature racing line solver', () => {
@@ -73,4 +74,20 @@ describe('F1 optimal minimum-curvature racing line solver', () => {
     expect(yellow.g).toBeGreaterThan(0.4);
     expect(yellow.b).toBeLessThan(0.1);
   });
+
+  it.each(CIRCUITS.map((c) => [c.id, c] as const))(
+    '%s: simTrack2D racingLineLane matches trackSamples within 0.08 m around the full lap',
+    (_id, circuit) => {
+      const simTrack = getSimTrack2D(circuit);
+      const samples = buildHighResTrackSamples(circuit);
+      let maxDiff = 0;
+      for (let i = 0; i < 240; i++) {
+        const p = i / 240;
+        const simLane = sampleSimTrack2D(simTrack, p).racingLineLane;
+        const visLane = sampleHighResPose(samples, p).racingLineLane;
+        maxDiff = Math.max(maxDiff, Math.abs(simLane - visLane));
+      }
+      expect(maxDiff).toBeLessThan(0.08);
+    }
+  );
 });

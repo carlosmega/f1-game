@@ -5,6 +5,7 @@ import { SeededRNG } from '../../../domain/rng';
 import { TICK_MS, toRaceFrame } from '../../../sim/protocol';
 import { FrameInterpolator } from '../../../sim/frameInterpolator';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
+import { stepTrajectoryHeading, wrapAngleDelta } from '../geometry/carKinematics';
 import { buildHighResTrackSamples, sampleHighResPose } from '../geometry/trackSamples';
 import { CAR_LENGTH_M, CAR_WIDTH_M, CarLayout } from '../geometry/carLayout';
 
@@ -63,9 +64,13 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
   interp.push(frame, 0);
 
   const renderDtMs = 1000 / 60;
+  const renderDtSec = renderDtMs / 1000;
   let nextTick = TICK_MS;
   const prevDrawn = new Map<string, number>();
   const prevDevMap = new Map<string, number>();
+  const prevPosMap = new Map<string, { x: number; z: number }>();
+  const prevRelYawMap = new Map<string, number>();
+  const prevWorldYawMap = new Map<string, number>();
   const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
   const gridLane = isStreet ? 1.5 : 1.75;
   const raw: number[] = [];
@@ -74,6 +79,8 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
   let surgeCount = 0;
   let maxHold = 0;
   let maxLatJumpM = 0;
+  let maxUnheldCrabErrDeg = 0;
+  const crabErrs: number[] = [];
   let frames = 0;
   let overlapFrames = 0;
   let deepOverlapFrames = 0;
@@ -96,7 +103,7 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
       simLanes[i] = interp.laneOf(id) ?? cars[i].simLane;
     }
 
-    const res = layout.step(cars, raw, renderDtMs / 1000, 1, undefined, simLanes);
+    const res = layout.step(cars, raw, renderDtSec, 1, undefined, simLanes);
     const activeBoxes: (Box | null)[] = new Array(cars.length).fill(null);
 
     for (let i = 0; i < cars.length; i++) {
@@ -106,6 +113,9 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
       if (c.dnf || c.inPitLane || spinningOrCrashed) {
         prevDrawn.delete(c.driverId);
         prevDevMap.delete(c.driverId);
+        prevPosMap.delete(c.driverId);
+        prevRelYawMap.delete(c.driverId);
+        prevWorldYawMap.delete(c.driverId);
         continue;
       }
 
@@ -125,24 +135,69 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
       const prevDev = prevDevMap.get(c.driverId);
       prevDevMap.set(c.driverId, dev);
 
+      const cx = pose.x + pose.rx * lane;
+      const cz = pose.z + pose.rz * lane;
+      const prevPos = prevPosMap.get(c.driverId);
+      const dx = prevPos ? cx - prevPos.x : undefined;
+      const dz = prevPos ? cz - prevPos.z : undefined;
+      prevPosMap.set(c.driverId, { x: cx, z: cz });
+
+      const arcScale = Math.max(0.45, Math.min(1.55, 1 - lane * pose.signedCurvature));
+      const lineTangentYaw = -Math.atan2(pose.racingLineSlope * mergeEase, arcScale);
+      const hStep = stepTrajectoryHeading({
+        poseHeading: pose.heading,
+        signedCurvature: pose.signedCurvature,
+        lineTangentYaw,
+        devSteerYaw: res.steerYaws[i],
+        dx,
+        dz,
+        prevRelYaw: prevRelYawMap.get(c.driverId),
+        prevWorldYaw: prevWorldYawMap.get(c.driverId),
+        speedKmh: c.speedKmh,
+        dtSec: renderDtSec,
+        simSpeed: 1,
+        isSpinning: false,
+        incidentYawOffset: 0,
+        inPitLane: false,
+        isDnf: false,
+      });
+      prevRelYawMap.set(c.driverId, hStep.relYaw);
+      prevWorldYawMap.set(c.driverId, hStep.carHeading);
+
       if (frame.elapsedTime < 6) continue;
       maxHold = Math.max(maxHold, res.holds[i]);
       if (prevDev !== undefined && !c.incident) {
         maxLatJumpM = Math.max(maxLatJumpM, Math.abs(dev - prevDev));
+      }
+      if (
+        frame.elapsedTime >= 12 &&
+        !c.incident &&
+        dx !== undefined &&
+        dz !== undefined
+      ) {
+        const moved = Math.hypot(dx, dz);
+        if (moved > 0.15) {
+          const actualHeading = Math.atan2(dx, dz);
+          const errDeg = Math.abs(wrapAngleDelta(hStep.carHeading - actualHeading)) * (180 / Math.PI);
+          crabErrs.push(errDeg);
+          if (res.holds[i] < 0.1 && moved > 0.25 && errDeg > maxUnheldCrabErrDeg) {
+            maxUnheldCrabErrDeg = errDeg;
+          }
+        }
       }
 
       if (prev !== undefined) {
         let ds = s - prev;
         if (ds < -trackLength / 2) ds += trackLength;
         if (ds > trackLength / 2) ds -= trackLength;
-        const expectedM = (c.speedKmh / 3.6) * worldScaleRatio * (renderDtMs / 1000);
+        const expectedM = (c.speedKmh / 3.6) * worldScaleRatio * renderDtSec;
         if (ds < -0.05) backwardsCount++;
         if (ds > Math.max(1.2, expectedM * 2.2)) surgeCount++;
       }
 
       activeBoxes[i] = {
-        x: pose.x + pose.rx * lane,
-        z: pose.z + pose.rz * lane,
+        x: cx,
+        z: cz,
         h: pose.heading + res.steerYaws[i],
       };
     }
@@ -169,11 +224,16 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
     if (hasDeep) deepOverlapFrames++;
   }
 
+  crabErrs.sort((a, b) => a - b);
+  const p99CrabErrDeg = crabErrs[Math.floor(crabErrs.length * 0.99)] ?? 0;
+
   return {
     backwardsCount,
     surgeCount,
     maxHold,
     maxLatJumpM,
+    p99CrabErrDeg,
+    maxUnheldCrabErrDeg,
     overlapShare: overlapFrames / Math.max(1, frames),
     deepOverlapFrames,
   };
@@ -187,6 +247,8 @@ describe('60 FPS car motion continuity & anti-overlap', () => {
       expect(r.surgeCount).toBe(0);
       expect(r.maxHold).toBeLessThan(18);
       expect(r.maxLatJumpM).toBeLessThan(0.14);
+      expect(r.p99CrabErrDeg).toBeLessThan(2.5);
+      expect(r.maxUnheldCrabErrDeg).toBeLessThan(5.0);
       expect(r.overlapShare).toBeLessThan(0.02);
       expect(r.deepOverlapFrames).toBe(0);
     });

@@ -13,7 +13,7 @@ import {
 import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
-import { evaluateDnfRecovery, evaluateIncidentPose, lerpAngle } from '../geometry/carKinematics';
+import { evaluateDnfRecovery, evaluateIncidentPose, stepTrajectoryHeading } from '../geometry/carKinematics';
 import {
   buildSubGeometry,
   classifyWheelTriangles,
@@ -26,7 +26,7 @@ import {
 } from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
-import { renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
+import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
@@ -386,6 +386,7 @@ export function RacingCarsRB22Instanced({
   const drawnMapRef = useRef(new Map<string, { x: number; z: number; heading: number }>());
   const joltSeenRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
+  const relYawMapRef = useRef(new Map<string, number>());
   /** Last chosen LOD bucket per car (true = far) for ±6 m hysteresis. */
   const lodFarMapRef = useRef(new Map<string, boolean>());
   /** Tracks last emitted incident timestamp per car so initial spark/smoke burst fires once. */
@@ -580,6 +581,7 @@ export function RacingCarsRB22Instanced({
       skids.clear();
       joltSeenRef.current.clear();
       yawMapRef.current.clear();
+      relYawMapRef.current.clear();
       lodFarMapRef.current.clear();
       incidentBurstRef.current.clear();
       sparkCooldownRef.current.clear();
@@ -587,6 +589,7 @@ export function RacingCarsRB22Instanced({
       layout.reset();
       renderHoldMetres.clear();
       renderLaneMetres.clear();
+      renderHeadingRad.clear();
     }
 
     // Real culling: only visible rivals are written (compacted into slots 0..k-1) and
@@ -676,27 +679,35 @@ export function RacingCarsRB22Instanced({
       const cy = surfaceY + 0.082 + 0.032 * CAR_SCALE;
       const cz = pose.z + pose.rz * renderLane;
 
-      // Exact racing-line tangent heading + smooth deviation steering yaw (zero crabbing through apexes!)
+      const drawn = drawnMapRef.current.get(car.driverId);
+      const dxDrawn = drawn ? cx - drawn.x : undefined;
+      const dzDrawn = drawn ? cz - drawn.z : undefined;
+      // Align car nose to actual 3D displacement vector while smoothing only track-relative yaw
+      // (eliminates hairpin heading lag and double-counting with racingLineSlope).
       const arcScale = Math.max(0.45, Math.min(1.55, 1 - renderLane * pose.signedCurvature));
       const lineSlope = car.inPitLane || car.speedKmh < 1 ? 0 : pose.racingLineSlope * mergeEase;
       const lineTangentYaw = -Math.atan2(lineSlope, arcScale);
-      const totalSteerYaw = Math.max(
-        -0.28,
-        Math.min(0.28, lineTangentYaw + steerYaws[i])
-      );
-      const desiredHeading =
-        pose.heading + (incOverlay.isSpinning ? 0 : totalSteerYaw) + incOverlay.yawOffset;
-      const prevYaw = yawMapRef.current.get(car.driverId);
-      const yawDampRate = incOverlay.isSpinning
-        ? 1 - Math.exp(-clampedDt * 16)
-        : 1 - Math.exp(-clampedDt * 8.4 * Math.max(1, Math.min(2.4, activeSpeed * 0.72)));
-      const carHeading =
-        prevYaw === undefined
-          ? desiredHeading
-          : car.dnf && car.speedKmh < 1
-            ? lerpAngle(prevYaw, desiredHeading, 1 - Math.exp(-clampedDt * 6))
-            : lerpAngle(prevYaw, desiredHeading, yawDampRate);
+      const headingStep = stepTrajectoryHeading({
+        poseHeading: pose.heading,
+        signedCurvature: pose.signedCurvature,
+        lineTangentYaw,
+        devSteerYaw: steerYaws[i],
+        dx: dxDrawn,
+        dz: dzDrawn,
+        prevRelYaw: relYawMapRef.current.get(car.driverId),
+        prevWorldYaw: yawMapRef.current.get(car.driverId),
+        speedKmh: car.speedKmh,
+        dtSec: clampedDt,
+        simSpeed: activeSpeed,
+        isSpinning: incOverlay.isSpinning,
+        incidentYawOffset: incOverlay.yawOffset,
+        inPitLane: car.inPitLane,
+        isDnf: car.dnf,
+      });
+      const carHeading = headingStep.carHeading;
       yawMapRef.current.set(car.driverId, carHeading);
+      relYawMapRef.current.set(car.driverId, headingStep.relYaw);
+      renderHeadingRad.set(car.driverId, carHeading);
 
       // Sprung chassis driven by the motion actually drawn (as in slop-newyork's traffic):
       // speed change → squat/dive, speed × nose turn rate → lean, impacts → a jolt.
@@ -705,7 +716,6 @@ export function RacingCarsRB22Instanced({
         body = createBodySpring();
         bodyMapRef.current.set(car.driverId, body);
       }
-      const drawn = drawnMapRef.current.get(car.driverId);
       // Drawn velocity (world units per rendered second), for effects that carry momentum.
       let carVx = 0;
       let carVz = 0;
@@ -737,8 +747,9 @@ export function RacingCarsRB22Instanced({
       audio.longAccel = state.status === 'RACING' && !car.dnf ? longAccel : 0;
       audio.active = !car.dnf;
       const racingNow = state.status === 'RACING' && !car.dnf;
+      const wheelCurvScale = Math.max(1, worldPerReal / 0.48);
       const rivalSteer = computeFrontWheelSteerAngles(
-        racingNow ? pose.signedCurvature : 0,
+        racingNow ? pose.signedCurvature * wheelCurvScale : 0,
         racingNow ? steerYaws[i] : 0
       );
       const bodyLive = state.status === 'RACING' && !car.dnf && !incOverlay.isSpinning;
@@ -921,7 +932,7 @@ export function RacingCarsRB22Instanced({
         heroGroupRef.current.scale.setScalar(visScale);
 
         const targetWheels = computeFrontWheelSteerAngles(
-          state.status === 'RACING' && !car.dnf ? pose.signedCurvature : 0,
+          state.status === 'RACING' && !car.dnf ? pose.signedCurvature * wheelCurvScale : 0,
           state.status === 'RACING' && !car.dnf ? steerYaws[i] : 0
         );
         heroSteerAnglesRef.current.spin = spinAngle;

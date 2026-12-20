@@ -105,6 +105,100 @@ export function stepLateralKinematics(input: LateralStepInput): LateralStepOutpu
   return { lane, vel, steerYawOffset };
 }
 
+export interface TrajectoryHeadingInput {
+  poseHeading: number;
+  signedCurvature: number;
+  lineTangentYaw: number;
+  devSteerYaw: number;
+  dx: number | undefined;
+  dz: number | undefined;
+  prevRelYaw: number | undefined;
+  prevWorldYaw: number | undefined;
+  speedKmh: number;
+  dtSec: number;
+  simSpeed: number;
+  isSpinning: boolean;
+  incidentYawOffset: number;
+  inPitLane: boolean;
+  isDnf: boolean;
+}
+
+export interface TrajectoryHeadingOutput {
+  carHeading: number;
+  relYaw: number;
+}
+
+/**
+ * Aligns the drawn car's nose to its actual 3D displacement vector while smoothing only the
+ * track-relative yaw (`relYaw`), so tight hairpins never lag behind world `poseHeading`.
+ */
+export function stepTrajectoryHeading(input: TrajectoryHeadingInput): TrajectoryHeadingOutput {
+  const {
+    poseHeading,
+    signedCurvature,
+    lineTangentYaw,
+    devSteerYaw,
+    dx,
+    dz,
+    prevRelYaw,
+    prevWorldYaw,
+    speedKmh,
+    dtSec,
+    simSpeed,
+    isSpinning,
+    incidentYawOffset,
+    inPitLane,
+    isDnf,
+  } = input;
+  const dt = Math.max(0.001, Math.min(0.05, dtSec));
+
+  if (isSpinning) {
+    const desired = poseHeading + incidentYawOffset;
+    const carHeading =
+      prevWorldYaw === undefined ? desired : lerpAngle(prevWorldYaw, desired, 1 - Math.exp(-dt * 16));
+    return { carHeading, relYaw: wrapAngleDelta(carHeading - poseHeading) };
+  }
+
+  if (simSpeed <= 0) {
+    return {
+      carHeading: prevWorldYaw ?? poseHeading + incidentYawOffset,
+      relYaw: prevRelYaw ?? 0,
+    };
+  }
+
+  if (speedKmh < 1 || isDnf) {
+    const desired = poseHeading + incidentYawOffset;
+    const carHeading =
+      prevWorldYaw === undefined ? desired : lerpAngle(prevWorldYaw, desired, 1 - Math.exp(-dt * 6));
+    return { carHeading, relYaw: wrapAngleDelta(carHeading - poseHeading) };
+  }
+
+  const fallbackRel = inPitLane
+    ? 0
+    : Math.max(-0.26, Math.min(0.26, lineTangentYaw + devSteerYaw));
+  const moved = dx !== undefined && dz !== undefined ? Math.hypot(dx, dz) : 0;
+  let targetRel = fallbackRel;
+  if (moved > 0.025 && moved < 25) {
+    const velHeading = Math.atan2(dx!, dz!);
+    const velRel = Math.max(-0.32, Math.min(0.32, wrapAngleDelta(velHeading - poseHeading)));
+    const velWeight = Math.max(0, Math.min(1, (moved - 0.025) / 0.06));
+    targetRel = fallbackRel + (velRel - fallbackRel) * velWeight;
+  }
+
+  const relDamp = 1 - Math.exp(-dt * 34 * Math.max(1, Math.min(3.0, simSpeed * 0.85)));
+  const relYaw =
+    prevRelYaw === undefined ? targetRel : prevRelYaw + (targetRel - prevRelYaw) * relDamp;
+  const speedFactor = Math.min(1, speedKmh / 100);
+  const cornerBite = inPitLane
+    ? 0
+    : Math.max(-0.018, Math.min(0.018, -signedCurvature * 0.55 * speedFactor));
+
+  return {
+    carHeading: poseHeading + relYaw + cornerBite + incidentYawOffset,
+    relYaw,
+  };
+}
+
 export interface IncidentPoseOverlay {
   /** Override lateral lane (if non-null, replaces normal racing lane). */
   overrideLane: number | null;

@@ -9,7 +9,7 @@ import type { SimWorkerClient } from '../../../sim/simClient';
 import { isSoftwareWebGL } from '../webgl';
 import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
-import { renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
+import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { buildTracksideCameras, selectTracksideCamera } from '../geometry/tracksideCameras';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
@@ -240,14 +240,14 @@ export function BroadcastCameraAndAtmosphere({
       stepChaseRig(rig, latG, camAccelRef.current / 3.6 / 9.81, camDt);
     }
 
-    // Trailing chase yaw: lags gently behind car heading on turn-in to showcase the 3/4 car silhouette carving apexes
+    // Trailing chase yaw: follows the car's racing-line heading with crisp turn-in damping
     if (smoothChaseYaw.current === null) {
-      smoothChaseYaw.current = pose.heading;
+      smoothChaseYaw.current = carLineHeading;
     } else {
-      let yawDelta = pose.heading - smoothChaseYaw.current;
+      let yawDelta = carLineHeading - smoothChaseYaw.current;
       while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
       while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
-      const yawFollow = 1 - Math.exp(-Math.min(delta, 0.1) * 4.6 * speedBoost);
+      const yawFollow = 1 - Math.exp(-Math.min(delta, 0.1) * 6.4 * speedBoost);
       smoothChaseYaw.current += yawDelta * yawFollow;
     }
     const chaseYaw = smoothChaseYaw.current;
@@ -374,22 +374,26 @@ export function BroadcastCameraAndAtmosphere({
       targetRoll = Math.max(-0.055, Math.min(0.055, pose.bankAngle * 0.52 - pose.signedCurvature * 1.1));
     } else if (mode === 'ONBOARD') {
       const slopeLift = Math.sin(pose.slopePitch);
+      const isOutOfControl =
+        selected.incident?.kind === 'SPIN' || selected.incident?.kind === 'CRASH';
+      const liveHeading =
+        (!isOutOfControl && renderHeadingRad.get(selected.driverId)) || carLineHeading;
       targetPos.set(
-        sx - Math.sin(carLineHeading) * 0.34,
+        sx - Math.sin(liveHeading) * 0.34,
         sy + 1.12,
-        sz - Math.cos(carLineHeading) * 0.34
+        sz - Math.cos(liveHeading) * 0.34
       );
       const lean = onboardRigOffsets(rig);
       targetPos.add(
         swayVec.set(
-          pose.rx * lean.side - Math.sin(carLineHeading) * lean.back,
+          pose.rx * lean.side - Math.sin(liveHeading) * lean.back,
           lean.lift,
-          pose.rz * lean.side - Math.cos(carLineHeading) * lean.back
+          pose.rz * lean.side - Math.cos(liveHeading) * lean.back
         )
       );
-      const fwdX = sx + Math.sin(carLineHeading) * 26;
+      const fwdX = sx + Math.sin(liveHeading) * 26;
       const fwdY = sy + 0.72 + slopeLift * 26;
-      const fwdZ = sz + Math.cos(carLineHeading) * 26;
+      const fwdZ = sz + Math.cos(liveHeading) * 26;
       lookAtPos.set(
         fwdX * 0.6 + aheadX * 0.4,
         fwdY * 0.6 + (aheadY + 0.75) * 0.4,

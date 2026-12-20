@@ -695,8 +695,7 @@ export class CarLayout {
         const actualLane = baseLine + nextDev;
         preGuardDevSteps[i] = devStep;
 
-        const prevLane = this.laneMap.get(car.driverId) ?? actualLane;
-        const rawVel = Math.max(-4.5, Math.min(4.5, (actualLane - prevLane) / dtSafe));
+        const rawVel = Math.max(-4.5, Math.min(4.5, devStep / dtSafe));
         const prevVel = this.devVelMap.get(car.driverId) ?? 0;
         const smoothVel = prevVel + (rawVel - prevVel) * (1 - Math.exp(-dtSafe * 12));
 

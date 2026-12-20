@@ -11,3 +11,9 @@ export const renderHoldMetres = new Map<string, number>();
  * instead of clipping straight through the rival ahead.
  */
 export const renderLaneMetres = new Map<string, number>();
+
+/**
+ * Actual rendered world heading (radians) written by RacingCars every frame
+ * and read by BroadcastCamera so ONBOARD T-Cam tracks the car's true cornering angle.
+ */
+export const renderHeadingRad = new Map<string, number>();

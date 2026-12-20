@@ -3,6 +3,7 @@ import { create } from 'zustand';
 /** Transient UI state: which panels/modals are open. */
 interface UiStoreState {
   showTower: boolean;
+  showMiniMap: boolean;
   showSetup: boolean;
   showSeason: boolean;
   showPrototype: boolean;
@@ -13,6 +14,7 @@ interface UiStoreState {
 
 export const useUiStore = create<UiStoreState>()(() => ({
   showTower: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  showMiniMap: true,
   showSetup: false,
   showSeason: false,
   showPrototype:
@@ -26,4 +28,5 @@ export const useUiStore = create<UiStoreState>()(() => ({
 export const ui = {
   set: (patch: Partial<UiStoreState>) => useUiStore.setState(patch),
   toggleTower: () => useUiStore.setState((s) => ({ showTower: !s.showTower })),
+  toggleMiniMap: () => useUiStore.setState((s) => ({ showMiniMap: !s.showMiniMap })),
 };

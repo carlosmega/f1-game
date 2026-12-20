@@ -600,7 +600,7 @@
   transform: translateX(-50%);
   top: 44px;
   z-index: 14;
-  width: min(680px, calc(100% - 260px));
+  width: min(560px, calc(100% - 464px));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1010,7 +1010,7 @@
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 74px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 108px);
   z-index: 29;
   width: min(460px, calc(100% - 20px));
   padding: 8px 11px;
@@ -1231,7 +1231,7 @@
   }
 
   .pitstop-hud-card {
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 64px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 136px);
     padding: 7px 9px;
   }
 }

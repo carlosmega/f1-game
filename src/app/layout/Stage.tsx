@@ -1,4 +1,4 @@
-import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Sparkles, Trophy } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
@@ -8,6 +8,7 @@ import { TimingTower } from '../../features/race-hud/TimingTower';
 import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
 import { TrackStatusBanner } from '../../features/race-hud/TrackStatusBanner';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
+import { TrackMiniMap } from '../../features/tactical-map/TrackMiniMap';
 import { TrackScene3D } from '../../features/track3d/TrackScene3D';
 import {
   applyMonteCarloRecommendation,
@@ -134,6 +135,69 @@ function TowerOverlay() {
             selectedDriverId={raceState.selectedDriverId}
             onSelectDriver={selectDriver}
           />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MiniMapOverlay() {
+  const renderMode = useCampaignStore((s) => s.settings.renderMode);
+  const circuitId = useRaceStore((s) => s.raceState!.circuitId);
+  const selectedDriverId = useRaceStore((s) => s.raceState!.selectedDriverId);
+  const status = useRaceStore((s) => s.raceState!.status);
+  const showMiniMap = useUiStore((s) => s.showMiniMap);
+  const covered = useUiStore(
+    (s) => s.showPrototype || s.showSetup || s.showEngineering || s.showRookieGuide
+  );
+
+  if (renderMode !== '3D' || covered) return null;
+
+  const circuit = getCircuitById(circuitId);
+  const hasBanner = status === 'PRE_RACE' || status === 'FINISHED';
+
+  return (
+    <div
+      className={`floating-minimap-wrap ${showMiniMap ? 'expanded' : 'collapsed'}${
+        hasBanner ? ' has-stage-banner' : ''
+      }`}
+    >
+      <button
+        type="button"
+        className="minimap-toggle-chip"
+        onClick={ui.toggleMiniMap}
+        title={showMiniMap ? 'Ocultar minimapa' : 'Mostrar minimapa'}
+      >
+        <MapIcon size={13} />
+        <span>Mapa</span>
+        {showMiniMap ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
+      </button>
+
+      {showMiniMap && (
+        <div className="floating-minimap-body">
+          <div className="minimap-header">
+            <span className="minimap-title" title={circuit.name}>
+              {circuit.flag} {circuit.name}
+            </span>
+            <button
+              type="button"
+              className="minimap-expand-btn"
+              onClick={() => updateSettings({ renderMode: '2D' })}
+              title="Ver mapa 2D completo"
+              aria-label="Ver mapa 2D completo"
+            >
+              <Maximize2 size={11} />
+              <span>2D</span>
+            </button>
+          </div>
+          <div className="minimap-canvas-wrap">
+            <TrackMiniMap
+              simClient={getSimClient()}
+              circuitId={circuitId}
+              selectedDriverId={selectedDriverId}
+              onSelectDriver={selectDriver}
+            />
+          </div>
         </div>
       )}
     </div>
@@ -274,6 +338,7 @@ export function Stage() {
       </section>
       <TrackStatusOverlay />
       <TowerOverlay />
+      <MiniMapOverlay />
       <MobileCameraChip />
       <CoachOverlay />
       {status === 'PRE_RACE' && <PreRaceBanner />}

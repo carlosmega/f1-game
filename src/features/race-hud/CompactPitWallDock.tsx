@@ -147,18 +147,18 @@ const TACTICAL_PLANS: Array<{
 
 const COMPOUNDS: TyreCompound[] = ['SOFT', 'MEDIUM', 'HARD', 'INTER', 'WET'];
 
-const PACE_SHORT: Record<PaceMode, string> = {
-  CONSERVE: 'Conservar',
-  NEUTRAL: 'Neutro',
-  PUSH: 'Empujar',
-  ATTACK: 'Ataque',
-};
+const PACE_PILLS: Array<{ id: PaceMode; short: string; tone: string; title: string }> = [
+  { id: 'CONSERVE', short: 'Cons', tone: 'tone-cool', title: 'Conservar: -28% desgaste · enfría goma' },
+  { id: 'NEUTRAL', short: 'Neut', tone: 'tone-neutral', title: 'Neutro: ritmo equilibrado base' },
+  { id: 'PUSH', short: 'Emp', tone: 'tone-push', title: 'Empujar: -0.44s/V · +32% desgaste' },
+  { id: 'ATTACK', short: 'Ataq', tone: 'tone-attack', title: 'Ataque: -0.76s/V · alto calor térmico' },
+];
 
-const ERS_SHORT: Record<ErsMode, string> = {
-  RECHARGE: 'Recarga',
-  BALANCED: 'Balance',
-  DEPLOY: 'Desplegar',
-};
+const ERS_PILLS: Array<{ id: ErsMode; short: string; tone: string; title: string }> = [
+  { id: 'RECHARGE', short: 'Rec', tone: 'tone-recharge', title: 'Recarga: +24% batería/V' },
+  { id: 'BALANCED', short: 'Bal', tone: 'tone-balanced', title: 'Balance: mantiene carga' },
+  { id: 'DEPLOY', short: 'Desp', tone: 'tone-deploy', title: 'Desplegar: -0.48s/V · -20% batería' },
+];
 
 export function CompactPitWallDock({
   raceState,
@@ -592,119 +592,228 @@ export function CompactPitWallDock({
         </div>
       )}
 
-      {/* Sleek Compact Bottom Command Bar (Leaves ~90% of screen open to the 3D/2D Race!) */}
+      {/* Compact 2-Row Bottom Command Bar (Zero horizontal scroll, instant 1-click access) */}
       <div className="compact-command-bar" role="toolbar" aria-label="Controles rápidos del Muro de Boxes">
-        {/* Dual Player Driver Selector Chips */}
-        <div className="dock-drivers">
-          {playerCars.map((c) => {
-            const cSpec = COMPOUND_SPECS[c.compound];
-            const active = c.driverId === activeCar.driverId;
-            const dmg = Math.round(c.damage ?? 0);
-            const order = c.strategy.teamOrder ?? 'NONE';
-            return (
-              <button
-                key={c.driverId}
-                type="button"
-                className={`dock-driver-chip ${active ? 'active' : ''}`}
-                style={active ? { borderColor: c.teamColor } : undefined}
-                onClick={() => onSelectDriver(c.driverId)}
-              >
-                <span className="ddc-pos">{c.dnf ? 'OUT' : `P${c.position}`}</span>
-                <strong>{c.code}</strong>
-                {c.dnf ? (
-                  <span className="ddc-tyre" style={{ color: '#f87171' }}>
-                    DNF
-                  </span>
-                ) : (
-                  <span className="ddc-tyre" style={{ color: cSpec.color }}>
-                    {cSpec.shortLabel} {Math.max(0, Math.round(100 - c.tyreWear))}%
-                  </span>
-                )}
-                {!c.dnf && dmg >= 15 && (
-                  <em className="dp-box-flag" style={{ background: '#f59e0b', color: '#090c12' }}>
-                    ⚠{dmg}%
-                  </em>
-                )}
-                {!c.dnf && order !== 'NONE' && (
-                  <em className="dp-box-flag" style={{ background: '#38bdf8', color: '#090c12' }}>
-                    {order === 'SWAP' ? 'SWAP' : 'HOLD'}
-                  </em>
-                )}
-                {!c.dnf && c.strategy.pitRequested && <em className="dp-box-flag">BOX</em>}
-              </button>
-            );
-          })}
+        {/* Row 1: Driver selector + Live Vitals + Analytics Popovers */}
+        <div className="dock-top-row">
+          <div className="dock-drivers">
+            {playerCars.map((c) => {
+              const cSpec = COMPOUND_SPECS[c.compound];
+              const active = c.driverId === activeCar.driverId;
+              const dmg = Math.round(c.damage ?? 0);
+              const order = c.strategy.teamOrder ?? 'NONE';
+              return (
+                <button
+                  key={c.driverId}
+                  type="button"
+                  className={`dock-driver-chip ${active ? 'active' : ''}`}
+                  style={active ? { borderColor: c.teamColor } : undefined}
+                  onClick={() => onSelectDriver(c.driverId)}
+                >
+                  <span className="ddc-pos">{c.dnf ? 'OUT' : `P${c.position}`}</span>
+                  <strong>{c.code}</strong>
+                  {c.dnf ? (
+                    <span className="ddc-tyre" style={{ color: '#f87171' }}>
+                      DNF
+                    </span>
+                  ) : (
+                    <span className="ddc-tyre" style={{ color: cSpec.color }}>
+                      {cSpec.shortLabel} {Math.max(0, Math.round(100 - c.tyreWear))}%
+                    </span>
+                  )}
+                  {!c.dnf && dmg >= 15 && (
+                    <em className="dp-box-flag" style={{ background: '#f59e0b', color: '#090c12' }}>
+                      ⚠{dmg}%
+                    </em>
+                  )}
+                  {!c.dnf && order !== 'NONE' && (
+                    <em className="dp-box-flag" style={{ background: '#38bdf8', color: '#090c12' }}>
+                      {order === 'SWAP' ? 'SWAP' : 'HOLD'}
+                    </em>
+                  )}
+                  {!c.dnf && c.strategy.pitRequested && <em className="dp-box-flag">BOX</em>}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="dock-vitals hide-md">
+            <span>
+              <Gauge size={12} /> {Math.round(activeCar.speedKmh)} <small>km/h</small>
+            </span>
+            <span className={isOverheating ? 'text-danger' : nearCliff ? 'text-amber' : ''}>
+              {Math.round(activeCar.tyreTemp)}°C
+            </span>
+            <span className={activeCar.fuelKg < 4 ? 'text-danger' : ''}>
+              <Fuel size={11} /> {activeCar.fuelKg.toFixed(1)} <small>kg</small>
+            </span>
+          </div>
+
+          <div className="dock-analytics">
+            <button
+              type="button"
+              className={`dock-icon-pill ${popover === 'MONTE_CARLO' ? 'open' : ''}`}
+              onClick={() => toggle('MONTE_CARLO')}
+              title="Predictor Monte Carlo"
+            >
+              <Cpu size={13} />
+              <span>Estrategia</span>
+            </button>
+            <button
+              type="button"
+              className={`dock-icon-pill ${popover === 'TELEMETRY' ? 'open' : ''}`}
+              onClick={() => toggle('TELEMETRY')}
+              title="Telemetría uPlot en vivo"
+            >
+              <Activity size={13} />
+              <span>Datos</span>
+            </button>
+            <button
+              type="button"
+              className={`dock-icon-pill ${popover === 'FEED' ? 'open' : ''}`}
+              onClick={() => toggle('FEED')}
+              title="Clima y Radio de Boxes"
+            >
+              <Radio size={13} />
+              <span>Clima</span>
+            </button>
+          </div>
         </div>
 
-        <span className="dock-divider" />
-
-        {/* Live Compact Vitals Readout */}
-        <div className="dock-vitals hide-md">
-          <span>
-            <Gauge size={12} /> {Math.round(activeCar.speedKmh)} <small>km/h</small>
-          </span>
-          <span className={isOverheating ? 'text-danger' : nearCliff ? 'text-amber' : ''}>
-            {Math.round(activeCar.tyreTemp)}°C
-          </span>
-        </div>
-
-        {/* 5 Compact Strategy Action Triggers (Tap to Pop Up) */}
-        <div className="dock-actions">
-          <button
-            type="button"
-            className={`dock-pill ${popover === 'PACE' ? 'open' : ''} ${
-              nearCliff ? 'pill-warn' : ''
-            }`}
-            onClick={() => toggle('PACE')}
-          >
-            <Flame size={14} />
-            <div className="dp-txt">
-              <small>Ritmo</small>
-              <strong>{PACE_SHORT[activeCar.strategy.paceMode]}</strong>
+        {/* Row 2: All Strategy Controls Visible Simultaneously (1-Click Ritmo, ERS, OVR + Quick Triggers) */}
+        <div className="dock-strategy-row">
+          {/* Ritmo Inline Segmented Group */}
+          <div className={`dock-seg-group dock-seg-pace ${popover === 'PACE' ? 'open' : ''} ${nearCliff || isOverheating ? 'seg-warn' : ''}`}>
+            <button
+              type="button"
+              className="dock-seg-head"
+              onClick={() => toggle('PACE')}
+              title="Abrir detalles de Ritmo y degradación de neumáticos"
+            >
+              <span className="dsh-label">
+                <Flame size={11} />
+                <span>Ritmo</span>
+              </span>
+              <b className={isOverheating ? 'text-danger' : nearCliff ? 'text-amber' : ''}>
+                {lifePct}%
+              </b>
+            </button>
+            <div className="dock-seg-btns cols-4">
+              {PACE_PILLS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.title}
+                  className={`dock-seg-btn ${opt.tone} ${activeCar.strategy.paceMode === opt.id ? 'active' : ''}`}
+                  onClick={() => onUpdateCommand(activeCar.driverId, { paceMode: opt.id })}
+                >
+                  {opt.short}
+                </button>
+              ))}
             </div>
-          </button>
+          </div>
 
+          {/* ERS Inline Segmented Group */}
+          <div className={`dock-seg-group dock-seg-ers ${popover === 'ERS' ? 'open' : ''}`}>
+            <button
+              type="button"
+              className="dock-seg-head"
+              onClick={() => toggle('ERS')}
+              title="Abrir detalles de batería MGU-K y ERS"
+            >
+              <span className="dsh-label">
+                <BatteryCharging size={11} />
+                <span>ERS</span>
+              </span>
+              <span className="dsh-bat-wrap">
+                <span className="dock-mini-bat" aria-hidden="true">
+                  <i
+                    style={{
+                      width: `${Math.round(activeCar.batteryPct)}%`,
+                      backgroundColor: activeCar.overrideActive ? '#38bdf8' : activeCar.batteryPct < 20 ? '#f59e0b' : '#22c55e',
+                    }}
+                  />
+                </span>
+                <b>{Math.round(activeCar.batteryPct)}%</b>
+              </span>
+            </button>
+            <div className="dock-seg-btns cols-3">
+              {ERS_PILLS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.title}
+                  className={`dock-seg-btn ${opt.tone} ${activeCar.strategy.ersMode === opt.id ? 'active' : ''}`}
+                  onClick={() => onUpdateCommand(activeCar.driverId, { ersMode: opt.id })}
+                >
+                  {opt.short}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 1-Click Override Toggle */}
           <button
             type="button"
-            className={`dock-pill ${popover === 'ERS' ? 'open' : ''} ${
-              activeCar.overrideActive ? 'pill-ovr' : ''
+            className={`dock-quick-btn dock-ovr-btn ${
+              activeCar.overrideActive
+                ? 'ovr-firing'
+                : activeCar.strategy.overrideArmed
+                  ? 'ovr-armed'
+                  : activeCar.overrideAvailable
+                    ? 'ovr-ready'
+                    : ''
             }`}
-            onClick={() => toggle('ERS')}
+            onClick={() =>
+              onUpdateCommand(activeCar.driverId, {
+                overrideArmed: !activeCar.strategy.overrideArmed,
+              })
+            }
+            title={
+              activeCar.overrideAvailable
+                ? 'Rival a <1.0s — Click para armar/desarmar Override 350kW'
+                : 'Arma Override 350kW para desplegar automáticamente al estar a <1.0s'
+            }
           >
-            <BatteryCharging size={14} />
+            <Zap size={13} />
             <div className="dp-txt">
-              <small>ERS {Math.round(activeCar.batteryPct)}%</small>
+              <small>OVR 350kW</small>
               <strong>
                 {activeCar.overrideActive
-                  ? 'OVR ON'
+                  ? 'ACTIVO'
                   : activeCar.strategy.overrideArmed
-                    ? 'OVR ARM'
-                    : ERS_SHORT[activeCar.strategy.ersMode]}
+                    ? 'ARMADO'
+                    : activeCar.overrideAvailable
+                      ? 'LISTO'
+                      : 'OFF'}
               </strong>
             </div>
           </button>
 
+          {/* Tactics Popover Trigger */}
           <button
             type="button"
-            className={`dock-pill ${popover === 'TACTICS' ? 'open' : ''} ${
+            className={`dock-quick-btn ${popover === 'TACTICS' ? 'open' : ''} ${
               tacticsHighlight ? 'pill-ovr' : ''
             }`}
             onClick={() => toggle('TACTICS')}
             title="Planes 1-clic, Combustible, Duelos y Órdenes de Equipo"
           >
-            <SlidersHorizontal size={14} />
+            <SlidersHorizontal size={13} />
             <div className="dp-txt">
               <small>Táctica</small>
               <strong>{tacticsSummary}</strong>
             </div>
           </button>
 
+          {/* Aero 26 Popover Trigger */}
           <button
             type="button"
-            className={`dock-pill ${popover === 'AERO' ? 'open' : ''}`}
+            className={`dock-quick-btn ${popover === 'AERO' ? 'open' : ''}`}
             onClick={() => toggle('AERO')}
+            title="Aero Activa Z/X 2026"
           >
-            <Wind size={14} />
+            <Wind size={13} />
             <div className="dp-txt">
               <small>Aero 26</small>
               <strong>
@@ -717,55 +826,24 @@ export function CompactPitWallDock({
             </div>
           </button>
 
+          {/* Pit Stop Popover Trigger */}
           <button
             type="button"
-            className={`dock-pill ${popover === 'PIT' ? 'open' : ''} ${
-              activeCar.strategy.pitRequested ? 'pill-pit-armed' : ''
+            className={`dock-quick-btn dock-pit-btn ${popover === 'PIT' ? 'open' : ''} ${
+              activeCar.strategy.pitRequested ? 'pill-pit-armed' : nearCliff ? 'pill-warn' : ''
             }`}
             onClick={() => toggle('PIT')}
+            title="Elegir compuesto y llamar a boxes"
           >
-            <Wrench size={14} />
+            <Wrench size={13} />
             <div className="dp-txt">
-              <small>Boxes {proj ? `→P${proj.predictedPosition}` : ''}</small>
+              <small>Boxes{proj ? ` →P${proj.predictedPosition}` : ''}</small>
               <strong>
                 {activeCar.strategy.pitRequested
                   ? `BOX (${COMPOUND_SPECS[activeCar.strategy.nextCompound].shortLabel})`
                   : 'Parada'}
               </strong>
             </div>
-          </button>
-        </div>
-
-        <span className="dock-divider" />
-
-        {/* 3 Compact Analytics Popover Triggers */}
-        <div className="dock-analytics">
-          <button
-            type="button"
-            className={`dock-icon-pill ${popover === 'MONTE_CARLO' ? 'open' : ''}`}
-            onClick={() => toggle('MONTE_CARLO')}
-            title="Predictor Monte Carlo"
-          >
-            <Cpu size={14} />
-            <span>Estrategia</span>
-          </button>
-          <button
-            type="button"
-            className={`dock-icon-pill ${popover === 'TELEMETRY' ? 'open' : ''}`}
-            onClick={() => toggle('TELEMETRY')}
-            title="Telemetría uPlot en vivo"
-          >
-            <Activity size={14} />
-            <span>Datos</span>
-          </button>
-          <button
-            type="button"
-            className={`dock-icon-pill ${popover === 'FEED' ? 'open' : ''}`}
-            onClick={() => toggle('FEED')}
-            title="Clima y Radio de Boxes"
-          >
-            <Radio size={14} />
-            <span>Clima</span>
           </button>
         </div>
       </div>

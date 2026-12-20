@@ -545,7 +545,7 @@ export function CircuitEnvironment({
         <>
           {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
-            <planeGeometry args={[3000, 3000]} />
+            <planeGeometry args={[6400, 6400]} />
             <meshStandardMaterial
               key={pbrPack ? 'grass-pbr' : 'grass-instant'}
               map={grassDiff}

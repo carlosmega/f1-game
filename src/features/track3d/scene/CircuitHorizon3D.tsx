@@ -24,9 +24,15 @@ export function CircuitHorizon3D({
     return h * 0.13;
   }, [circuit.id]);
 
+  const trackMaxR = useMemo(
+    () => samples.reduce((m, s) => Math.max(m, Math.hypot(s.x, s.z)), 450),
+    [samples]
+  );
+  const horizonInnerR = Math.max(600, trackMaxR + 180);
+
   const horizonGeo = useMemo(
-    () => buildHorizonRingGeometry(theme, seedOffset),
-    [theme, seedOffset]
+    () => buildHorizonRingGeometry(theme, seedOffset, horizonInnerR),
+    [theme, seedOffset, horizonInnerR]
   );
   const yachtHullGeo = useMemo(() => buildSculptedYachtHullGeometry(), []);
   const yachtCabinGeo = useMemo(() => buildSculptedYachtCabinGeometry(), []);
@@ -58,11 +64,13 @@ export function CircuitHorizon3D({
     const colorTmp = new THREE.Color();
     const monacoPalette = ['#efe7db', '#e6d8c5', '#dce3eb', '#e2c9b0', '#f1eee8'];
     const cityPalette = ['#cbd5e1', '#b6c5d6', '#d1dbe6', '#a8b8c9', '#c2cedb'];
+    const hangarBaseDist = Math.max(540, trackMaxR + 110);
+    const cityBaseDist = Math.max(640, trackMaxR + 140);
 
     for (let i = 0; i < skylineCount; i++) {
       if (theme.hasHangars) {
         const angle = (i / skylineCount) * Math.PI * 2;
-        const dist = 540 + (i % 3) * 72;
+        const dist = hangarBaseDist + (i % 3) * 72;
         dummy.position.set(Math.cos(angle) * dist, 7.5, Math.sin(angle) * dist);
         dummy.rotation.set(0, angle + 0.4, 0);
         dummy.scale.set(32, 15, 20);
@@ -80,7 +88,7 @@ export function CircuitHorizon3D({
         const angle = theme.hasSea
           ? Math.PI * 1.05 + (i / skylineCount) * Math.PI * 0.9
           : (i / skylineCount) * Math.PI * 2;
-        const dist = theme.hasSea ? 560 + (i % 5) * 62 : 640 + (i % 4) * 85;
+        const dist = theme.hasSea ? 560 + (i % 5) * 62 : cityBaseDist + (i % 4) * 85;
         const h = theme.hasSea ? 32 + (i % 6) * 15 : 40 + (i % 7) * 18;
         const w = 18 + (i % 4) * 7.5;
         const baseElev = theme.hasSea ? (i % 5) * 12.0 : 0;
@@ -113,7 +121,7 @@ export function CircuitHorizon3D({
     if (skylineCrownRef.current) {
       skylineCrownRef.current.instanceMatrix.needsUpdate = true;
     }
-  }, [skylineCount, theme]);
+  }, [skylineCount, theme, trackMaxR]);
 
   // Detect up to 4 heavy braking zones around the circuit and place 150m / 100m / 50m FIA marker boards
   const brakingBoards = useMemo(() => {

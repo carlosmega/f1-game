@@ -399,6 +399,7 @@ export function RacingCarsRB22Instanced({
   const lastRaceIdRef = useRef<string | null>(null);
   const fxHandleRef = useRef<IncidentEffectsHandle | null>(null);
   const rawInRef = useRef<number[]>([]);
+  const simLaneInRef = useRef<Array<number | undefined>>([]);
 
   const carMat = useMemo(() => new THREE.Matrix4(), []);
   const finalMat = useMemo(() => new THREE.Matrix4(), []);
@@ -613,16 +614,21 @@ export function RacingCarsRB22Instanced({
 
     // Where each car sits: racing line, overtakes, spacing, sideways inertia, hold-back.
     const rawIn = rawInRef.current;
+    const simLaneIn = simLaneInRef.current;
     rawIn.length = cars.length;
+    simLaneIn.length = cars.length;
     for (let i = 0; i < cars.length; i++) {
-      rawIn[i] = simClient.renderLapProgress(cars[i].driverId) ?? cars[i].lapProgress;
+      const id = cars[i].driverId;
+      rawIn[i] = simClient.renderLapProgress(id) ?? cars[i].lapProgress;
+      simLaneIn[i] = simClient.renderLane(id) ?? cars[i].simLane;
     }
     const { rawProgs, holds, lanes: actualLanes, steerYaws } = layout.step(
       cars,
       rawIn,
       clampedDt,
       activeSpeed,
-      state.elapsedTime
+      state.elapsedTime,
+      simLaneIn
     );
     for (let i = 0; i < cars.length; i++) renderHoldMetres.set(cars[i].driverId, holds[i]);
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CircuitDefinition } from '../../../domain/types';
-import { TRACK_SCALE, HIGH_RES_TRACK_SAMPLES } from '../constants';
+import { WORLD_TRACK_SCALE, circuitWorldScale } from '../../../domain/circuits/circuits';
+import { HIGH_RES_TRACK_SAMPLES } from '../constants';
 import { cleanCenterline } from './cleanCenterline';
 import { solveOptimalRacingLine } from './racingLine';
 
@@ -71,8 +72,11 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   if (rawPts.length < 4) return [];
 
   const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
+  const scale = circuitWorldScale(circuit);
+  const scaleRatio = scale / WORLD_TRACK_SCALE;
+  const yScale = Math.min(scale, WORLD_TRACK_SCALE * 1.35);
   const ctrl = rawPts.map(
-    (p) => new THREE.Vector3(p.x * TRACK_SCALE, p.y * TRACK_SCALE, p.z * TRACK_SCALE)
+    (p) => new THREE.Vector3(p.x * scale, p.y * yScale, p.z * scale)
   );
 
   const curve = new THREE.CatmullRomCurve3(ctrl, true, 'centripetal', 0.5);
@@ -87,9 +91,9 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
     raw.map((p) => p.x),
     raw.map((p) => p.z),
     {
-      minRadius: isStreet ? MIN_CORNER_RADIUS_STREET : MIN_CORNER_RADIUS_PERM,
-      easeMetres: isStreet ? 14 : 22,
-      anchorMetres: isStreet ? 42 : 55,
+      minRadius: (isStreet ? MIN_CORNER_RADIUS_STREET : MIN_CORNER_RADIUS_PERM) * Math.min(1.55, scaleRatio),
+      easeMetres: (isStreet ? 14 : 22) * Math.min(1.4, scaleRatio),
+      anchorMetres: (isStreet ? 42 : 55) * Math.min(1.4, scaleRatio),
     }
   );
   const cleanCurve = new THREE.CatmullRomCurve3(
@@ -171,9 +175,10 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
       sumSlope += rawSlope[idx];
     }
     const curv = sumCurv / (win * 2 + 1);
+    const normCurv = curv * scaleRatio;
     out[i].signedCurvature = curv;
     out[i].slopePitch = sumSlope / (win * 2 + 1);
-    out[i].bankAngle = Math.max(-maxBank, Math.min(maxBank, curv * 4.2));
+    out[i].bankAngle = Math.max(-maxBank, Math.min(maxBank, normCurv * 4.2));
 
     // Clamp inner side of tight hairpins to 72% of local radius of curvature so ribbons NEVER fold
     if (curv > 0.0014) {
@@ -190,7 +195,7 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
   const rawKerbR = new Float32Array(count);
   const rawBrake = new Float32Array(count);
   for (let i = 0; i < count; i++) {
-    const c = out[i].signedCurvature;
+    const c = out[i].signedCurvature * scaleRatio;
     const absC = Math.abs(c);
     // Turning toward +rx (c > 0) puts LEFT (-rx) on the outside; turning toward -rx (c < 0) puts RIGHT (+rx) on the outside
     if (c > 0.0032) rawOutL[i] = Math.min(1, (c - 0.0032) / 0.013);
@@ -289,7 +294,7 @@ export function buildHighResTrackSamples(circuit: CircuitDefinition): HighResTra
 
   // Solve the physics-based minimum-curvature Outside -> Inside Apex -> Outside Exit F1 racing line
   // and its Red/Yellow/Green braking & throttle profile.
-  const racingLine = solveOptimalRacingLine(out, { isStreet });
+  const racingLine = solveOptimalRacingLine(out, { isStreet, scaleRatio });
   for (let i = 0; i < count; i++) {
     out[i].racingLineLane = racingLine.lanes[i];
     out[i].racingLineSlope = racingLine.slopes[i];

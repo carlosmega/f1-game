@@ -89,11 +89,14 @@ function measureContinuity(circuitId: string, seconds = 90, seed = 2026) {
 
     const cars = frame.cars;
     raw.length = cars.length;
+    const simLanes: Array<number | undefined> = new Array(cars.length);
     for (let i = 0; i < cars.length; i++) {
-      raw[i] = interp.lapProgressOf(cars[i].driverId) ?? cars[i].lapProgress;
+      const id = cars[i].driverId;
+      raw[i] = interp.lapProgressOf(id) ?? cars[i].lapProgress;
+      simLanes[i] = interp.laneOf(id) ?? cars[i].simLane;
     }
 
-    const res = layout.step(cars, raw, renderDtMs / 1000, 1);
+    const res = layout.step(cars, raw, renderDtMs / 1000, 1, undefined, simLanes);
     const activeBoxes: (Box | null)[] = new Array(cars.length).fill(null);
 
     for (let i = 0; i < cars.length; i++) {

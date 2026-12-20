@@ -7,12 +7,12 @@ import { type CircuitVisualTheme } from '../themes/circuitThemes';
  */
 export function buildHorizonRingGeometry(
   theme: CircuitVisualTheme,
-  seedOffset: number
+  seedOffset: number,
+  innerR = 600
 ): THREE.BufferGeometry {
   const segs = 128;
   const rings = 10;
-  const innerR = 600;
-  const outerR = 1650;
+  const outerR = innerR + 1150;
 
   const positions: number[] = [];
   const colors: number[] = [];

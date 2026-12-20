@@ -81,8 +81,13 @@ function runRace(
     interp.advance(now);
     const cars = frame.cars;
     raw.length = cars.length;
-    for (let i = 0; i < cars.length; i++) raw[i] = interp.lapProgressOf(cars[i].driverId) ?? cars[i].lapProgress;
-    const res = layout.step(cars, raw, renderDtMs / 1000, speed, frame.elapsedTime);
+    const simLanes: Array<number | undefined> = new Array(cars.length);
+    for (let i = 0; i < cars.length; i++) {
+      const id = cars[i].driverId;
+      raw[i] = interp.lapProgressOf(id) ?? cars[i].lapProgress;
+      simLanes[i] = interp.laneOf(id) ?? cars[i].simLane;
+    }
+    const res = layout.step(cars, raw, renderDtMs / 1000, speed, frame.elapsedTime, simLanes);
     const L = trackLength;
     const boxes: (Box | null)[] = cars.map((c, i) => {
       if (c.dnf || c.incident) return null;

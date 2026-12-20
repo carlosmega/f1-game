@@ -11,6 +11,13 @@ import { launchPaceFactor, rollLaunchTraits, rollStartTiming } from './start';
 import { COMPOUND_SPECS, evaluateCarPhysicsTick } from '../physics/physics';
 import { SeededRNG } from '../rng';
 import { findDriver, findTeam, normalizeRoster } from '../roster/roster';
+import {
+  SIM_CAR_WIDTH_M,
+  findNearestAheadInCorridor,
+  initialGridLane2D,
+  stepLateralPhysics2D,
+} from './lateralPhysics2D';
+import { getSimTrack2D } from './simTrack2D';
 import type {
   CarState,
   CircuitDefinition,
@@ -112,19 +119,32 @@ function applyLongitudinalInertia(
   if (dtSec <= 0) return desiredDelta;
   let vDes = (desiredDelta * worldLenM) / dtSec;
 
-  const ahead = findNearestOnTrackAhead(ordered, car);
-  // Side by side in a committed pass the cars are apart laterally: no following.
-  const alongside =
-    ahead !== null &&
-    car.passTargetId === ahead.driverId &&
-    (car.passTimer ?? 0) >= PULL_OUT_SEC;
-  let gapM = Infinity;
-  if (ahead && !alongside && !ahead.incident) {
-    // `ahead` has already moved this tick (cars are stepped front to back).
-    gapM = (ahead.totalProgress - car.totalProgress) * worldLenM;
+  // Unified 2D car-following: only cars physically overlapping our lateral hull corridor
+  // (1.74 m, matching CarLayout's holdBackOverlaps width) slow us down; cleanly side-by-side
+  // cars (>= 1.74 m apart) never trigger false braking.
+  const corridorHit = findNearestAheadInCorridor(ordered, car, worldLenM, SIM_CAR_WIDTH_M + 0.22);
+  let ahead: CarState | null = corridorHit?.ahead ?? null;
+  let gapM = corridorHit?.gapM ?? Infinity;
+
+  // During the brief initial pull-out of a committed pass, respect the target if still aligned.
+  if (!ahead && car.passTargetId && (car.passTimer ?? 0) < PULL_OUT_SEC) {
+    const posAhead = findNearestOnTrackAhead(ordered, car);
+    if (
+      posAhead &&
+      posAhead.driverId === car.passTargetId &&
+      Math.abs((posAhead.simLane ?? 0) - (car.simLane ?? 0)) < SIM_CAR_WIDTH_M + 0.22
+    ) {
+      ahead = posAhead;
+      gapM = (posAhead.totalProgress - car.totalProgress) * worldLenM;
+    }
+  }
+
+  let aheadLeadV = 0;
+  if (ahead && !ahead.incident) {
     if (gapM > -1 && gapM < FOLLOW_LOOKAHEAD_M) {
       const followM = car.passTargetId === ahead.driverId ? PULL_OUT_GAP_M : o.followM;
       const leadV = ((o.aheadDelta.get(ahead.driverId) ?? desiredDelta) * worldLenM) / dtSec;
+      aheadLeadV = leadV;
       // Already overlapping (the pair is side by side after a pass): just do not gain.
       // Spare gap, minus what the speed lag will still eat up while closing.
       const closing = Math.max(0, (car.longSpeed ?? vDes) - leadV);
@@ -132,13 +152,19 @@ function applyLongitudinalInertia(
       // Close no faster than a firm brake can cancel within the spare gap (IDM-like
       // braking distance), and fall back gently when inside the follow distance.
       const brake = FOLLOW_BRAKE * o.realScale;
-      const vFollow =
-        gapM < HARD_GAP_M
-          ? leadV
-          : Math.max(
-              0,
-              spare > 0 ? leadV + Math.sqrt(2 * brake * spare) : leadV + FOLLOW_GAIN * spare
-            );
+      // String-stable car-following: if already nose-to-tail side-by-side (< 2.7 m) simply do not gain;
+      // if inside HARD_GAP_M (2.7..6.2 m) yield gently without ever cascading a pack down to 0 m/s.
+      let vFollow: number;
+      if (gapM < 2.7) {
+        vFollow = leadV;
+      } else if (gapM < HARD_GAP_M) {
+        const backoff = Math.min(2.0, (HARD_GAP_M - gapM) * 0.45);
+        vFollow = Math.max(leadV * 0.88, leadV - backoff);
+      } else if (spare > 0) {
+        vFollow = Math.max(0, leadV + Math.sqrt(2 * brake * spare));
+      } else {
+        vFollow = Math.max(leadV * 0.82, leadV + FOLLOW_GAIN * spare);
+      }
       // Only ever slows the car: overtaking decisions stay with the pace rules above.
       if (vFollow < vDes) vDes = vFollow;
     }
@@ -157,14 +183,12 @@ function applyLongitudinalInertia(
     v = Math.max(prevV - down, Math.min(prevV + up, lagged));
   }
   // Never drive into the car ahead (slop-newyork: ds = min(ds, gap - margin)).
-  if (gapM >= HARD_GAP_M && gapM < FOLLOW_LOOKAHEAD_M) {
-    const room = ((gapM - HARD_GAP_M) / dtSec);
+  if (ahead && !ahead.incident && gapM >= HARD_GAP_M && gapM < FOLLOW_LOOKAHEAD_M) {
+    const room = Math.max(0, aheadLeadV + (gapM - HARD_GAP_M) / dtSec);
     if (v > room) {
-      // Squeeze in with an emergency stop rather than an instant one; the drawn layout
-      // keeps the bodies apart, and only a near-touch is clamped outright.
       const emergency =
         prevV === undefined ? 0 : prevV - LONG_BRAKE_INCIDENT * realScale * dtSec;
-      const touch = (gapM - TOUCH_GAP_M) / dtSec;
+      const touch = Math.max(0, aheadLeadV + (gapM - TOUCH_GAP_M) / dtSec);
       v = Math.max(0, Math.min(Math.max(room, emergency), touch));
     }
   }
@@ -386,10 +410,14 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
 
   // Start sequence: when the lights go out and how each driver gets away. Rolled after
   // everything else so the rest of the race set-up keeps its random draws.
+  const simTrack = getSimTrack2D(circuit);
   const startTiming = rollStartTiming(rng);
   for (const car of cars) {
     const driver = findDriver(roster, car.driverId);
     Object.assign(car, rollLaunchTraits(rng, driver.consistency, startWeather !== 'DRY'));
+    car.simLane = initialGridLane2D(simTrack, car.gridPosition);
+    car.simLatVel = 0;
+    car.simSide = undefined;
   }
 
   const initialEvents: RaceEventLog[] = [
@@ -1093,9 +1121,10 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             const aheadDelta = tickProgressDelta.get(ahead.driverId) ?? progressDelta;
             progressDelta = Math.min(progressDelta, aheadDelta + (0.8 / worldLenM) * dtSec);
           } else {
+            const aheadDelta = tickProgressDelta.get(ahead.driverId) ?? progressDelta * 0.9;
             const pullOutLimit = ahead.totalProgress - PULL_OUT_GAP_M / worldLenM - car.totalProgress;
             if (progressDelta > pullOutLimit) {
-              progressDelta = Math.max(0, pullOutLimit);
+              progressDelta = Math.max(aheadDelta * 0.9, pullOutLimit);
             }
           }
         }
@@ -1138,12 +1167,14 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
               rng.next() > stepPassChance;
           if (blocked) {
             const aheadDelta = tickProgressDelta.get(ahead.driverId) ?? progressDelta * 0.85;
+            const sameCorridor =
+              Math.abs((ahead.simLane ?? 0) - (car.simLane ?? 0)) < SIM_CAR_WIDTH_M + 0.5;
             const allowedDelta = ahead.totalProgress - minFollowProgress - car.totalProgress;
             if (allowedDelta >= 0) {
-              progressDelta = Math.min(progressDelta, allowedDelta);
-            } else {
-              const hardFloor = Math.max(0, ahead.totalProgress - 6.2 / worldLenM - car.totalProgress);
-              progressDelta = Math.min(progressDelta, hardFloor, aheadDelta * 0.94);
+              progressDelta = Math.min(progressDelta, Math.max(aheadDelta * 0.88, allowedDelta));
+            } else if (sameCorridor) {
+              // Gently yield behind the blocking car in our lane without ever commanding a 0 m/s stop.
+              progressDelta = Math.min(progressDelta, aheadDelta * 0.92);
             }
             // Sync longitudinal momentum when checked up behind a slower car so pull-out accelerates smoothly
             if (unblockedDelta > 1e-7 && progressDelta < unblockedDelta * 0.97) {
@@ -1474,6 +1505,9 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       }
     }
   }
+
+  // 4.5. Step unified 2D lateral physics (steering, anticipation, passing, and hull separation)
+  stepLateralPhysics2D(state.cars, circuit, dtSec, state.elapsedTime);
 
   // 5. Re-sort standings & check race completion
   state.cars.sort(compareCarsClassification);

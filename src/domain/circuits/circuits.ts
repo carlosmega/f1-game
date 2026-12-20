@@ -226,19 +226,16 @@ export const CIRCUITS: CircuitDefinition[] = RAW_CIRCUITS.map((c) => ({
   sampledPoints: sampleCircuitTrack(c, 320),
 }));
 
-/** Scale from control-point units to metres of the 3D world (the track3d view uses the same). */
+/** Baseline scale from control-point units to metres of the 3D world (locked for Singapore's GLB scenery). */
 export const WORLD_TRACK_SCALE = 7.4;
 
+/** Target ratio of world lap length to real circuit lengthKm (matches CAR_SCALE = 0.76). */
+export const TARGET_CIRCUIT_WORLD_RATIO = 0.76;
+
+const worldScaleCache = new WeakMap<CircuitDefinition, number>();
 const worldLengthCache = new WeakMap<CircuitDefinition, number>();
 
-/**
- * Lap length in metres of the 3D world, where cars are drawn at real size. It is shorter than
- * the real circuit (`lengthKm`), so gaps that must look right on screen (how close cars follow,
- * grid spacing) are expressed against this length, not the real one.
- */
-export function worldTrackLengthM(circuit: CircuitDefinition): number {
-  const cached = worldLengthCache.get(circuit);
-  if (cached) return cached;
+function rawControlLoopLength(circuit: CircuitDefinition): number {
   const pts = circuit.controlPoints.length >= 16 ? circuit.controlPoints : (circuit.sampledPoints ?? []);
   let len = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -246,7 +243,39 @@ export function worldTrackLengthM(circuit: CircuitDefinition): number {
     const b = pts[(i + 1) % pts.length];
     len += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
   }
-  const metres = len > 0 ? len * WORLD_TRACK_SCALE : circuit.lengthKm * 1000;
+  return len;
+}
+
+/**
+ * Per-circuit control-point -> world-metre scale so procedural circuits match CAR_SCALE (0.76)
+ * instead of packing 20 cars into a 3× compressed loop. Singapore stays locked to 7.4 so its
+ * fitted Marina Bay scenery GLB remains aligned to the millimetre.
+ */
+export function circuitWorldScale(circuit: CircuitDefinition): number {
+  const cached = worldScaleCache.get(circuit);
+  if (cached) return cached;
+  let scale = WORLD_TRACK_SCALE;
+  if (circuit.id !== 'singapore') {
+    const rawLen = rawControlLoopLength(circuit);
+    if (rawLen > 0) {
+      scale = Math.min(
+        15.5,
+        Math.max(WORLD_TRACK_SCALE, (circuit.lengthKm * 1000 * TARGET_CIRCUIT_WORLD_RATIO) / rawLen)
+      );
+    }
+  }
+  worldScaleCache.set(circuit, scale);
+  return scale;
+}
+
+/**
+ * Lap length in metres of the 3D world, where cars are drawn at 0.76× scale.
+ */
+export function worldTrackLengthM(circuit: CircuitDefinition): number {
+  const cached = worldLengthCache.get(circuit);
+  if (cached) return cached;
+  const len = rawControlLoopLength(circuit);
+  const metres = len > 0 ? len * circuitWorldScale(circuit) : circuit.lengthKm * 1000;
   worldLengthCache.set(circuit, metres);
   return metres;
 }

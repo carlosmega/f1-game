@@ -87,7 +87,7 @@ export function TrackScene3D({
           flat={withComposer}
           frameloop={paused ? 'demand' : 'always'}
           dpr={dpr}
-          camera={{ position: [0, 32, 48], fov: 45, near: 0.5, far: 3600 }}
+          camera={{ position: [0, 32, 48], fov: 45, near: 0.5, far: 6400 }}
           gl={{
             // With post-processing, MSAA happens on the composer's buffers and tone mapping moves
             // to the end of the effect chain, so the renderer itself outputs linear HDR.

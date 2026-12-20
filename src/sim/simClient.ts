@@ -78,6 +78,14 @@ export class SimWorkerClient {
     return this.interpolator.lapProgressOf(driverId);
   }
 
+  /**
+   * Smooth simulated lateral offset (world metres from centreline, +right) for the current frame.
+   */
+  renderLane(driverId: string): number | undefined {
+    this.interpolator.advance(performance.now());
+    return this.interpolator.laneOf(driverId);
+  }
+
   private post(msg: SimInbound): void {
     this.simWorker.postMessage(msg);
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CIRCUITS } from '../../../domain/circuits/circuits';
+import { CIRCUITS, WORLD_TRACK_SCALE, circuitWorldScale } from '../../../domain/circuits/circuits';
 import { solveOptimalRacingLine } from '../geometry/racingLine';
 import { sampleRacingLineColor } from '../geometry/trackGeometry';
 import { buildHighResTrackSamples } from '../geometry/trackSamples';
@@ -11,7 +11,8 @@ describe('F1 optimal minimum-curvature racing line solver', () => {
     (_id, circuit) => {
       const samples = buildHighResTrackSamples(circuit);
       const isStreet = Boolean(getCircuitVisualTheme(circuit.id).isStreetCircuit);
-      const sol = solveOptimalRacingLine(samples, { isStreet });
+      const scaleRatio = circuitWorldScale(circuit) / WORLD_TRACK_SCALE;
+      const sol = solveOptimalRacingLine(samples, { isStreet, scaleRatio });
 
       // Must substantially flatten corner curvature compared to the centerline (faster cornering speed)
       expect(sol.curvatureReductionPct).toBeGreaterThan(25);
@@ -37,7 +38,7 @@ describe('F1 optimal minimum-curvature racing line solver', () => {
       let verifiedOutsideInsideCorner = false;
       for (let i = 0; i < n; i++) {
         const k = samples[i].signedCurvature;
-        if (Math.abs(k) < 0.02) continue;
+        if (Math.abs(k) * scaleRatio < 0.02) continue;
         const prevK = Math.abs(samples[(i - 1 + n) % n].signedCurvature);
         const nextK = Math.abs(samples[(i + 1) % n].signedCurvature);
         if (Math.abs(k) < prevK || Math.abs(k) < nextK) continue;

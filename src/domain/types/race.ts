@@ -83,6 +83,12 @@ export interface CarState {
    * acceleration so pace changes and car-following never jump from one tick to the next.
    */
   longSpeed?: number;
+  /** Authoritative simulated lateral position on track (world m from centreline, +right). */
+  simLane?: number;
+  /** Simulated lateral velocity (world m/s, +right). */
+  simLatVel?: number;
+  /** Committed avoidance/passing side in the 2D simulator (-1 left, +1 right). */
+  simSide?: -1 | 1;
   /** Standing start: seconds from lights out until this car moves. */
   reactionSec?: number;
   /** Standing start: launch quality (1 = clean, < 0.8 = wheelspin). */

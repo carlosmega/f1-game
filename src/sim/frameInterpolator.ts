@@ -6,6 +6,7 @@ interface BufferedFrame {
   /** Wall-clock arrival (ms). */
   arrival: number;
   progress: Map<string, number>;
+  lane: Map<string, number>;
 }
 
 const TICK_S = TICK_MS / 1000;
@@ -14,6 +15,8 @@ const DELAY_TICKS = 2;
 const MAX_FRAMES = 10;
 /** A per-tick jump larger than this (in laps) is a teleport, not motion: don't blend it. */
 const TELEPORT_LAPS = 0.2;
+/** A per-tick lateral jump larger than this (in metres) is a teleport, not motion. */
+const TELEPORT_LANE_M = 6.0;
 
 /** Tangent at a knot between two segment slopes; zero at a turning point (no overshoot). */
 function monotoneTangent(s0: number, s1: number): number {
@@ -41,7 +44,13 @@ export class FrameInterpolator {
 
   push(frame: RaceFrame, nowMs: number): void {
     const progress = new Map<string, number>();
-    for (const car of frame.cars) progress.set(car.driverId, car.totalProgress);
+    const lane = new Map<string, number>();
+    for (const car of frame.cars) {
+      progress.set(car.driverId, car.totalProgress);
+      if (car.simLane !== undefined && Number.isFinite(car.simLane)) {
+        lane.set(car.driverId, car.simLane);
+      }
+    }
 
     const last = this.frames[this.frames.length - 1];
     if (last) {
@@ -53,13 +62,14 @@ export class FrameInterpolator {
       } else if (dt < 1e-9) {
         // Same sim instant (paused, or a snapshot triggered by a command): refresh in place.
         last.progress = progress;
+        last.lane = lane;
         return;
       } else {
         this.rate = Math.min(64, Math.max(0.05, dt / TICK_S));
       }
     }
 
-    this.frames.push({ t: frame.elapsedTime, arrival: nowMs, progress });
+    this.frames.push({ t: frame.elapsedTime, arrival: nowMs, progress, lane });
     if (this.frames.length > MAX_FRAMES) this.frames.shift();
   }
 
@@ -90,8 +100,11 @@ export class FrameInterpolator {
     this.renderT = Math.min(latest.t, Math.max(this.frames[0].t, this.renderT));
   }
 
-  /** Interpolated total race progress (laps, can be negative on the grid). */
-  totalProgressOf(driverId: string): number | undefined {
+  private sampleMonotone(
+    driverId: string,
+    getMap: (f: BufferedFrame) => Map<string, number>,
+    teleportLim: number
+  ): number | undefined {
     const frames = this.frames;
     const n = frames.length;
     if (n === 0) return undefined;
@@ -100,27 +113,26 @@ export class FrameInterpolator {
     let hi = n - 1;
     while (hi > 0 && frames[hi - 1].t >= t) hi--;
     const b = frames[hi];
-    const pb = b.progress.get(driverId);
+    const pb = getMap(b).get(driverId);
     if (pb === undefined || hi === 0 || t >= b.t) return pb;
 
     const a = frames[hi - 1];
-    const pa = a.progress.get(driverId);
-    if (pa === undefined || Math.abs(pb - pa) > TELEPORT_LAPS) return pb;
+    const pa = getMap(a).get(driverId);
+    if (pa === undefined || Math.abs(pb - pa) > teleportLim) return pb;
     const h = b.t - a.t;
     const u = Math.min(1, Math.max(0, (t - a.t) / h));
 
     // Cubic Hermite with monotone (Fritsch–Carlson) tangents from the neighbouring frames:
-    // speed is continuous across ticks instead of changing in 20 Hz steps, and the curve
-    // never overshoots, so a car never moves backwards between two frames.
+    // velocity is continuous across ticks and never overshoots.
     const slope = (pb - pa) / h;
     const before = hi >= 2 ? frames[hi - 2] : null;
     const after = hi + 1 < n ? frames[hi + 1] : null;
-    const p0 = before?.progress.get(driverId);
-    const p3 = after?.progress.get(driverId);
+    const p0 = before ? getMap(before).get(driverId) : undefined;
+    const p3 = after ? getMap(after).get(driverId) : undefined;
     const slopePrev =
-      before && p0 !== undefined && Math.abs(pa - p0) <= TELEPORT_LAPS ? (pa - p0) / (a.t - before.t) : slope;
+      before && p0 !== undefined && Math.abs(pa - p0) <= teleportLim ? (pa - p0) / (a.t - before.t) : slope;
     const slopeNext =
-      after && p3 !== undefined && Math.abs(p3 - pb) <= TELEPORT_LAPS ? (p3 - pb) / (after.t - b.t) : slope;
+      after && p3 !== undefined && Math.abs(p3 - pb) <= teleportLim ? (p3 - pb) / (after.t - b.t) : slope;
     const ma = monotoneTangent(slopePrev, slope);
     const mb = monotoneTangent(slope, slopeNext);
     const u2 = u * u;
@@ -131,6 +143,16 @@ export class FrameInterpolator {
       (-2 * u3 + 3 * u2) * pb +
       (u3 - u2) * h * mb
     );
+  }
+
+  /** Interpolated total race progress (laps, can be negative on the grid). */
+  totalProgressOf(driverId: string): number | undefined {
+    return this.sampleMonotone(driverId, (f) => f.progress, TELEPORT_LAPS);
+  }
+
+  /** Interpolated simulated lateral offset (world metres from centreline, +right). */
+  laneOf(driverId: string): number | undefined {
+    return this.sampleMonotone(driverId, (f) => f.lane, TELEPORT_LANE_M);
   }
 
   /** Interpolated lap progress in [0, 1). */

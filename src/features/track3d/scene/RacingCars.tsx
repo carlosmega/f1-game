@@ -14,10 +14,13 @@ import { isSoftwareWebGL } from '../webgl';
 import { CAR_SCALE } from '../constants';
 import { SilentPropBoundary } from './boundaries';
 import { evaluateDnfRecovery, evaluateIncidentPose, stepTrajectoryHeading } from '../geometry/carKinematics';
+import { clearMotionTrail, createMotionTrail, pushTrail, trailReference, type MotionTrail } from '../geometry/motionTrail';
 import {
   buildSubGeometry,
   classifyWheelTriangles,
-  computeFrontWheelSteerAngles,
+  splitAckermann,
+  steerAngleFromMotion,
+  WHEELBASE_MODEL_M,
   emptyWheelBoxes,
   isWheelMaterialName,
   WHEEL_CORNERS,
@@ -25,7 +28,7 @@ import {
   wheelSpinStep,
 } from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
-import { CarLayout, START_MERGE_M } from '../geometry/carLayout';
+import { CarLayout, START_MERGE_M, smoothTotalProgress } from '../geometry/carLayout';
 import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
@@ -44,6 +47,8 @@ import { carAudioFeed, carAudioMeta } from './carAudioFeed';
 
 /** Tyre radius in car-model space (sidewalls span y ≈ 0 to 0.68). */
 const WHEEL_RADIUS_MODEL = 0.34;
+/** How quickly the drawn front wheels settle on a new steering angle (1/s). */
+const STEER_EASE_RATE = 6;
 
 /** Tyre contact points in car-model space (RB22: wheels at x ±0.78, axles at z ±1.95). */
 const WHEELS: ReadonlyArray<readonly [string, number, number, number]> = [
@@ -384,6 +389,11 @@ export function RacingCarsRB22Instanced({
   const bodyMapRef = useRef(new Map<string, BodySpringState>());
   /** Last drawn position and heading per car, to measure the motion actually shown. */
   const drawnMapRef = useRef(new Map<string, { x: number; z: number; heading: number; poseHeading: number }>());
+  /** Positions over the last sim tick, to read each car's direction of travel without tick ripple. */
+  const trailMapRef = useRef(new Map<string, MotionTrail>());
+  const trailRef = useMemo(() => ({ x: 0, z: 0, poseHeading: 0, heading: 0 }), []);
+  /** Smoothed front-wheel steering angle per car (rad). */
+  const steerMapRef = useRef(new Map<string, number>());
   const selectedPosRef = useRef<{ x: number; z: number; valid: boolean }>({ x: 0, z: 0, valid: false });
   const joltSeenRef = useRef(new Map<string, number>());
   const yawMapRef = useRef(new Map<string, number>());
@@ -578,6 +588,8 @@ export function RacingCarsRB22Instanced({
       wheelSpinMapRef.current.clear();
       for (const b of bodyMapRef.current.values()) resetBodySpring(b);
       drawnMapRef.current.clear();
+      trailMapRef.current.clear();
+      steerMapRef.current.clear();
       carAudioFeed.clear();
       lockupMarkRef.current.clear();
       skids.clear();
@@ -675,7 +687,10 @@ export function RacingCarsRB22Instanced({
       if (smoothProg < 0) smoothProg += 1;
       const pose = sampleHighResPose(samples, smoothProg);
       const actualLane = actualLanes[i];
-      const merge = Math.min(1, Math.max(0, (car.totalProgress * trackLength) / START_MERGE_M));
+      const merge = Math.min(
+        1,
+        Math.max(0, (smoothTotalProgress(car, rawProgs[i]) * trackLength) / START_MERGE_M)
+      );
       const mergeEase = merge * merge * (3 - 2 * merge);
 
       const prevSpd = prevSpeedMapRef.current.get(car.driverId) ?? car.speedKmh;
@@ -699,8 +714,16 @@ export function RacingCarsRB22Instanced({
       const cz = pose.z + pose.rz * renderLane;
 
       const drawn = drawnMapRef.current.get(car.driverId);
-      const dxDrawn = drawn ? cx - drawn.x : undefined;
-      const dzDrawn = drawn ? cz - drawn.z : undefined;
+      // Direction of travel measured across one sim tick, not one frame (see motionTrail.ts).
+      let trail = trailMapRef.current.get(car.driverId);
+      if (!trail) {
+        trail = createMotionTrail();
+        trailMapRef.current.set(car.driverId, trail);
+      }
+      if (drawn && Math.hypot(cx - drawn.x, cz - drawn.z) > 40) clearMotionTrail(trail);
+      const hasTrail = activeSpeed > 0 && trailReference(trail, clampedDt, trailRef);
+      const dxDrawn = hasTrail ? cx - trailRef.x : undefined;
+      const dzDrawn = hasTrail ? cz - trailRef.z : undefined;
       // Align car nose to actual 3D displacement vector while smoothing only track-relative yaw
       // (eliminates hairpin heading lag and double-counting with racingLineSlope).
       const arcScale = Math.max(0.45, Math.min(1.55, 1 - renderLane * pose.signedCurvature));
@@ -708,7 +731,7 @@ export function RacingCarsRB22Instanced({
       const lineTangentYaw = -Math.atan2(lineSlope, arcScale);
       const headingStep = stepTrajectoryHeading({
         poseHeading: pose.heading,
-        prevPoseHeading: drawn?.poseHeading,
+        prevPoseHeading: hasTrail ? trailRef.poseHeading : undefined,
         signedCurvature: pose.signedCurvature,
         lineTangentYaw,
         devSteerYaw: steerYaws[i],
@@ -728,6 +751,7 @@ export function RacingCarsRB22Instanced({
       yawMapRef.current.set(car.driverId, carHeading);
       relYawMapRef.current.set(car.driverId, headingStep.relYaw);
       renderHeadingRad.set(car.driverId, carHeading);
+      if (activeSpeed > 0) pushTrail(trail, cx, cz, pose.heading, carHeading);
 
       // Sprung chassis driven by the motion actually drawn (as in slop-newyork's traffic):
       // speed change → squat/dive, speed × nose turn rate → lean, impacts → a jolt.
@@ -767,11 +791,27 @@ export function RacingCarsRB22Instanced({
       audio.longAccel = state.status === 'RACING' && !car.dnf ? longAccel : 0;
       audio.active = !car.dnf;
       const racingNow = state.status === 'RACING' && !car.dnf;
-      const wheelCurvScale = Math.max(1, worldPerReal / 0.48);
-      const rivalSteer = computeFrontWheelSteerAngles(
-        racingNow ? pose.signedCurvature * wheelCurvScale : 0,
-        racingNow ? steerYaws[i] : 0
-      );
+      // Front wheels follow the arc the car is actually drawn on, eased so they never flicker.
+      let steerAngle = steerMapRef.current.get(car.driverId) ?? 0;
+      if (activeSpeed > 0) {
+        let steerTarget: number | null = 0;
+        if (racingNow && !incOverlay.isSpinning && hasTrail) {
+          const dYawSteer = Math.atan2(
+            Math.sin(carHeading - trailRef.heading),
+            Math.cos(carHeading - trailRef.heading)
+          );
+          steerTarget = steerAngleFromMotion(
+            dYawSteer,
+            Math.hypot(cx - trailRef.x, cz - trailRef.z),
+            WHEELBASE_MODEL_M * CAR_SCALE
+          );
+        }
+        if (steerTarget !== null) {
+          steerAngle += (steerTarget - steerAngle) * (1 - Math.exp(-clampedDt * STEER_EASE_RATE));
+        }
+        steerMapRef.current.set(car.driverId, steerAngle);
+      }
+      const rivalSteer = splitAckermann(steerAngle);
       const bodyLive = state.status === 'RACING' && !car.dnf && !incOverlay.isSpinning;
       let latAccel = 0;
       if (drawn && bodyLive) {
@@ -952,16 +992,9 @@ export function RacingCarsRB22Instanced({
         heroGroupRef.current.quaternion.copy(quat);
         heroGroupRef.current.scale.setScalar(visScale);
 
-        const targetWheels = computeFrontWheelSteerAngles(
-          state.status === 'RACING' && !car.dnf ? pose.signedCurvature * wheelCurvScale : 0,
-          state.status === 'RACING' && !car.dnf ? steerYaws[i] : 0
-        );
         heroSteerAnglesRef.current.spin = spinAngle;
-        const steerSmooth = 1 - Math.exp(-clampedDt * 14);
-        heroSteerAnglesRef.current.flAngle +=
-          (targetWheels.flAngle - heroSteerAnglesRef.current.flAngle) * steerSmooth;
-        heroSteerAnglesRef.current.frAngle +=
-          (targetWheels.frAngle - heroSteerAnglesRef.current.frAngle) * steerSmooth;
+        heroSteerAnglesRef.current.flAngle = rivalSteer.flAngle;
+        heroSteerAnglesRef.current.frAngle = rivalSteer.frAngle;
       }
 
       if (useHeroMesh) continue;

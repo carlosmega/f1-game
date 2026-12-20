@@ -130,6 +130,11 @@ export interface TrajectoryHeadingOutput {
  * Aligns the drawn car's nose to its actual 3D displacement vector while smoothing only the
  * track-relative yaw (`relYaw`), so tight hairpins never lag behind world `poseHeading`.
  */
+/** How quickly the nose settles on the direction of travel (1/s). */
+const REL_YAW_FOLLOW_RATE = 26;
+/** Fastest the nose may turn relative to the track outside a spin (rad/s, about 69°/s). */
+const MAX_REL_YAW_RATE = 1.2;
+
 export function stepTrajectoryHeading(input: TrajectoryHeadingInput): TrajectoryHeadingOutput {
   const {
     poseHeading,
@@ -185,9 +190,17 @@ export function stepTrajectoryHeading(input: TrajectoryHeadingInput): Trajectory
     targetRel = fallbackRel + (velRel - fallbackRel) * velWeight;
   }
 
-  const relDamp = 1 - Math.exp(-dt * 55 * Math.max(1, Math.min(3.0, simSpeed * 0.85)));
-  const relYaw =
-    prevRelYaw === undefined ? targetRel : prevRelYaw + (targetRel - prevRelYaw) * relDamp;
+  const timeScale = Math.max(1, Math.min(3.0, simSpeed * 0.85));
+  const relDamp = 1 - Math.exp(-dt * REL_YAW_FOLLOW_RATE * timeScale);
+  let relYaw = targetRel;
+  if (prevRelYaw !== undefined) {
+    // A racing car cannot swing its nose faster than this relative to the road; the cap stops
+    // small sideways corrections next to a rival from showing up as a shaking nose.
+    // Uses the real frame time (not the 50 ms clamp) so slow devices are not held back further.
+    const maxStep = MAX_REL_YAW_RATE * Math.max(0.001, Math.min(0.25, dtSec)) * timeScale;
+    const step = (targetRel - prevRelYaw) * relDamp;
+    relYaw = prevRelYaw + Math.max(-maxStep, Math.min(maxStep, step));
+  }
 
   return {
     carHeading: poseHeading + relYaw + incidentYawOffset,

@@ -9,6 +9,7 @@ import type { SimWorkerClient } from '../../../sim/simClient';
 import { isSoftwareWebGL } from '../webgl';
 import type { QualityProfile } from '../constants';
 import { SilentPropBoundary } from './boundaries';
+import { smoothTotalProgress } from '../geometry/carLayout';
 import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { buildTracksideCameras, selectTracksideCamera } from '../geometry/tracksideCameras';
@@ -160,7 +161,10 @@ export function BroadcastCameraAndAtmosphere({
     const pitEntryApron = isStreet ? 4.6 : 6.35;
     const pitLane = isStreet ? 5.18 : 7.85;
     const gridSide = selected.gridPosition % 2 === 1 ? -gridLane : gridLane;
-    const merge = Math.min(1, Math.max(0, (selected.totalProgress * trackLength) / 140));
+    const merge = Math.min(
+      1,
+      Math.max(0, (smoothTotalProgress(selected, rawProg) * trackLength) / 140)
+    );
     const mergeEase = merge * merge * (3 - 2 * merge);
     const liveRenderedLane = renderLaneMetres.get(selected.driverId);
     let desiredCarLane =

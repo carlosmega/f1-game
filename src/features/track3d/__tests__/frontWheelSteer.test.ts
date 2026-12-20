@@ -1,29 +1,33 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
-  computeFrontWheelSteerAngles,
   extractSteerableFrontWheels,
+  splitAckermann,
+  steerAngleFromMotion,
   wheelSpinStep,
 } from '../geometry/frontWheelSteer';
 
 describe('frontWheelSteer', () => {
-  it('computes bounded Ackermann steering angles with tighter inside wheel', () => {
-    // Turning left (negative signedCurvature in track convention -> positive Y rotation)
-    const left = computeFrontWheelSteerAngles(-0.015, 0.04);
-    expect(left.flAngle).toBeGreaterThan(0);
-    expect(left.frAngle).toBeGreaterThan(0);
+  it('steers the front wheels along the arc the car is actually drawn on', () => {
+    const wheelbase = 2.74;
+    // 1 m travelled while the nose turns left by 0.02 rad: a 50 m radius left-hander.
+    const left = steerAngleFromMotion(0.02, 1, wheelbase)!;
+    expect(left).toBeGreaterThan(0.05);
+    expect(left).toBeLessThan(0.12);
+    expect(steerAngleFromMotion(-0.02, 1, wheelbase)).toBeCloseTo(-left, 9);
+    // Straight ahead: wheels straight.
+    expect(steerAngleFromMotion(0, 1, wheelbase)).toBe(0);
+    // A hairpin stays inside the steering lock; a parked car keeps its last angle.
+    expect(Math.abs(steerAngleFromMotion(0.5, 0.4, wheelbase)!)).toBeLessThanOrEqual(0.3);
+    expect(steerAngleFromMotion(0.01, 0.001, wheelbase)).toBeNull();
+  });
+
+  it('turns the inside wheel a little tighter than the outside one', () => {
+    const left = splitAckermann(0.2);
     expect(left.flAngle).toBeGreaterThan(left.frAngle);
-
-    // Turning right (positive signedCurvature -> negative Y rotation)
-    const right = computeFrontWheelSteerAngles(0.015, -0.04);
-    expect(right.flAngle).toBeLessThan(0);
-    expect(right.frAngle).toBeLessThan(0);
+    const right = splitAckermann(-0.2);
     expect(Math.abs(right.frAngle)).toBeGreaterThan(Math.abs(right.flAngle));
-
-    // Extreme curvature stays safely clamped
-    const extreme = computeFrontWheelSteerAngles(0.2, -0.3);
-    expect(Math.abs(extreme.flAngle)).toBeLessThanOrEqual(0.37);
-    expect(Math.abs(extreme.frAngle)).toBeLessThanOrEqual(0.37);
+    expect(splitAckermann(0)).toEqual({ flAngle: 0, frAngle: 0 });
   });
 
   it('splits merged wheel geometry into steering front pivots and four spinning wheels, restoring on dispose', () => {

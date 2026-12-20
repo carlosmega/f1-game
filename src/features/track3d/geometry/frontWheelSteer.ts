@@ -214,21 +214,32 @@ export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFron
   };
 }
 
+/** Real F1 wheelbase (m); scale it by the drawn car scale before use. */
+export const WHEELBASE_MODEL_M = 3.6;
+const MAX_STEER_RAD = 0.3;
+/** Drawn a little larger than the true geometric angle so steering reads from a TV camera. */
+const STEER_VISUAL_GAIN = 1.6;
+
 /**
- * Computes realistic front-wheel Ackermann steering angles (rad) from track curvature
- * and lateral overtaking steering yaw. Positive angle turns wheels left (+Y rotation).
+ * Front-wheel angle that matches the motion actually drawn: a car that turns its nose by
+ * `dYawRad` while covering `movedM` is on an arc of curvature dYaw/moved, and its front
+ * wheels point along that arc (bicycle model: atan(wheelbase × curvature)).
+ *
+ * Driving the wheels from the drawn path keeps them in line with what the car is seen to do,
+ * instead of adding track curvature and a sideways-drift term on top of each other.
+ * Positive turns the wheels left (+Y rotation). Returns `null` when the car has barely moved
+ * (keep the previous angle).
  */
-export function computeFrontWheelSteerAngles(
-  signedCurvature: number,
-  steerYawOffset: number
-): { flAngle: number; frAngle: number } {
-  // signedCurvature > 0 turns right (-Y in Three.js), steerYawOffset already uses Three.js heading sign
-  const cornerSteer = -signedCurvature * 10.5;
-  const rawAngle = Math.max(-0.34, Math.min(0.34, cornerSteer + steerYawOffset * 1.45));
-  // Subtle Ackermann geometry: inner front wheel turns ~12% tighter than outer wheel
-  if (rawAngle > 0) {
-    // Turning left: FL is inside
-    return { flAngle: rawAngle * 1.06, frAngle: rawAngle * 0.94 };
-  }
-  return { flAngle: rawAngle * 0.94, frAngle: rawAngle * 1.06 };
+export function steerAngleFromMotion(dYawRad: number, movedM: number, wheelbaseM: number): number | null {
+  if (!(movedM > 0.03)) return null;
+  const angle = Math.atan((wheelbaseM * dYawRad) / movedM) * STEER_VISUAL_GAIN;
+  return Math.max(-MAX_STEER_RAD, Math.min(MAX_STEER_RAD, angle));
 }
+
+/** Subtle Ackermann split: the inside front wheel turns ~12% tighter than the outside one. */
+export function splitAckermann(angle: number): { flAngle: number; frAngle: number } {
+  return angle > 0
+    ? { flAngle: angle * 1.06, frAngle: angle * 0.94 }
+    : { flAngle: angle * 0.94, frAngle: angle * 1.06 };
+}
+

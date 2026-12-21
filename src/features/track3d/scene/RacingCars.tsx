@@ -16,15 +16,10 @@ import { SilentPropBoundary } from './boundaries';
 import { evaluateDnfRecovery, evaluateIncidentPose, stepTrajectoryHeading } from '../geometry/carKinematics';
 import { clearMotionTrail, createMotionTrail, pushTrail, trailReference, type MotionTrail } from '../geometry/motionTrail';
 import {
-  buildSubGeometry,
-  classifyWheelTriangles,
   splitAckermann,
   steerAngleFromMotion,
   WHEELBASE_MODEL_M,
-  emptyWheelBoxes,
   isWheelMaterialName,
-  WHEEL_CORNERS,
-  type WheelCorner,
   wheelSpinStep,
 } from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
@@ -42,6 +37,7 @@ import {
   stepBodySpring,
 } from '../geometry/carBodyDynamics';
 import { applyCarReflections } from './carReflections';
+import { createCarWheels, measureWheels, type WheelLayout } from './carWheels';
 import { createLiveryPaint, createLiveryTable, LIVERY_ATTRIBUTE, type LiveryTable } from '../../../shared/models/teamLivery';
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 import { createSkidMarks } from './skidMarks';
@@ -68,10 +64,6 @@ interface RB22LodMeshEntry {
   instArgs: [THREE.BufferGeometry, THREE.Material, number];
   worldMatrix: THREE.Matrix4;
   colorRole: 'paint' | 'accent' | 'led' | 'static';
-  /** A wheel split out so it can roll: geometry is centred on its axle (model space). */
-  wheel?: { corner: WheelCorner; center: THREE.Vector3 };
-  /** Geometry built here (not the GLB's own), to dispose with the entry. */
-  ownsGeometry?: boolean;
 }
 
 const initializedInstMeshes = new WeakSet<THREE.Object3D>();
@@ -109,6 +101,8 @@ interface CarModelGroup {
   key: string;
   near: RB22LodMeshEntry[];
   far: RB22LodMeshEntry[];
+  /** Where the shared wheels go on this model. */
+  wheels: WheelLayout | null;
 }
 
 /**
@@ -117,40 +111,24 @@ interface CarModelGroup {
  *   attribute) and the trim takes the team accent, for teams without a model of their own.
  * - `livery`: every material is kept as authored (real livery and sponsors); only the rear
  *   light is recoloured, and decals get a depth offset.
+ * The model's own wheels are left out: carWheels.ts draws round ones for every car.
  */
 function buildRB22Entries(
   scene: THREE.Object3D,
   maxAniso: number,
   keyPrefix: string,
   mode: 'tint' | 'livery' = 'tint',
-  rollingWheels = false,
   liveries: LiveryTable | null = null
 ): RB22LodMeshEntry[] {
   const tint = mode === 'tint' && liveries !== null;
   scene.updateMatrixWorld(true);
   const entries: RB22LodMeshEntry[] = [];
 
-  // Wheels that roll: sort every wheel mesh's triangles into the four corners first, so all
-  // parts of one wheel share the axle centre found across tyre, hub and disc together.
-  const wheelBoxes = emptyWheelBoxes();
-  const wheelSplits = new Map<THREE.Mesh, Record<WheelCorner | 'rest', number[]>>();
-  if (rollingWheels) {
-    scene.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-      const m = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-      if (!isWheelMaterialName(m?.name ?? '')) return;
-      wheelSplits.set(obj, classifyWheelTriangles(obj.geometry, obj.matrixWorld, wheelBoxes));
-    });
-  }
-  const wheelCenters = {} as Record<WheelCorner, THREE.Vector3>;
-  for (const k of WHEEL_CORNERS) {
-    if (!wheelBoxes[k].isEmpty()) wheelCenters[k] = wheelBoxes[k].getCenter(new THREE.Vector3());
-  }
-
   scene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
     const matName = origMat?.name ?? '';
+    if (isWheelMaterialName(matName)) return;
 
     let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
     let material: THREE.Material;
@@ -192,38 +170,6 @@ function buildRB22Entries(
       material = clonedMat;
     }
 
-    const split = wheelSplits.get(obj);
-    if (split) {
-      for (const k of WHEEL_CORNERS) {
-        const center = wheelCenters[k];
-        if (!center || split[k].length === 0) continue;
-        const subGeo = buildSubGeometry(obj.geometry, split[k], obj.matrixWorld, center);
-        entries.push({
-          key: `${keyPrefix}${obj.name}_${k}_${entries.length}`,
-          geometry: subGeo,
-          material,
-          instArgs: [subGeo, material, 20],
-          worldMatrix: new THREE.Matrix4(),
-          colorRole,
-          wheel: { corner: k, center },
-          ownsGeometry: true,
-        });
-      }
-      if (split.rest.length > 0) {
-        const rest = obj.geometry.clone();
-        rest.setIndex(split.rest);
-        entries.push({
-          key: `${keyPrefix}${obj.name}_rest_${entries.length}`,
-          geometry: rest,
-          material,
-          instArgs: [rest, material, 20],
-          worldMatrix: obj.matrixWorld.clone(),
-          colorRole,
-          ownsGeometry: true,
-        });
-      }
-      return;
-    }
     const geometry = colorRole === 'paint' ? withLiverySlots(obj.geometry) : obj.geometry;
     entries.push({
       key: `${keyPrefix}${obj.name}_${entries.length}`,
@@ -240,28 +186,24 @@ function buildRB22Entries(
 
 /** Frees what `buildRB22Entries` made itself; textures and shared buffers belong to the GLB. */
 function disposeEntries(entries: RB22LodMeshEntry[]): void {
-  for (const e of entries) {
-    e.material.dispose();
-    if (e.ownsGeometry) e.geometry.dispose();
-  }
+  for (const e of entries) e.material.dispose();
 }
 
 function getCachedRB22Entries(
   scene: THREE.Object3D,
   maxAniso: number,
   keyPrefix: string,
-  mode: 'livery',
-  rollingWheels = false
+  mode: 'livery'
 ): RB22LodMeshEntry[] {
   let byKey = rb22EntriesCache.get(scene);
   if (!byKey) {
     byKey = new Map();
     rb22EntriesCache.set(scene, byKey);
   }
-  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}:${rollingWheels ? 1 : 0}`;
+  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}`;
   let entries = byKey.get(cacheKey);
   if (!entries) {
-    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode, rollingWheels);
+    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode);
     byKey.set(cacheKey, entries);
   }
   return entries;
@@ -324,11 +266,11 @@ export function RacingCarsRB22Instanced({
   const liveries = useMemo(() => createLiveryTable(roster.teams, roster.drivers), [roster]);
   useEffect(() => () => liveries.dispose(), [liveries]);
   const lodEntries = useMemo(
-    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', true, liveries) : []),
+    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', liveries) : []),
     [lodGltf, maxAniso, liveries]
   );
   const farEntries = useMemo(
-    () => buildRB22Entries(farGltf.scene, maxAniso, 'far_', 'tint', false, liveries),
+    () => buildRB22Entries(farGltf.scene, maxAniso, 'far_', 'tint', liveries),
     [farGltf.scene, maxAniso, liveries]
   );
   useEffect(() => () => disposeEntries(lodEntries), [lodEntries]);
@@ -336,7 +278,7 @@ export function RacingCarsRB22Instanced({
 
   // Red Bull rivals keep the RB22's own livery instead of a flat team tint.
   const lodLiveryEntries = useMemo(
-    () => (lodGltf ? getCachedRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery', true) : []),
+    () => (lodGltf ? getCachedRB22Entries(lodGltf.scene, maxAniso, 'rbnear_', 'livery') : []),
     [lodGltf, maxAniso]
   );
   const farLiveryEntries = useMemo(
@@ -352,21 +294,26 @@ export function RacingCarsRB22Instanced({
       if (!loaded?.far) continue;
       list.push({
         key: teamId,
-        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery', true) : [],
+        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery') : [],
         far: getCachedRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
+        wheels: measureWheels(loaded.far.scene),
       });
     }
     return list;
   }, [teamModels, maxAniso]);
 
+  const rb22Wheels = useMemo(() => measureWheels(farGltf.scene), [farGltf.scene]);
+  const wheels = useMemo(() => createCarWheels(maxAniso, effectiveShadows), [maxAniso, effectiveShadows]);
+  useEffect(() => () => wheels.dispose(), [wheels]);
+
   /** Group 0 is the team-tinted RB22 (fallback for every team); group 1 is Red Bull's livery. */
   const groups = useMemo<CarModelGroup[]>(
     () => [
-      { key: 'rb22', near: lodEntries, far: farEntries },
-      { key: 'redbull', near: lodLiveryEntries, far: farLiveryEntries },
+      { key: 'rb22', near: lodEntries, far: farEntries, wheels: rb22Wheels },
+      { key: 'redbull', near: lodLiveryEntries, far: farLiveryEntries, wheels: rb22Wheels },
       ...teamGroups,
     ],
-    [lodEntries, farEntries, lodLiveryEntries, farLiveryEntries, teamGroups]
+    [lodEntries, farEntries, lodLiveryEntries, farLiveryEntries, teamGroups, rb22Wheels]
   );
   const groupIndexByTeam = useMemo(() => {
     const m = new Map<string, number>();
@@ -474,8 +421,6 @@ export function RacingCarsRB22Instanced({
     return m;
   }, []);
   const posVec = useMemo(() => new THREE.Vector3(), []);
-  const wheelEuler = useMemo(() => new THREE.Euler(), []);
-  const wheelMat = useMemo(() => new THREE.Matrix4(), []);
   const flareVec = useMemo(() => new THREE.Vector3(), []);
   // HDR colours (above 1) so the bloom pass picks the glow up.
   const flareRed = useMemo(() => new THREE.Color(3.4, 0.22, 0.12), []);
@@ -623,6 +568,7 @@ export function RacingCarsRB22Instanced({
     const state = simClient.latestFrame;
     if (!state || !shadowsRef.current || samples.length === 0) return;
     applyCarReflections(carMaterials, scene.environment, state.trackWetness / 100);
+    wheels.begin(scene.environment, state.trackWetness / 100);
     if (helmetsRef.current && visorsRef.current) {
       riderMaterials[0] = helmetsRef.current.material as THREE.Material;
       riderMaterials[1] = visorsRef.current.material as THREE.Material;
@@ -1066,7 +1012,26 @@ export function RacingCarsRB22Instanced({
         heroSteerAnglesRef.current.frAngle = rivalSteer.frAngle;
       }
 
-      if (useHeroMesh) continue;
+      const gi = groupIndexByTeam.get(car.teamId) ?? 0;
+      const group = groups[gi];
+      const drawWheels = (detail: 'near' | 'far', ownRim: boolean) => {
+        if (!group.wheels) return;
+        wheels.add({
+          ground: groundMat,
+          layout: group.wheels,
+          spin: spinAngle,
+          flAngle: rivalSteer.flAngle,
+          frAngle: rivalSteer.frAngle,
+          compound: car.compound,
+          speedKmh: car.speedKmh,
+          detail,
+          ownRim,
+        });
+      };
+      if (useHeroMesh) {
+        drawWheels('near', true);
+        continue;
+      }
 
       const dx = cx - camPos.x;
       const dy = cy - camPos.y;
@@ -1098,8 +1063,6 @@ export function RacingCarsRB22Instanced({
 
       // 3. Rival chassis: near LOD (55K tris) close to camera, far LOD (21K tris) beyond farLodDistance
       // Own model when loaded, else the RB22 in team colours (group 0).
-      const gi = groupIndexByTeam.get(car.teamId) ?? 0;
-      const group = groups[gi];
       const groupMeshes = groupRefs.current.get(group.key);
       if (!groupMeshes) continue;
       const farDist = Math.sqrt(farSq);
@@ -1119,6 +1082,7 @@ export function RacingCarsRB22Instanced({
               : distSq > toFarSq;
       }
       lodFarMapRef.current.set(car.driverId, useFar);
+      drawWheels(useFar ? 'far' : 'near', false);
       const entries = useFar ? group.far : group.near;
       const refs = useFar ? groupMeshes.far : groupMeshes.near;
       const slot = useFar ? farCounts[gi]++ : nearCounts[gi]++;
@@ -1127,20 +1091,7 @@ export function RacingCarsRB22Instanced({
         const inst = refs[m];
         if (!inst) continue;
         const entry = entries[m];
-        if (entry.wheel) {
-          // Roll about the axle; front wheels also steer about the kingpin.
-          const front = entry.wheel.corner === 'fl' || entry.wheel.corner === 'fr';
-          wheelEuler.set(
-            spinAngle,
-            front ? (entry.wheel.corner === 'fl' ? rivalSteer.flAngle : rivalSteer.frAngle) : 0,
-            0,
-            'YXZ'
-          );
-          wheelMat.makeRotationFromEuler(wheelEuler).setPosition(entry.wheel.center);
-          finalMat.multiplyMatrices(groundMat, wheelMat);
-        } else {
-          finalMat.multiplyMatrices(carMat, entry.worldMatrix);
-        }
+        finalMat.multiplyMatrices(carMat, entry.worldMatrix);
         inst.setMatrixAt(slot, finalMat);
 
         if (entry.colorRole === 'paint') {
@@ -1160,6 +1111,7 @@ export function RacingCarsRB22Instanced({
     }
 
     flares.commit(flareCount);
+    wheels.commit();
     shadowsRef.current.instanceMatrix.needsUpdate = true;
     if (helmetsRef.current) {
       helmetsRef.current.count = riderCount;
@@ -1253,6 +1205,11 @@ export function RacingCarsRB22Instanced({
         <sphereGeometry args={[0.145, 12, 8, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
         <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} />
       </instancedMesh>
+
+      {/* Round, lettered wheels for all 20 cars */}
+      <group userData={{ cleanSkip: true }}>
+        <primitive object={wheels.group} />
+      </group>
 
       {/* Rival cars: one set of instanced meshes per model group (near LOD close to the camera, far LOD beyond) */}
       {groups.map((group) => (

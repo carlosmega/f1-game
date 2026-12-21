@@ -265,7 +265,7 @@ function RB22PaintedCarModel({
       }
     });
 
-    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned) : null;
+    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned, true) : null;
     frontWheelsRef.current = wheels;
     glossRef.current = disposedMats;
 
@@ -393,7 +393,7 @@ function TeamCarModel({
       disposedMats.push(mat);
     });
 
-    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned) : null;
+    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned, true) : null;
     frontWheelsRef.current = wheels;
     glossRef.current = disposedMats;
 

@@ -8,7 +8,8 @@ export interface SteerableFrontWheels {
   dispose: () => void;
 }
 
-const WHEEL_MAT_PATTERN = /sidewall|wheel_hub|discs|tyre|tire|rim/i;
+const TYRE_MAT_PATTERN = /sidewall|tread|tyre|tire/i;
+const WHEEL_MAT_PATTERN = /sidewall|tread|wheel_hub|discs|tyre|tire|rim/i;
 
 function buildSubGeometry(
   src: THREE.BufferGeometry,
@@ -60,6 +61,11 @@ export const WHEEL_CORNERS: readonly WheelCorner[] = ['fl', 'fr', 'rl', 'rr'];
 
 export function isWheelMaterialName(name: string): boolean {
   return WHEEL_MAT_PATTERN.test(name);
+}
+
+/** The rubber alone: sidewalls and tread, whatever each model calls them. */
+export function isTyreMaterialName(name: string): boolean {
+  return TYRE_MAT_PATTERN.test(name);
 }
 
 /**
@@ -135,9 +141,10 @@ export function wheelSpinStep(distance: number, radius: number, speedNorm = 0): 
 /**
  * Splits merged wheel meshes (tyres, hubs, brake discs) of a cloned hero F1 GLB into the
  * four wheels. Front wheels hang from kingpin pivots that steer; every wheel has a spin
- * group that rolls about its axle.
+ * group that rolls about its axle. With `dropTyres` the rubber is left out: on track the shared
+ * wheels in carWheels.ts draw it.
  */
-export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFrontWheels | null {
+export function extractSteerableFrontWheels(root: THREE.Object3D, dropTyres = false): SteerableFrontWheels | null {
   root.updateMatrixWorld(true);
   const rootInv = root.matrixWorld.clone().invert();
   const boxes = emptyWheelBoxes();
@@ -145,6 +152,7 @@ export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFron
     mesh: THREE.Mesh;
     toRoot: THREE.Matrix4;
     tris: Record<WheelCorner | 'rest', number[]>;
+    isTyre: boolean;
   }> = [];
 
   root.traverse((obj) => {
@@ -156,7 +164,9 @@ export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFron
     if (!geom.getAttribute('position')) return;
     const toRoot = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
     const tris = classifyWheelTriangles(geom, toRoot, boxes);
-    if (WHEEL_CORNERS.some((k) => tris[k].length > 0)) candidates.push({ mesh: obj, toRoot, tris });
+    if (WHEEL_CORNERS.some((k) => tris[k].length > 0)) {
+      candidates.push({ mesh: obj, toRoot, tris, isTyre: isTyreMaterialName(matName) });
+    }
   });
 
   if (candidates.length === 0 || boxes.fl.isEmpty() || boxes.fr.isEmpty()) {
@@ -193,7 +203,7 @@ export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFron
     const srcGeom = cand.mesh.geometry as THREE.BufferGeometry;
     originalGeoms.set(cand.mesh, srcGeom);
     for (const k of WHEEL_CORNERS) {
-      if (cand.tris[k].length === 0 || !spins[k]) continue;
+      if (cand.tris[k].length === 0 || !spins[k] || (dropTyres && cand.isTyre)) continue;
       const g = buildSubGeometry(srcGeom, cand.tris[k], cand.toRoot, centers[k]);
       createdGeoms.push(g);
       const m = new THREE.Mesh(g, cand.mesh.material);

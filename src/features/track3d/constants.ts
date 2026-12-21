@@ -51,7 +51,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     treeDensity: 1,
   },
   STANDARD: {
-    dpr: [1, 1.5],
+    dpr: [1, 2],
     shadows: true,
     shadowMapSize: 1024,
     shadowExtent: 44,
@@ -61,7 +61,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     treeDensity: 0.7,
   },
   SAVER: {
-    dpr: [1, 1.25],
+    dpr: [1, 1.5],
     shadows: false,
     shadowMapSize: 512,
     shadowExtent: 44,

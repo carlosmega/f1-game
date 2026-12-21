@@ -48,7 +48,7 @@ import { carAudioFeed, carAudioMeta } from './carAudioFeed';
 /** Tyre radius in car-model space (sidewalls span y ≈ 0 to 0.68). */
 const WHEEL_RADIUS_MODEL = 0.34;
 /** How quickly the drawn front wheels settle on a new steering angle (1/s). */
-const STEER_EASE_RATE = 6;
+const STEER_EASE_RATE = 5;
 
 /** Tyre contact points in car-model space (RB22: wheels at x ±0.78, axles at z ±1.95). */
 const WHEELS: ReadonlyArray<readonly [string, number, number, number]> = [
@@ -404,7 +404,21 @@ export function RacingCarsRB22Instanced({
   const incidentBurstRef = useRef(new Map<string, number>());
   const sparkCooldownRef = useRef(new Map<string, number>());
   const lockupCooldownRef = useRef(new Map<string, number>());
-  const heroSteerAnglesRef = useRef({ flAngle: 0, frAngle: 0, spin: 0 });
+  const heroSteerAnglesRef = useRef<{
+    flAngle: number;
+    frAngle: number;
+    spin: number;
+    groundFix: THREE.Matrix4 | null;
+  }>({ flAngle: 0, frAngle: 0, spin: 0, groundFix: null });
+  const heroGroundFix = useMemo(() => new THREE.Matrix4(), []);
+  /** Road-plane pose of the car (no body pitch/roll): the wheels live here. */
+  const groundMat = useMemo(() => new THREE.Matrix4(), []);
+  const groundQuat = useMemo(() => new THREE.Quaternion(), []);
+  const groundEuler = useMemo(() => new THREE.Euler(), []);
+  const fixQuat = useMemo(() => new THREE.Quaternion(), []);
+  const fixPos = useMemo(() => new THREE.Vector3(), []);
+  const unitScale = useMemo(() => new THREE.Vector3(1, 1, 1), []);
+  const fixTmp = useMemo(() => new THREE.Matrix4(), []);
   /** Accumulated wheel roll angle per car (rad). */
   const wheelSpinMapRef = useRef(new Map<string, number>());
   const smokeEmitAccumRef = useRef(0);
@@ -772,7 +786,12 @@ export function RacingCarsRB22Instanced({
           carVz = vz;
           // Roll the wheels by the ground actually covered on screen (slop-newyork).
           spinAngle =
-            (spinAngle + wheelSpinStep(Math.hypot(vx, vz) * clampedDt, WHEEL_RADIUS_MODEL * CAR_SCALE)) %
+            (spinAngle +
+              wheelSpinStep(
+                Math.hypot(vx, vz) * clampedDt,
+                WHEEL_RADIUS_MODEL * CAR_SCALE,
+                car.speedKmh / 330
+              )) %
             (Math.PI * 2);
         }
       }
@@ -939,6 +958,10 @@ export function RacingCarsRB22Instanced({
       euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, dynScaleVec);
+      // Wheels are unsprung: they follow the road plane while the body above pitches and rolls.
+      groundEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
+      groundQuat.setFromEuler(groundEuler);
+      groundMat.compose(posVec, groundQuat, dynScaleVec);
 
       // Rubber laid by locked or sliding tyres.
       layTyreMarks(car, carMat, surfaceY + 0.096, clock.elapsedTime, state.elapsedTime, visScale, cx, cz, pose.rx, pose.rz);
@@ -993,6 +1016,13 @@ export function RacingCarsRB22Instanced({
         heroGroupRef.current.scale.setScalar(visScale);
 
         heroSteerAnglesRef.current.spin = spinAngle;
+        // ground pose × inverse body pose, about the hero's own origin.
+        fixPos.copy(heroGroupRef.current.position);
+        fixQuat.copy(quat).invert().premultiply(groundQuat);
+        heroGroundFix.compose(fixPos, fixQuat, unitScale);
+        fixTmp.makeTranslation(-fixPos.x, -fixPos.y, -fixPos.z);
+        heroGroundFix.multiply(fixTmp);
+        heroSteerAnglesRef.current.groundFix = heroGroundFix;
         heroSteerAnglesRef.current.flAngle = rivalSteer.flAngle;
         heroSteerAnglesRef.current.frAngle = rivalSteer.frAngle;
       }
@@ -1068,7 +1098,7 @@ export function RacingCarsRB22Instanced({
             'YXZ'
           );
           wheelMat.makeRotationFromEuler(wheelEuler).setPosition(entry.wheel.center);
-          finalMat.multiplyMatrices(carMat, wheelMat);
+          finalMat.multiplyMatrices(groundMat, wheelMat);
         } else {
           finalMat.multiplyMatrices(carMat, entry.worldMatrix);
         }

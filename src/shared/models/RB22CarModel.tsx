@@ -7,6 +7,7 @@ import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type { TeamDefinition, TyreCompound } from '../../domain/types';
 import {
   extractSteerableFrontWheels,
+  poseWheels,
   type SteerableFrontWheels,
 } from '../../features/track3d/geometry/frontWheelSteer';
 import { isDecalMaterial, teamCarModel } from './teamCarModels';
@@ -109,7 +110,13 @@ export interface RB22CarInstanceProps {
   castShadow?: boolean;
   modelVariant?: 'showroom' | 'hero';
   /** Live Ackermann front-wheel steering angles (rad) mutated per frame by RacingCars. */
-  steerAnglesRef?: React.MutableRefObject<{ flAngle: number; frAngle: number; spin?: number }>;
+  steerAnglesRef?: React.MutableRefObject<{
+    flAngle: number;
+    frAngle: number;
+    spin?: number;
+    /** World-space correction that keeps the wheels on the road while the body pitches and rolls. */
+    groundFix?: THREE.Matrix4 | null;
+  }>;
 }
 
 function applyCrispTextureFiltering(mat: THREE.Material, maxAniso: number) {
@@ -277,10 +284,8 @@ function RB22PaintedCarModel({
   useFrame(({ clock }) => {
     const wheels = frontWheelsRef.current;
     if (wheels && steerAnglesRef) {
-      wheels.flPivot.rotation.y = steerAnglesRef.current.flAngle;
-      wheels.frPivot.rotation.y = steerAnglesRef.current.frAngle;
-      const spin = steerAnglesRef.current.spin ?? 0;
-      for (const g of wheels.spins) g.rotation.x = spin;
+      const w = steerAnglesRef.current;
+      poseWheels(cloned, wheels, w.flAngle, w.frAngle, w.spin ?? 0, w.groundFix);
     }
     if (!rearLedMatRef.current) return;
     if (aeroMode === 'X') {
@@ -404,10 +409,8 @@ function TeamCarModel({
   useFrame(() => {
     const wheels = frontWheelsRef.current;
     if (wheels && steerAnglesRef) {
-      wheels.flPivot.rotation.y = steerAnglesRef.current.flAngle;
-      wheels.frPivot.rotation.y = steerAnglesRef.current.frAngle;
-      const spin = steerAnglesRef.current.spin ?? 0;
-      for (const g of wheels.spins) g.rotation.x = spin;
+      const w = steerAnglesRef.current;
+      poseWheels(cloned, wheels, w.flAngle, w.frAngle, w.spin ?? 0, w.groundFix);
     }
   });
 

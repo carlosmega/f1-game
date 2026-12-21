@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   extractSteerableFrontWheels,
+  poseWheels,
+  WHEEL_SPIN_MAX_STEP,
   splitAckermann,
   steerAngleFromMotion,
   wheelSpinStep,
@@ -68,9 +70,68 @@ describe('frontWheelSteer', () => {
     mat.dispose();
   });
 
-  it('rolls a wheel by distance over radius, capped so it never seems to spin backwards', () => {
-    expect(wheelSpinStep(0.1, 0.34)).toBeCloseTo(0.1 / 0.34, 6);
-    expect(wheelSpinStep(5, 0.34)).toBe(0.48);
+  it('rolls true at walking pace and never fast enough to look like it spins backwards', () => {
+    // Slow: distance over radius.
+    expect(wheelSpinStep(0.005, 0.34)).toBeCloseTo(0.005 / 0.34, 3);
+    // Fast: stays under half the spoke pitch of a 10-spoke rim (18°), whatever the speed.
+    const half10Spoke = (18 * Math.PI) / 180;
+    for (const d of [0.2, 1, 5, 50]) {
+      expect(wheelSpinStep(d, 0.34, 1)).toBeLessThan(half10Spoke);
+      expect(wheelSpinStep(d, 0.34, 1)).toBeLessThanOrEqual(WHEEL_SPIN_MAX_STEP);
+    }
+    // Monotone in distance, and a faster car still shows a quicker wheel.
+    expect(wheelSpinStep(0.05, 0.34)).toBeGreaterThan(wheelSpinStep(0.02, 0.34));
+    expect(wheelSpinStep(5, 0.34, 1)).toBeGreaterThan(wheelSpinStep(5, 0.34, 0.3));
     expect(wheelSpinStep(-1, 0.34)).toBe(0);
+    expect(wheelSpinStep(1, 0)).toBe(0);
+  });
+
+  it('keeps the wheels planted on the road while the body above them rolls', () => {
+    const car = new THREE.Group(); // sprung body: gets pitch and roll
+    const root = new THREE.Group();
+    car.add(root);
+    const flPivot = new THREE.Group();
+    const frPivot = new THREE.Group();
+    const rear = new THREE.Group();
+    flPivot.position.set(-0.78, 0.33, 1.7);
+    frPivot.position.set(0.78, 0.33, 1.7);
+    rear.position.set(0.74, 0.33, -1.7);
+    const flSpin = new THREE.Group();
+    const frSpin = new THREE.Group();
+    flPivot.add(flSpin);
+    frPivot.add(frSpin);
+    root.add(flPivot, frPivot, rear);
+    const wheels = { flPivot, frPivot, spins: [flSpin, frSpin, rear] };
+
+    car.position.set(10, 0, 5);
+    const flat = new THREE.Matrix4().compose(car.position, new THREE.Quaternion(), new THREE.Vector3(1, 1, 1));
+    car.updateMatrixWorld(true);
+    const planted = new THREE.Vector3().setFromMatrixPosition(rear.matrixWorld);
+
+    // Roll the body 4°: without the fix the wheel lifts with it.
+    car.rotation.z = (4 * Math.PI) / 180;
+    car.updateMatrixWorld(true);
+    const lifted = new THREE.Vector3().setFromMatrixPosition(rear.matrixWorld);
+    expect(Math.abs(lifted.y - planted.y)).toBeGreaterThan(0.03);
+
+    const fix = flat.clone().multiply(car.matrixWorld.clone().invert());
+    poseWheels(root, wheels, 0.1, 0.09, 1.2, fix);
+    car.updateMatrixWorld(true);
+    for (const holder of [rear, flPivot, frPivot]) {
+      const p = new THREE.Vector3().setFromMatrixPosition(holder.matrixWorld);
+      expect(p.y).toBeCloseTo(0.33, 5);
+    }
+    expect(new THREE.Vector3().setFromMatrixPosition(rear.matrixWorld).distanceTo(planted)).toBeLessThan(1e-5);
+    // The axle stays level: the wheel's local X axis has no vertical component.
+    const axle = new THREE.Vector3(1, 0, 0).transformDirection(rear.matrixWorld);
+    expect(Math.abs(axle.y)).toBeLessThan(1e-5);
+    // Steering and roll are still applied.
+    expect(flPivot.rotation.y).toBe(0.1);
+    expect(rear.rotation.x).toBe(1.2);
+
+    // Dropping the fix hands the wheels back to the body.
+    poseWheels(root, wheels, 0, 0, 0, null);
+    car.updateMatrixWorld(true);
+    expect(new THREE.Vector3().setFromMatrixPosition(rear.matrixWorld).distanceTo(lifted)).toBeLessThan(1e-5);
   });
 });

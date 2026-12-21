@@ -41,6 +41,8 @@ import {
   resetBodySpring,
   stepBodySpring,
 } from '../geometry/carBodyDynamics';
+import { applyCarReflections } from './carReflections';
+import { createLiveryPaint, createLiveryTable, LIVERY_ATTRIBUTE, type LiveryTable } from '../../../shared/models/teamLivery';
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 import { createSkidMarks } from './skidMarks';
 import { carAudioFeed, carAudioMeta } from './carAudioFeed';
@@ -75,6 +77,18 @@ interface RB22LodMeshEntry {
 const initializedInstMeshes = new WeakSet<THREE.Object3D>();
 const INIT_WHITE = new THREE.Color('#ffffff');
 const INIT_ZERO_MAT = new THREE.Matrix4().makeScale(0, 0, 0);
+/** Shallow copy (shared buffers) with room for each instance's team and driver. */
+function withLiverySlots(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(source.index);
+  for (const [name, attr] of Object.entries(source.attributes)) geo.setAttribute(name, attr);
+  geo.setAttribute(
+    LIVERY_ATTRIBUTE,
+    new THREE.InstancedBufferAttribute(new Float32Array(20 * 2), 2).setUsage(THREE.DynamicDrawUsage)
+  );
+  return geo;
+}
+
 const rb22EntriesCache = new WeakMap<THREE.Object3D, Map<string, RB22LodMeshEntry[]>>();
 
 function initInstancedMeshOnce(el: THREE.InstancedMesh, preallocateColor: boolean): void {
@@ -99,8 +113,8 @@ interface CarModelGroup {
 
 /**
  * Flattens a car GLB into per-mesh instancing entries.
- * - `tint`: the RB22 paint/accent materials become team-tintable (colour comes from the
- *   per-instance colour attribute), for teams without a model of their own.
+ * - `tint`: the RB22 paint gets the painted liveries (team and driver come from a per-instance
+ *   attribute) and the trim takes the team accent, for teams without a model of their own.
  * - `livery`: every material is kept as authored (real livery and sponsors); only the rear
  *   light is recoloured, and decals get a depth offset.
  */
@@ -109,9 +123,10 @@ function buildRB22Entries(
   maxAniso: number,
   keyPrefix: string,
   mode: 'tint' | 'livery' = 'tint',
-  rollingWheels = false
+  rollingWheels = false,
+  liveries: LiveryTable | null = null
 ): RB22LodMeshEntry[] {
-  const tint = mode === 'tint';
+  const tint = mode === 'tint' && liveries !== null;
   scene.updateMatrixWorld(true);
   const entries: RB22LodMeshEntry[] = [];
 
@@ -135,27 +150,14 @@ function buildRB22Entries(
   scene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    const srcStd = origMat instanceof THREE.MeshStandardMaterial ? origMat : null;
     const matName = origMat?.name ?? '';
 
     let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
     let material: THREE.Material;
 
-    if (tint && matName === 'redbull_paint.007') {
+    if (tint && liveries && matName === 'redbull_paint.007') {
       colorRole = 'paint';
-      if (srcStd?.normalMap) {
-        srcStd.normalMap.anisotropy = maxAniso;
-        srcStd.normalMap.minFilter = THREE.LinearMipmapLinearFilter;
-      }
-      material = new THREE.MeshPhysicalMaterial({
-        color: '#ffffff',
-        roughness: 0.18,
-        metalness: 0.44,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.08,
-        normalMap: srcStd?.normalMap ?? null,
-        envMapIntensity: 1.55,
-      });
+      material = createLiveryPaint(liveries, obj.matrixWorld);
     } else if (tint && matName === 'redbull_color.005') {
       colorRole = 'accent';
       material = new THREE.MeshPhysicalMaterial({
@@ -164,16 +166,12 @@ function buildRB22Entries(
         metalness: 0.48,
         clearcoat: 0.85,
         clearcoatRoughness: 0.08,
-        envMapIntensity: 1.5,
       });
     } else if (matName === 'rear_light_2.007') {
       colorRole = 'led';
       material = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
     } else {
       const clonedMat = (origMat as THREE.MeshStandardMaterial).clone();
-      if ('envMapIntensity' in clonedMat) {
-        clonedMat.envMapIntensity = 1.3;
-      }
       for (const tex of [
         clonedMat.map,
         clonedMat.normalMap,
@@ -226,11 +224,12 @@ function buildRB22Entries(
       }
       return;
     }
+    const geometry = colorRole === 'paint' ? withLiverySlots(obj.geometry) : obj.geometry;
     entries.push({
       key: `${keyPrefix}${obj.name}_${entries.length}`,
-      geometry: obj.geometry,
+      geometry,
       material,
-      instArgs: [obj.geometry, material, 20],
+      instArgs: [geometry, material, 20],
       worldMatrix: obj.matrixWorld.clone(),
       colorRole,
     });
@@ -239,11 +238,19 @@ function buildRB22Entries(
   return entries;
 }
 
+/** Frees what `buildRB22Entries` made itself; textures and shared buffers belong to the GLB. */
+function disposeEntries(entries: RB22LodMeshEntry[]): void {
+  for (const e of entries) {
+    e.material.dispose();
+    if (e.ownsGeometry) e.geometry.dispose();
+  }
+}
+
 function getCachedRB22Entries(
   scene: THREE.Object3D,
   maxAniso: number,
   keyPrefix: string,
-  mode: 'tint' | 'livery' = 'tint',
+  mode: 'livery',
   rollingWheels = false
 ): RB22LodMeshEntry[] {
   let byKey = rb22EntriesCache.get(scene);
@@ -274,6 +281,7 @@ export function RacingCarsRB22Instanced({
   shadowsEnabled,
   roster,
   farLodDistance = 45,
+  showPointer = false,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
@@ -284,6 +292,8 @@ export function RacingCarsRB22Instanced({
   roster: Roster;
   /** Camera distance (world units) beyond which rivals switch to the ~21K-tri far LOD. */
   farLodDistance?: number;
+  /** Marks the selected car with a small pointer (the TV cameras, where it can be far away). */
+  showPointer?: boolean;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -296,10 +306,14 @@ export function RacingCarsRB22Instanced({
   const farGltf = useRB22FarGLTF();
   const shadowTex = useMemo(() => getCarShadowTexture(), []);
 
+  const selectedDriver = useMemo(
+    () => roster.drivers.find((d) => d.id === selectedDriverId),
+    [selectedDriverId, roster]
+  );
   const selectedTeam = useMemo(() => {
-    const drv = roster.drivers.find((d) => d.id === selectedDriverId);
+    const drv = selectedDriver;
     return drv ? findTeam(roster, drv.teamId) : (roster.teams.find((t) => t.id === 'redbull') ?? roster.teams[0]);
-  }, [selectedDriverId, roster]);
+  }, [selectedDriver, roster]);
 
   const trackLength = useMemo(() => {
     const n = samples.length;
@@ -307,14 +321,18 @@ export function RacingCarsRB22Instanced({
     return samples[n - 1].arcDist + Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z);
   }, [samples]);
 
+  const liveries = useMemo(() => createLiveryTable(roster.teams, roster.drivers), [roster]);
+  useEffect(() => () => liveries.dispose(), [liveries]);
   const lodEntries = useMemo(
-    () => (lodGltf ? getCachedRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', true) : []),
-    [lodGltf, maxAniso]
+    () => (lodGltf ? buildRB22Entries(lodGltf.scene, maxAniso, 'near_', 'tint', true, liveries) : []),
+    [lodGltf, maxAniso, liveries]
   );
   const farEntries = useMemo(
-    () => getCachedRB22Entries(farGltf.scene, maxAniso, 'far_'),
-    [farGltf.scene, maxAniso]
+    () => buildRB22Entries(farGltf.scene, maxAniso, 'far_', 'tint', false, liveries),
+    [farGltf.scene, maxAniso, liveries]
   );
+  useEffect(() => () => disposeEntries(lodEntries), [lodEntries]);
+  useEffect(() => () => disposeEntries(farEntries), [farEntries]);
 
   // Red Bull rivals keep the RB22's own livery instead of a flat team tint.
   const lodLiveryEntries = useMemo(
@@ -382,6 +400,8 @@ export function RacingCarsRB22Instanced({
 
   const selectedRef = useRef(selectedDriverId);
   selectedRef.current = selectedDriverId;
+  const showPointerRef = useRef(showPointer);
+  showPointerRef.current = showPointer;
   const speedRef = useRef<SimSpeed>(simSpeed);
   speedRef.current = simSpeed;
 
@@ -463,11 +483,11 @@ export function RacingCarsRB22Instanced({
   const scaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const dynScaleVec = useMemo(() => new THREE.Vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE), []);
   const shadowScaleVec = useMemo(
-    () => new THREE.Vector3(2.15 * CAR_SCALE, 5.5 * CAR_SCALE, 1),
+    () => new THREE.Vector3(3.1 * CAR_SCALE, 7.4 * CAR_SCALE, 1),
     []
   );
   const dynShadowScaleVec = useMemo(
-    () => new THREE.Vector3(2.15 * CAR_SCALE, 5.5 * CAR_SCALE, 1),
+    () => new THREE.Vector3(3.1 * CAR_SCALE, 7.4 * CAR_SCALE, 1),
     []
   );
   const zeroMat = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
@@ -563,7 +583,7 @@ export function RacingCarsRB22Instanced({
       skids.mark(key, wheelVec.x, roadY, wheelVec.z, width, level * strength);
     }
   };
-  const flares = useMemo(() => createRearLightFlares(21, 2.2), []);
+  const flares = useMemo(() => createRearLightFlares(21, 1.1), []);
   useEffect(() => () => flares.dispose(), [flares]);
   const ledLitRef = useRef<boolean[]>([]);
   /** Rear LED position in car-model space (from the RB22's rain-light mesh). */
@@ -591,9 +611,23 @@ export function RacingCarsRB22Instanced({
     [samples, trackLength, isStreet, circuit.lengthKm, driverLineBias]
   );
 
-  useFrame(({ clock, camera }, delta) => {
+  const riderMaterials = useMemo<THREE.Material[]>(() => [], []);
+  /** Every bodywork material of the rival cars, to give them their own sky reflections. */
+  const carMaterials = useMemo(() => {
+    const set = new Set<THREE.Material>();
+    for (const g of groups) for (const e of [...g.near, ...g.far]) set.add(e.material);
+    return set;
+  }, [groups]);
+
+  useFrame(({ clock, camera, scene }, delta) => {
     const state = simClient.latestFrame;
     if (!state || !shadowsRef.current || samples.length === 0) return;
+    applyCarReflections(carMaterials, scene.environment, state.trackWetness / 100);
+    if (helmetsRef.current && visorsRef.current) {
+      riderMaterials[0] = helmetsRef.current.material as THREE.Material;
+      riderMaterials[1] = visorsRef.current.material as THREE.Material;
+      applyCarReflections(riderMaterials, scene.environment, state.trackWetness / 100);
+    }
 
     // Reset per-car kinematics cleanly when a new race loads
     if (lastRaceIdRef.current !== state.raceId) {
@@ -989,7 +1023,8 @@ export function RacingCarsRB22Instanced({
             flareVec.y,
             flareVec.z,
             car.overrideActive ? flareBlue : flareRed,
-            ledI
+            // A distant beacon, not a ball of light on the car right in front of the camera.
+            ledI * THREE.MathUtils.clamp((flareVec.distanceTo(camPos) - 3) / 26, 0.16, 1)
           );
         }
       }
@@ -1003,11 +1038,12 @@ export function RacingCarsRB22Instanced({
       shadowsRef.current.setMatrixAt(i, finalMat);
 
       if (isSelected && highlightRef.current) {
-        highlightRef.current.visible = !car.dnf;
-        const pulse = 1 + Math.sin(clock.elapsedTime * 5) * 0.05;
-        highlightRef.current.position.set(cx, surfaceY + 0.108, cz);
-        highlightRef.current.quaternion.copy(subQuat);
-        highlightRef.current.scale.set(pulse * visScale, pulse * visScale, 1);
+        // A small pointer over the car, only when it is far enough to need finding.
+        const eye = Math.hypot(cx - camPos.x, cy - camPos.y, cz - camPos.z);
+        highlightRef.current.visible = showPointerRef.current && !car.dnf && eye > 16;
+        highlightRef.current.position.set(cx, cy + 1.75 + Math.sin(clock.elapsedTime * 3) * 0.06, cz);
+        highlightRef.current.rotation.set(Math.PI, clock.elapsedTime * 0.9, 0);
+        highlightRef.current.scale.setScalar(Math.min(2, Math.max(0.7, eye / 30)));
       }
 
       // Render the selected driver using the 69.8K-tri Hero RB22 GLB with 100% crisp sponsor decals!
@@ -1108,8 +1144,11 @@ export function RacingCarsRB22Instanced({
         inst.setMatrixAt(slot, finalMat);
 
         if (entry.colorRole === 'paint') {
-          colorTmp.set(car.teamColor);
-          inst.setColorAt(slot, colorTmp);
+          (inst.geometry.getAttribute(LIVERY_ATTRIBUTE) as THREE.InstancedBufferAttribute).setXY(
+            slot,
+            liveries.teamIndex(car.teamId),
+            liveries.driverIndex(car.driverId)
+          );
         } else if (entry.colorRole === 'accent') {
           colorTmp.set(car.teamAccent);
           inst.setColorAt(slot, colorTmp);
@@ -1143,6 +1182,8 @@ export function RacingCarsRB22Instanced({
         if (count === 0) continue;
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        const livery = inst.geometry.getAttribute(LIVERY_ATTRIBUTE);
+        if (livery) livery.needsUpdate = true;
       }
     };
     for (let gi = 0; gi < groups.length; gi++) {
@@ -1191,6 +1232,7 @@ export function RacingCarsRB22Instanced({
               showDriver
               castShadow={effectiveShadows}
               modelVariant="hero"
+              driver={selectedDriver}
               steerAnglesRef={heroSteerAnglesRef}
             />
           </group>
@@ -1205,11 +1247,11 @@ export function RacingCarsRB22Instanced({
         args={[undefined, undefined, 20]}
       >
         <sphereGeometry args={[0.155, 14, 10]} />
-        <meshStandardMaterial roughness={0.14} metalness={0.4} envMapIntensity={1.55} />
+        <meshStandardMaterial roughness={0.14} metalness={0.4} />
       </instancedMesh>
       <instancedMesh frustumCulled={false} ref={visorsRef} args={[undefined, undefined, 20]}>
         <sphereGeometry args={[0.145, 12, 8, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
-        <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} envMapIntensity={1.9} />
+        <meshStandardMaterial color="#0b1220" roughness={0.06} metalness={0.92} />
       </instancedMesh>
 
       {/* Rival cars: one set of instanced meshes per model group (near LOD close to the camera, far LOD beyond) */}
@@ -1223,7 +1265,7 @@ export function RacingCarsRB22Instanced({
               receiveShadow={effectiveShadows}
               frustumCulled={false}
               ref={(el) => {
-                if (el) initInstancedMeshOnce(el, entry.colorRole !== 'static');
+                if (el) initInstancedMeshOnce(el, entry.colorRole === 'accent' || entry.colorRole === 'led');
                 let slots = groupRefs.current.get(group.key);
                 if (!slots) {
                   slots = { near: [], far: [] };
@@ -1241,7 +1283,7 @@ export function RacingCarsRB22Instanced({
               castShadow={effectiveShadows}
               frustumCulled={false}
               ref={(el) => {
-                if (el) initInstancedMeshOnce(el, entry.colorRole !== 'static');
+                if (el) initInstancedMeshOnce(el, entry.colorRole === 'accent' || entry.colorRole === 'led');
                 let slots = groupRefs.current.get(group.key);
                 if (!slots) {
                   slots = { near: [], far: [] };
@@ -1255,10 +1297,10 @@ export function RacingCarsRB22Instanced({
         </group>
       ))}
 
-      {/* Subtle Selection Halo */}
-      <mesh ref={highlightRef} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[1.65, 1.95, 36]} />
-        <meshBasicMaterial color="#ffffff" transparent opacity={0.55} side={THREE.DoubleSide} />
+      {/* Pointer over the selected car in the TV cameras */}
+      <mesh ref={highlightRef} visible={false}>
+        <coneGeometry args={[0.16, 0.3, 4]} />
+        <meshBasicMaterial color="#f8fafc" toneMapped={false} transparent opacity={0.8} />
       </mesh>
 
       {/* 3D Pit Exit Projection Beacon */}

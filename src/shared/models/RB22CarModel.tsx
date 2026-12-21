@@ -4,13 +4,15 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
-import type { TeamDefinition, TyreCompound } from '../../domain/types';
+import type { DriverDefinition, TeamDefinition, TyreCompound } from '../../domain/types';
 import {
   extractSteerableFrontWheels,
   poseWheels,
   type SteerableFrontWheels,
 } from '../../features/track3d/geometry/frontWheelSteer';
 import { isDecalMaterial, teamCarModel } from './teamCarModels';
+import { createLiveryPaint, createLiveryTable } from './teamLivery';
+import { applyCarReflections } from '../../features/track3d/scene/carReflections';
 
 /**
  * Car models the track suspends on, most important first: the light far LOD (shown for every
@@ -109,6 +111,8 @@ export interface RB22CarInstanceProps {
   showDriver?: boolean;
   castShadow?: boolean;
   modelVariant?: 'showroom' | 'hero';
+  /** Whose number the car carries (painted liveries only). */
+  driver?: DriverDefinition;
   /** Live Ackermann front-wheel steering angles (rad) mutated per frame by RacingCars. */
   steerAnglesRef?: React.MutableRefObject<{
     flAngle: number;
@@ -152,6 +156,7 @@ function RB22PaintedCarModel({
   showDriver = false,
   castShadow = false,
   modelVariant = 'showroom',
+  driver,
   steerAnglesRef,
 }: RB22CarInstanceProps) {
   const { gl, invalidate } = useThree();
@@ -166,27 +171,22 @@ function RB22PaintedCarModel({
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
   const rearLedMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const frontWheelsRef = useRef<SteerableFrontWheels | null>(null);
+  /** On track only: the showrooms light the car with their own studio environment. */
+  const glossRef = useRef<THREE.Material[]>([]);
 
   useEffect(() => {
     const isRedBull = team.id === 'redbull';
     const disposedMats: THREE.Material[] = [];
 
-    const teamPaintMat = new THREE.MeshPhysicalMaterial({
-      color: team.primaryColor,
-      roughness: 0.18,
-      metalness: 0.42,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      envMapIntensity: 1.5,
-    });
-    disposedMats.push(teamPaintMat);
+    const liveries = isRedBull ? null : createLiveryTable([team], driver ? [driver] : []);
+    cloned.updateWorldMatrix(true, true);
+    const carFromWorld = cloned.matrixWorld.clone().invert();
 
     const teamAccentMat = new THREE.MeshPhysicalMaterial({
       color: team.accentColor,
       roughness: 0.16,
       metalness: 0.5,
       clearcoat: 1.0,
-      envMapIntensity: 1.45,
     });
     disposedMats.push(teamAccentMat);
 
@@ -216,23 +216,20 @@ function RB22PaintedCarModel({
       if (matName === 'redbull_paint.007') {
         if (isRedBull && origMat) {
           const mat = (origMat as THREE.MeshStandardMaterial).clone();
-          mat.envMapIntensity = 1.5;
           applyCrispTextureFiltering(mat, maxAniso);
           obj.material = mat;
           disposedMats.push(mat);
         } else {
-          const src = origMat as THREE.MeshStandardMaterial | undefined;
-          const repainted = teamPaintMat.clone();
-          if (src?.normalMap) repainted.normalMap = src.normalMap;
-          if (src?.aoMap) repainted.aoMap = src.aoMap;
-          applyCrispTextureFiltering(repainted, maxAniso);
+          const repainted = createLiveryPaint(liveries!, carFromWorld.clone().multiply(obj.matrixWorld), {
+            team: 0,
+            driver: driver ? 0 : -1,
+          });
           obj.material = repainted;
           disposedMats.push(repainted);
         }
       } else if (matName === 'redbull_color.005') {
         if (isRedBull && origMat) {
           const mat = (origMat as THREE.MeshStandardMaterial).clone();
-          mat.envMapIntensity = 1.45;
           applyCrispTextureFiltering(mat, maxAniso);
           obj.material = mat;
           disposedMats.push(mat);
@@ -257,13 +254,11 @@ function RB22PaintedCarModel({
       } else if (matName === 'sidewall.007' && origMat) {
         const mat = (origMat as THREE.MeshStandardMaterial).clone();
         mat.roughness = wetMode ? 0.34 : 0.78;
-        mat.envMapIntensity = wetMode ? 1.35 : 0.65;
         applyCrispTextureFiltering(mat, maxAniso);
         obj.material = mat;
         disposedMats.push(mat);
       } else if (origMat && 'envMapIntensity' in origMat) {
         const mat = (origMat as THREE.MeshStandardMaterial).clone();
-        mat.envMapIntensity = 1.35;
         applyCrispTextureFiltering(mat, maxAniso);
         obj.material = mat;
         disposedMats.push(mat);
@@ -272,16 +267,20 @@ function RB22PaintedCarModel({
 
     const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned) : null;
     frontWheelsRef.current = wheels;
+    glossRef.current = disposedMats;
 
     invalidate();
     return () => {
       wheels?.dispose();
       frontWheelsRef.current = null;
+      glossRef.current = [];
+      liveries?.dispose();
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, team, compound, aeroMode, wetMode, castShadow, maxAniso, invalidate, steerAnglesRef]);
+  }, [cloned, team, driver, compound, aeroMode, wetMode, castShadow, maxAniso, invalidate, steerAnglesRef]);
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock, scene }) => {
+    if (steerAnglesRef) applyCarReflections(glossRef.current, scene.environment, wetMode ? 0.7 : 0);
     const wheels = frontWheelsRef.current;
     if (wheels && steerAnglesRef) {
       const w = steerAnglesRef.current;
@@ -325,7 +324,6 @@ function DriverFigure({ team, castShadow }: { team: TeamDefinition; castShadow: 
           metalness={0.35}
           clearcoat={1}
           clearcoatRoughness={0.05}
-          envMapIntensity={1.6}
         />
       </mesh>
       {/* Mirrored Dark Iridescent Visor */}
@@ -336,7 +334,6 @@ function DriverFigure({ team, castShadow }: { team: TeamDefinition; castShadow: 
           roughness={0.06}
           metalness={0.92}
           clearcoat={1}
-          envMapIntensity={2.0}
         />
       </mesh>
       {/* Fireproof Racing Suit Shoulders & HANS Collar */}
@@ -366,6 +363,8 @@ function TeamCarModel({
   });
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
   const frontWheelsRef = useRef<SteerableFrontWheels | null>(null);
+  /** On track only: the showrooms light the car with their own studio environment. */
+  const glossRef = useRef<THREE.Material[]>([]);
 
   useEffect(() => {
     const disposedMats: THREE.Material[] = [];
@@ -383,7 +382,6 @@ function TeamCarModel({
       obj.receiveShadow = castShadow;
       if (!origMat || !('envMapIntensity' in origMat)) return;
       const mat = (origMat as THREE.MeshStandardMaterial).clone();
-      mat.envMapIntensity = 1.35;
       if (isDecalMaterial(matName)) {
         mat.polygonOffset = true;
         mat.polygonOffsetFactor = -2;
@@ -397,16 +395,19 @@ function TeamCarModel({
 
     const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned) : null;
     frontWheelsRef.current = wheels;
+    glossRef.current = disposedMats;
 
     invalidate();
     return () => {
       wheels?.dispose();
       frontWheelsRef.current = null;
+      glossRef.current = [];
       disposedMats.forEach((m) => m.dispose());
     };
   }, [cloned, castShadow, maxAniso, invalidate, steerAnglesRef]);
 
-  useFrame(() => {
+  useFrame(({ scene }) => {
+    if (steerAnglesRef) applyCarReflections(glossRef.current, scene.environment, 0);
     const wheels = frontWheelsRef.current;
     if (wheels && steerAnglesRef) {
       const w = steerAnglesRef.current;

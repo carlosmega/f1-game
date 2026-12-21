@@ -1,0 +1,230 @@
+import * as THREE from 'three';
+import type { GrassPalette } from '../themes/circuitThemes';
+
+/**
+ * Track-surface materials: the photographic texture packs with a small shader patch on top.
+ * The patches add what tiling textures cannot: colour that varies over tens of metres, ground
+ * that continues seamlessly between separate meshes, and the wear of a real circuit.
+ */
+
+const NOISE_GLSL = /* glsl */ `
+float sfHash(vec2 p) {
+  p = fract(p * vec2(0.1031, 0.1030));
+  p += dot(p, p.yx + 33.33);
+  return fract((p.x + p.y) * p.x);
+}
+float sfNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(sfHash(i), sfHash(i + vec2(1.0, 0.0)), f.x),
+             mix(sfHash(i + vec2(0.0, 1.0)), sfHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+`;
+
+function whiteTexture(): THREE.DataTexture {
+  const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+
+export interface CanopyMap {
+  texture: THREE.Texture;
+  center: [number, number];
+  halfSize: number;
+}
+
+/** Tile size of the grass texture in metres. */
+const GRASS_TILE = 6.5;
+
+/**
+ * Grass shared by the plain, the embankments and the verges. It is textured in world space, so
+ * the three meshes meet without a visible edge, and coloured from the circuit's own palette:
+ * the photo only contributes its light and dark detail.
+ */
+export function createGrassMaterial({
+  map,
+  normalMap,
+  palette,
+  canopy,
+  vertexColors,
+}: {
+  map: THREE.Texture;
+  normalMap: THREE.Texture | null;
+  palette: GrassPalette;
+  canopy: CanopyMap | null;
+  vertexColors: boolean;
+}): THREE.MeshLambertMaterial {
+  // Lambert: turf has no grazing-angle sheen, which turned the distant plain white.
+  const mat = new THREE.MeshLambertMaterial({
+    map,
+    normalMap,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    vertexColors,
+  });
+  mat.name = 'grass';
+  mat.userData.clean = vertexColors ? '#82c37e' : '#74b874';
+  const blank = canopy ? null : whiteTexture();
+  const uniforms = {
+    uShade: { value: new THREE.Color(palette[0]) },
+    uSun: { value: new THREE.Color(palette[1]) },
+    uDry: { value: new THREE.Color(palette[2]) },
+    uCanopy: { value: canopy?.texture ?? blank },
+    uCanopyBox: {
+      value: new THREE.Vector3(canopy?.center[0] ?? 0, canopy?.center[1] ?? 0, canopy?.halfSize ?? 1),
+    },
+  };
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vGround;')
+      .replace(
+        '#include <uv_vertex>',
+        /* glsl */ `#include <uv_vertex>
+        vGround = (modelMatrix * vec4(position, 1.0)).xz;
+        #ifdef USE_MAP
+          vMapUv = vGround / ${GRASS_TILE.toFixed(2)};
+        #endif
+        #ifdef USE_NORMALMAP
+          vNormalMapUv = vGround / ${GRASS_TILE.toFixed(2)};
+        #endif`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vGround;
+        uniform vec3 uShade; uniform vec3 uSun; uniform vec3 uDry;
+        uniform sampler2D uCanopy; uniform vec3 uCanopyBox;
+        ${NOISE_GLSL}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+        {
+          // Two scales of the photo, the second rotated, hide the tiling.
+          vec3 g1 = texture2D(map, vMapUv).rgb;
+          vec2 r2 = mat2(0.788, -0.616, 0.616, 0.788) * vMapUv * 0.23;
+          vec3 g2 = texture2D(map, r2).rgb;
+          float detail = dot(mix(g1, g2, 0.45), vec3(0.3, 0.55, 0.15)) / 0.122;
+          detail = mix(1.0, detail, 0.75);
+          float broad = sfNoise(vGround * 0.011);
+          float mid = sfNoise(vGround * 0.052 + 17.0);
+          float fine = sfNoise(vGround * 0.31 + 5.0);
+          vec3 grass = mix(uShade, uSun, clamp(broad * 0.65 + mid * 0.4 + fine * 0.18 - 0.1, 0.0, 1.0));
+          grass = mix(grass, uDry, smoothstep(0.62, 0.92, mid * 0.6 + sfNoise(vGround * 0.02 + 91.0) * 0.5) * 0.55);
+          vec2 cuv = (vGround - uCanopyBox.xy) / (uCanopyBox.z * 2.0) + 0.5;
+          float open = all(greaterThan(cuv, vec2(0.0))) && all(lessThan(cuv, vec2(1.0)))
+            ? texture2D(uCanopy, cuv).r : 1.0;
+          grass = mix(grass * vec3(0.62, 0.55, 0.5), grass, smoothstep(0.25, 0.95, open)) * mix(0.55, 1.0, open);
+          // Past the planted area the plain reads as distant woodland, not as an endless lawn.
+          float away = length(max(abs(vGround - uCanopyBox.xy) - uCanopyBox.z * 0.92, 0.0));
+          float woods = uCanopyBox.z > 2.0 ? smoothstep(0.0, 70.0, away) * smoothstep(0.3, 0.5, broad * 0.6 + mid * 0.55) : 0.0;
+          grass = mix(grass, uShade * (0.34 + 0.4 * fine), woods);
+          grass = mix(grass, vec3(dot(grass, vec3(0.3, 0.59, 0.11))), 0.16);
+          diffuseColor.rgb *= grass * detail * 0.66;
+        }`
+      );
+  };
+  mat.customProgramCacheKey = () => 'grass-v6';
+  if (blank) mat.addEventListener('dispose', () => blank.dispose());
+  return mat;
+}
+
+/**
+ * Race asphalt. `uv` runs 0..2 across the track and 0..1 every 9 m along it (see
+ * `buildTrackStripGeometry`). Adds paving lanes with their joints, resurfaced patches, broad
+ * tonal drift and dust gathered towards the edges.
+ */
+export function createAsphaltMaterial({
+  map,
+  normalMap,
+  roughnessMap,
+  halfWidth,
+}: {
+  map: THREE.Texture;
+  normalMap: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
+  halfWidth: number;
+}): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    map,
+    normalMap,
+    normalScale: new THREE.Vector2(0.32, 0.32),
+    roughnessMap,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0,
+    envMapIntensity: 0.65,
+  });
+  mat.name = 'asphalt';
+  mat.userData.clean = '#4a4e5c';
+  const uniforms = { uHalfWidth: { value: halfWidth } };
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vTrack;\nuniform float uHalfWidth;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTrack = vec2((uv.x - 1.0) * uHalfWidth, uv.y * 9.0);');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vTrack;
+        uniform float uHalfWidth;
+        float sfWear = 0.0;
+        ${NOISE_GLSL}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+        {
+          vec3 a1 = texture2D(map, vMapUv).rgb;
+          vec3 a2 = texture2D(map, vMapUv * vec2(0.37, 0.41) + 0.31).rgb;
+          // The photo is almost black: keep its grain, set the level of a used circuit.
+          float grain = dot(mix(a1, a2, 0.35), vec3(0.34, 0.4, 0.26)) / 0.0135;
+          vec3 tar = vec3(0.062, 0.063, 0.066) * mix(1.0, grain, 0.62);
+
+          float along = vTrack.y;
+          float across = vTrack.x;
+          float w = max(fwidth(across), 0.004);
+          float fade = clamp(1.0 - fwidth(along) * 0.55, 0.0, 1.0);
+
+          // Broad drift along the lap and streaks drawn out by the traffic.
+          float drift = sfNoise(vec2(across * 0.22, along * 0.021));
+          float streak = sfNoise(vec2(across * 3.1, along * 0.045));
+          tar *= 0.84 + drift * 0.26 + (streak - 0.5) * 0.16;
+
+          // Three paving lanes, each laid in its own shade, with a sealed joint between them.
+          float laneW = uHalfWidth * 2.0 / 3.0;
+          float lane = floor((across + uHalfWidth) / laneW);
+          float slab = floor(along / 74.0 + lane * 0.37);
+          tar *= 0.95 + 0.1 * sfHash(vec2(lane * 7.3 + 1.0, slab));
+          float jx = abs(mod(across + uHalfWidth + laneW * 0.5, laneW) - laneW * 0.5);
+          float wob = (sfNoise(vec2(along * 0.6, lane)) - 0.5) * 0.05;
+          float inner = step(0.8, uHalfWidth - abs(across));
+          tar *= 1.0 - 0.42 * inner * fade * (1.0 - smoothstep(0.018, 0.018 + w * 1.5, abs(jx + wob)));
+          float jz = abs(fract(along / 74.0 + lane * 0.37) - 0.5) * 74.0;
+          tar *= 1.0 - 0.3 * fade * (1.0 - smoothstep(0.03, 0.03 + fwidth(along) * 1.5, 37.0 - jz));
+
+          // A few resurfaced patches: newer, darker and smoother.
+          vec2 cell = vec2(lane, floor(along / 19.0));
+          float patchOn = step(0.92, sfHash(cell + 3.7));
+          vec2 inCell = vec2(fract((across + uHalfWidth) / laneW), fract(along / 19.0));
+          float box = step(0.1, inCell.x) * step(inCell.x, 0.9) * step(0.12, inCell.y) * step(inCell.y, 0.78);
+          sfWear = patchOn * box;
+          tar *= 1.0 - 0.11 * sfWear;
+
+          // Dust and marbles off line.
+          float edge = smoothstep(uHalfWidth * 0.6, uHalfWidth * 1.0, abs(across) + (drift - 0.5) * 1.2);
+          tar = mix(tar, vec3(0.112, 0.104, 0.092), edge * 0.42);
+          diffuseColor.rgb *= tar;
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor - sfWear * 0.12, 0.04, 1.0);'
+      );
+  };
+  mat.customProgramCacheKey = () => 'asphalt-v2';
+  return mat;
+}

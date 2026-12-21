@@ -19,7 +19,7 @@ const SUN_DIR_NORM = new THREE.Vector3(GP_SUN_OFFSET[0], GP_SUN_OFFSET[1], GP_SU
 /** Sky colours per style: [top, horizon, sunGlow] for dry / damp / wet. */
 const SKY = {
   real: {
-    top: ['#123d73', '#2b3f56', '#1b2433'],
+    top: ['#2461a6', '#2b3f56', '#1b2433'],
     horizon: ['#c8ddf0', '#7c90a6', '#465466'],
     sunGlow: ['#ffe7bd', '#cfd8e3', '#718096'],
     ground: '#263829',
@@ -48,6 +48,7 @@ export function AtmosphericSkyFallback({
       uSunGlowColor: { value: new THREE.Color(sky.sunGlow[0]) },
       uGroundColor: { value: new THREE.Color(sky.ground) },
       uSunDir: { value: SUN_DIR_NORM.clone() },
+      uClouds: { value: clean ? 0 : 1 },
       uSunStrength: { value: clean ? 0.35 : 1.0 },
     }),
     [sky, clean]
@@ -96,7 +97,24 @@ export function AtmosphericSkyFallback({
             uniform vec3 uGroundColor;
             uniform vec3 uSunDir;
             uniform float uSunStrength;
+            uniform float uClouds;
             varying vec3 vWorldPos;
+            float hash(vec2 p) {
+              vec3 q = fract(vec3(p.xyx) * 0.1031);
+              q += dot(q, q.yzx + 33.33);
+              return fract((q.x + q.y) * q.z);
+            }
+            float vnoise(vec2 p) {
+              vec2 i = floor(p), f = fract(p);
+              f = f * f * (3.0 - 2.0 * f);
+              return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                         mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y);
+            }
+            float fbm(vec2 p) {
+              float s = 0.0, a = 0.5;
+              for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+              return s;
+            }
             void main() {
               vec3 dir = normalize(vWorldPos);
               float h = dir.y;
@@ -109,7 +127,17 @@ export function AtmosphericSkyFallback({
               float sunCore = smoothstep(0.9965, 0.9994, sunDot) * 1.15 * uSunStrength;
               float horizonWarm = pow(1.0 - abs(h), 5.0) * pow(sunDot, 2.0) * 0.24 * uSunStrength;
               col += uSunGlowColor * (mieHalo + sunCore + horizonWarm);
+              if (uClouds > 0.0 && h > 0.015) {
+                // Fair-weather cumulus on a flat layer; a second sample towards the sun shades it.
+                vec2 cp = dir.xz / (h + 0.16) * 1.35;
+                float n = fbm(cp);
+                float cover = smoothstep(0.5, 0.68, n) * smoothstep(0.015, 0.12, h) * uClouds;
+                float lit = clamp(0.72 + (n - fbm(cp + normalize(uSunDir).xz * 0.16)) * 3.2, 0.42, 1.0);
+                vec3 cloud = mix(uTopColor * 0.75 + 0.18, vec3(0.93, 0.92, 0.9), lit) * (0.45 + 0.55 * uSunStrength);
+                col = mix(col, cloud, cover * 0.9);
+              }
               gl_FragColor = vec4(col, 1.0);
+              #include <colorspace_fragment>
             }
           `}
         />
@@ -121,7 +149,7 @@ export function AtmosphericSkyFallback({
         <Lightformer
           form="ring"
           intensity={clean ? 1.8 : 2.2}
-          color="#7cc4fa"
+          color={clean ? '#7cc4fa' : '#b9d8ef'}
           position={[0, 26, 0]}
           rotation={[Math.PI / 2, 0, 0]}
           scale={56}
@@ -147,7 +175,7 @@ export function AtmosphericSkyFallback({
         <Lightformer
           form="rect"
           intensity={clean ? 1.4 : 2.1}
-          color="#a8d5f7"
+          color={clean ? '#a8d5f7' : '#c3dbec'}
           position={[-32, 10, -18]}
           rotation={[0, Math.PI * 0.65, 0]}
           scale={[52, 14, 1]}

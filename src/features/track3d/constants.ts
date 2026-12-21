@@ -35,6 +35,8 @@ export interface QualityProfile {
   postFx: 'full' | 'lite' | 'off';
   /** Rival cars farther than this (metres from camera) use the light far LOD. */
   farLodDistance: number;
+  /** Trees planted, relative to the circuit's full forest. */
+  treeDensity: number;
 }
 
 const PROFILES: Record<GraphicsQuality, QualityProfile> = {
@@ -46,6 +48,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     hdriSky: true,
     postFx: 'full',
     farLodDistance: 70,
+    treeDensity: 1,
   },
   STANDARD: {
     dpr: [1, 1.5],
@@ -55,6 +58,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     hdriSky: false,
     postFx: 'off',
     farLodDistance: 40,
+    treeDensity: 0.7,
   },
   SAVER: {
     dpr: [1, 1.25],
@@ -64,6 +68,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     hdriSky: false,
     postFx: 'off',
     farLodDistance: 24,
+    treeDensity: 0.35,
   },
 };
 

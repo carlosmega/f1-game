@@ -182,6 +182,7 @@ export function CarPrototypeModal({ roster, initialTeamId, onClose }: CarPrototy
             <Suspense fallback={null}>
               <RB22CarModel
                 team={team}
+                driver={leadDriver}
                 compound={compound}
                 aeroMode={aeroMode}
                 wetMode={lighting === 'WET_NIGHT'}

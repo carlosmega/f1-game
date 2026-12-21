@@ -6,7 +6,7 @@ El código fuente de **APEX 26 — Simulador de Estrategia F1** utiliza los sigu
 - **Archivos**: `public/models/f1-2026-rb22.glb` (280,939 tris, Showroom/Garaje), `public/models/f1-2026-rb22-hero.glb` (69,850 tris, monoplaza protagonista en pista conservando el 100% de los patrocinadores y calcas originales con `lockBorder`) y `public/models/f1-2026-rb22-lod.glb` (55,020 tris, LOD de normales suaves con Meshopt para los rivales cercanos instanciados en GPU) y `public/models/f1-2026-rb22-far.glb` (~21,400 tris, versión simplificada con gltf-transform — `weld` + `simplify` + texturas a 512 px + Meshopt — para los rivales lejanos). Las versiones LOD son obras derivadas del modelo original, bajo la misma licencia CC BY 4.0
 - **Modelo**: *"2026 Redbull RB22"* por **Tyler_Dave** (Sketchfab)
 - **Licencia**: [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
-- **Modificaciones**: Simplificación Meshopt preservando normales (`lockBorder: true`) para protagonista Hero + LOD de rivales instanciados en GPU, filtrado anisotrópico 16×, repintado dinámico PBR *clearcoat* para las 10 escuderías de la parrilla 2026 y LED trasero interactivo de lluvia / Modo Override 350kW.
+- **Modificaciones**: Simplificación Meshopt preservando normales (`lockBorder: true`) para protagonista Hero + LOD de rivales instanciados en GPU, filtrado anisotrópico 16×, decoraciones pintadas por shader (colores, líneas, número y nombre del equipo, sin logotipos de patrocinadores) para las escuderías sin modelo propio y LED trasero interactivo de lluvia / Modo Override 350kW.
 
 ## Modelos 3D por Escudería (decoración y patrocinadores reales)
 Los equipos con modelo propio lo usan en pista, en el garaje y como coche protagonista; el resto usa el RB22 pintado con sus colores. Cada uno tiene dos versiones derivadas del original (cabina interior retirada, simplificación con meshoptimizer, texturas WebP y compresión Meshopt): `f1-2026-<equipo>.glb` (~62K tris, texturas 1024 px) y `f1-2026-<equipo>-far.glb` (25–42K tris, texturas 512 px). Las versiones derivadas se publican bajo la misma licencia CC BY 4.0.
@@ -26,15 +26,8 @@ Modelos de entorno real colocados alrededor del trazado GPS. La pista, los piano
 - **Cielo 360° HDRI 1K**: `public/hdri/gp_daylight_1k.hdr` — [*"Kloofendal 48d Partly Cloudy (Pure Sky)"*](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) (Poly Haven)
 - **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/)
 
-## Activos Modulares 3D `.glb` de Pista (Poly Haven Fotogrametría)
-- **Torres de Reflectores**: `public/models/track-floodlight.glb` — [*"Flood Lights"*](https://polyhaven.com/a/flood_lights)
-- **Barreras de Concreto FIA**: `public/models/track-barrier.glb` — [*"Concrete Road Barrier 02"*](https://polyhaven.com/a/concrete_road_barrier_02)
-- **Pilas de Llantas de Contención**: `public/models/track-tyre.glb` — [*"Old Tyre"*](https://polyhaven.com/a/old_tyre)
-- **Vallas Perimetrales FIA**: `public/models/track-fence.glb` — [*"Modular Chainlink Fence"*](https://polyhaven.com/a/modular_chainlink_fence)
-- **Árboles 3D por Bioma (Bosque Mixto)**: `public/models/track-tree-jacaranda.glb` ([*"Jacaranda Tree"*](https://polyhaven.com/a/jacaranda_tree)), `public/models/track-tree-pine.glb` ([*"Pine Tree 01"*](https://polyhaven.com/a/pine_tree_01)) y `public/models/track-tree-broadleaf.glb` ([*"Island Tree 01"*](https://polyhaven.com/a/island_tree_01))
-- **Arbustos y Vegetación de Talud**: `public/models/track-shrub.glb` — [*"Shrub 02"*](https://polyhaven.com/a/shrub_02)
-- **Afloramientos Rocosos / Acantilados**: `public/models/track-rock-face.glb` — [*"Rock Face 01"*](https://polyhaven.com/a/rock_face_01)
-- **Licencia**: [CC0 1.0 Universal (Dominio Público)](https://creativecommons.org/publicdomain/zero/1.0/) (optimizados a `.glb` Meshopt con texturas 512px para renderizado instanciado en GPU).
+## Vegetación, vallas, muros, gradas y boxes
+Geometría y texturas procedurales propias del juego (`src/features/track3d/geometry/vegetation.ts`, `tracksideLayout.ts`, `scene/PitComplex.tsx`…): sin activos externos.
 
 ## Trazados GPS de Circuitos FIA
 - **Archivo**: `src/domain/circuits/circuitGpsData.ts`

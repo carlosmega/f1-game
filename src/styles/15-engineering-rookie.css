@@ -154,6 +154,15 @@
 
 .wind-tunnel-stage.wt-3d {
   height: clamp(200px, 34vh, 320px);
+  flex-shrink: 0;
+}
+
+/* Pinned: the tunnel stays at the top of the scrolling body while the controls below change. */
+.wind-tunnel-stage.wt-pinned {
+  position: sticky;
+  top: -14px;
+  z-index: 4;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
 }
 
 .wt-3d-loading {
@@ -1217,6 +1226,17 @@
 }
 
 @media (max-width: 900px) {
+  /* One column: let the tunnel's sticky range cover the whole scroll, upgrades included. */
+  .eng-left-col,
+  .eng-right-col {
+    display: contents;
+  }
+  .eng-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
   .eng-grid,
   .guide-causes-grid,
   .guide-tools-grid,
@@ -1236,3 +1256,289 @@
   }
 }
 
+
+/* ── Wind tunnel: HUD and pin ─────────────────────────────────── */
+.wt-hud {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  pointer-events: none;
+}
+.wt-hud span {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(3, 6, 12, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+.wt-hud .wt-hud-down { color: #86efac; }
+.wt-hud .wt-hud-drag { color: #fca5a5; }
+
+.wt-pin-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(3, 6, 12, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+.wt-pin-btn[aria-pressed='false'] {
+  border-color: rgba(148, 163, 184, 0.3);
+  color: #94a3b8;
+}
+
+
+/* ── Wind tunnel lab (controls + explanations) ──────────────────────────────── */
+.wt-lab {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.wt-lab-control {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(9, 14, 24, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  min-width: 0;
+}
+.wt-lab-wide {
+  grid-column: 1 / -1;
+}
+.wt-lab-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+.wt-lab-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.64rem;
+}
+.wt-lab-head b {
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  text-align: right;
+}
+.wt-range {
+  width: 100%;
+  accent-color: #38bdf8;
+  height: 22px;
+}
+.wt-range-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.58rem;
+  color: #64748b;
+  margin-top: -4px;
+}
+.wt-lab-explain {
+  margin: 0;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+.wt-lab-explain b.delta-good { color: #4ade80; }
+.wt-lab-explain b.delta-bad { color: #f87171; }
+.wt-loads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 0.68rem;
+  color: #94a3b8;
+}
+.wt-loads b {
+  color: #f8fafc;
+  font-family: var(--font-mono);
+}
+.wt-loads span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.wt-ic-down { color: #4ade80; }
+.wt-ic-drag { color: #f87171; }
+
+.wt-balance-bar {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(248, 113, 113, 0.18), rgba(148, 163, 184, 0.14) 50%, rgba(56, 189, 248, 0.18));
+}
+.wt-balance-window {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: rgba(74, 222, 128, 0.35);
+  border: 1px solid rgba(74, 222, 128, 0.7);
+}
+.wt-balance-marker {
+  position: absolute;
+  top: -3px;
+  width: 4px;
+  height: 16px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: #f8fafc;
+  box-shadow: 0 0 0 2px #0b101a;
+  transition: left 0.25s ease;
+}
+
+.wt-sweep {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  height: 104px;
+}
+.wt-sweep-col {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.wt-sweep-val {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: #cbd5e1;
+  text-align: center;
+}
+.wt-sweep-track {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.wt-sweep-bar {
+  width: min(28px, 70%);
+  border-radius: 4px 4px 0 0;
+  background: #3b82f6;
+  opacity: 0.55;
+  transition: height 0.3s ease;
+}
+.wt-sweep-col.best .wt-sweep-bar {
+  background: #4ade80;
+  opacity: 0.9;
+}
+.wt-sweep-col.current .wt-sweep-bar {
+  opacity: 1;
+  box-shadow: 0 0 0 2px #0b101a, 0 0 0 3px #f8fafc;
+}
+.wt-sweep-lbl {
+  font-size: 0.6rem;
+  color: #94a3b8;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wt-sweep-col.current .wt-sweep-lbl {
+  color: #f8fafc;
+  font-weight: 700;
+}
+
+.wt-layer-chips {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #64748b;
+}
+.wt-layer-chips button {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #94a3b8;
+}
+.wt-layer-chips button.on {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+@media (max-width: 600px) {
+  .wt-lab {
+    grid-template-columns: 1fr;
+  }
+  .wt-hud {
+    font-size: 0.6rem;
+  }
+  .wt-legend {
+    font-size: 0.55rem;
+    gap: 2px 7px;
+  }
+}
+
+@media (max-width: 600px) {
+  /* A compact header leaves the pinned tunnel and its controls most of the screen. */
+  .eng-modal .modal-head {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 12px;
+  }
+  .eng-modal .modal-head h2 {
+    font-size: 1.05rem;
+  }
+  .eng-modal .kicker-tag {
+    font-size: 0.58rem;
+  }
+  .eng-modal .eng-resources {
+    width: 100%;
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .eng-modal .eng-res-pill {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+  }
+  .eng-modal .eng-res-pill small {
+    font-size: 0.52rem;
+  }
+  .eng-modal .eng-res-pill strong {
+    font-size: 0.74rem;
+  }
+  .eng-modal .btn-icon-close {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+  }
+  .wt-hud {
+    right: 62px;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .wt-hud span {
+    padding: 1px 5px;
+  }
+}

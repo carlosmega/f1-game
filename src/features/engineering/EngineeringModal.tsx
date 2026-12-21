@@ -4,6 +4,8 @@ import {
   Eye,
   FlaskConical,
   Gauge,
+  Pin,
+  PinOff,
   Sparkles,
   Timer,
   TrendingUp,
@@ -13,7 +15,7 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { CIRCUITS } from '../../domain/circuits/circuits';
-import { deriveAeroMetrics, type AeroMetrics } from '../../domain/engineering/aeroMetrics';
+import { aeroLoadsAt, deriveAeroMetrics, type AeroMetrics } from '../../domain/engineering/aeroMetrics';
 import {
   canAffordUpgrade,
   createDefaultEngineeringState,
@@ -33,8 +35,13 @@ import type {
   WingSetupLevel,
 } from '../../domain/types';
 
+import type { WindTunnelLayers } from './windTunnel/WindTunnel3D';
+import { WindTunnelLab, type WingSweepPoint } from './windTunnel/WindTunnelLab';
+
 // three.js scene: loaded only when the modal opens.
 const WindTunnel3D = lazy(() => import('./windTunnel/WindTunnel3D'));
+
+const WING_LEVELS: WingSetupLevel[] = [-2, -1, 0, 1, 2];
 
 interface EngineeringModalProps {
   roster: Roster;
@@ -87,6 +94,17 @@ export function EngineeringModal({
   } | null>(null);
 
   const team = useMemo(() => findTeam(roster, playerTeamId), [roster, playerTeamId]);
+  // Tunnel desk: fan speed and visible layers are tunnel-only; the wing is the real setup.
+  const [airSpeedKmh, setAirSpeedKmh] = useState(250);
+  const [layers, setLayers] = useState<WindTunnelLayers>({ smoke: true, lines: true, forces: true });
+  const [previousWing, setPreviousWing] = useState<WingSetupLevel | null>(null);
+  // The 3D view stays pinned at the top while the player scrolls through the controls.
+  const [tunnelPinned, setTunnelPinned] = useState(true);
+  const changeWing = (w: WingSetupLevel) => {
+    if (w === engineering.setup.wingSetup) return;
+    setPreviousWing(engineering.setup.wingSetup);
+    onUpdateSetup({ wingSetup: w });
+  };
 
   // Build simulated state (either current installed state, or a "what-if" preview of an upgrade)
   const simulatedEngineering = useMemo(() => {
@@ -152,6 +170,25 @@ export function EngineeringModal({
     }),
     [activeSim.downforceIndex, activeSim.dragIndex, activeEngineering.setup.wingSetup]
   );
+  const loads = useMemo(() => aeroLoadsAt(activeAero, airSpeedKmh), [activeAero, airSpeedKmh]);
+  // Every wing level on this circuit, so the lab can show which one wins and what each step costs.
+  const wingSweep = useMemo<WingSweepPoint[]>(
+    () =>
+      WING_LEVELS.map((w) => {
+        const eng = { ...activeEngineering, setup: { ...activeEngineering.setup, wingSetup: w } };
+        const sim = simulateCarOnCircuit({ roster, playerTeamId, circuitId, engineering: eng });
+        const m = deriveAeroMetrics(eng, sim);
+        return {
+          wing: w,
+          lapTimeSec: sim.projectedLapTimeSec,
+          topSpeedKmh: sim.projectedTopSpeedKmh,
+          downforceKg250: m.downforceKg250,
+          dragKg300: m.dragKg300,
+        };
+      }),
+    [activeEngineering, roster, playerTeamId, circuitId]
+  );
+  const circuitName = CIRCUITS.find((c) => c.id === circuitId)?.city ?? circuitId;
   const previewGainSec = previewTarget
     ? Number((previewSim.projectedLapTimeSec - currentSim.projectedLapTimeSec).toFixed(3))
     : 0;
@@ -239,24 +276,61 @@ export function EngineeringModal({
                   </button>
                 ))}
               </div>
+            </div>
 
-              {/* 3D wind tunnel: the team's car in a dark studio with streamlines driven by the aero numbers */}
-              <div className="wind-tunnel-stage wt-3d">
-                <Suspense fallback={<div className="wt-3d-loading">Encendiendo túnel…</div>}>
-                  <WindTunnel3D
-                    team={team}
-                    flow={flow}
-                    airSpeedKmh={activeAero.topSpeedKmh}
-                    highlight={previewTarget?.dept ?? null}
-                  />
-                </Suspense>
-                <div className="wt-legend">
-                  <span><i className="wt-dot free" /> Flujo libre</span>
-                  <span><i className="wt-dot fast" /> Aire acelerado (baja presión)</span>
-                  <span><i className="wt-dot high" /> Alta presión</span>
-                  <span><i className="wt-dot wake" /> Estela</span>
-                </div>
+            {/* 3D wind tunnel: pinned (sticky) so it stays in view while the values below change */}
+            <div className={`wind-tunnel-stage wt-3d${tunnelPinned ? ' wt-pinned' : ''}`}>
+              <Suspense fallback={<div className="wt-3d-loading">Encendiendo túnel…</div>}>
+                <WindTunnel3D
+                  team={team}
+                  flow={flow}
+                  airSpeedKmh={airSpeedKmh}
+                  highlight={previewTarget?.dept ?? null}
+                  loads={loads}
+                  layers={layers}
+                />
+              </Suspense>
+              <div className="wt-hud" aria-hidden="true">
+                <span>
+                  <b>{airSpeedKmh}</b> km/h
+                </span>
+                <span className="wt-hud-down" title="Carga en el eje delantero">↓ Del {loads.frontKg}</span>
+                <span className="wt-hud-down" title="Carga en el eje trasero">↓ Tras {loads.rearKg}</span>
+                <span className="wt-hud-drag" title="Resistencia al avance">→ {loads.dragKg} kg</span>
               </div>
+              <button
+                type="button"
+                className="wt-pin-btn"
+                onClick={() => setTunnelPinned((p) => !p)}
+                aria-pressed={tunnelPinned}
+                title={tunnelPinned ? 'Soltar: el túnel se desplaza con la página' : 'Fijar el túnel arriba mientras cambias valores'}
+              >
+                {tunnelPinned ? <Pin size={12} /> : <PinOff size={12} />}
+                <span>{tunnelPinned ? 'Fijo' : 'Fijar'}</span>
+              </button>
+              <div className="wt-legend">
+                <span><i className="wt-dot free" /> Flujo libre</span>
+                <span><i className="wt-dot fast" /> Aire acelerado (baja presión)</span>
+                <span><i className="wt-dot high" /> Alta presión</span>
+                <span><i className="wt-dot wake" /> Estela</span>
+              </div>
+            </div>
+
+            <div className="eng-card">
+              <WindTunnelLab
+                wing={engineering.setup.wingSetup}
+                onWing={changeWing}
+                previousWing={previousWing}
+                airSpeedKmh={airSpeedKmh}
+                onAirSpeed={setAirSpeedKmh}
+                loads={loads}
+                frontBalancePct={activeAero.frontBalancePct}
+                balanceWindow={activeAero.balanceWindow}
+                sweep={wingSweep}
+                circuitName={circuitName}
+                layers={layers}
+                onLayers={setLayers}
+              />
 
               <AeroMetricsTable
                 current={activeAero}
@@ -323,7 +397,7 @@ export function EngineeringModal({
                       key={w.val}
                       type="button"
                       className={engineering.setup.wingSetup === w.val ? 'active' : ''}
-                      onClick={() => onUpdateSetup({ wingSetup: w.val })}
+                      onClick={() => changeWing(w.val)}
                     >
                       <b>{w.short}</b>
                       <small>{w.label}</small>

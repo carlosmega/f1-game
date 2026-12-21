@@ -86,7 +86,8 @@ export function TrackScene3D({
   const clean = visualStyle === 'CLEAN';
 
   // Adaptive resolution: PerformanceMonitor samples the real frame rate and we scale the pixel
-  // ratio between 75% of native-1x and the profile's cap. Driven through the `dpr` prop (React
+  // ratio between a floor and the profile's cap. The floor is 75% of native on an ordinary monitor
+  // but a full 1x on dense (phone) screens, where less shows as visible blocks. Driven through the `dpr` prop (React
   // state) because the Canvas re-applies that prop on every render.
   const maxDpr = useMemo(() => {
     const [lo, hi] = Array.isArray(profile.dpr) ? profile.dpr : [profile.dpr, profile.dpr];
@@ -95,7 +96,7 @@ export function TrackScene3D({
   }, [profile.dpr]);
   const [perf, setPerf] = useState({ quality, factor: 1 });
   const perfFactor = perf.quality === quality ? perf.factor : 1; // a new tier starts at full res
-  const minDpr = Math.min(maxDpr, 0.75);
+  const minDpr = Math.min(maxDpr, typeof window !== 'undefined' && window.devicePixelRatio >= 2 ? 1 : 0.75);
   const dpr = Math.round((minDpr + (maxDpr - minDpr) * perfFactor) * 20) / 20;
 
   return (
@@ -113,7 +114,8 @@ export function TrackScene3D({
           gl={{
             // With post-processing, MSAA happens on the composer's buffers and tone mapping moves
             // to the end of the effect chain, so the renderer itself outputs linear HDR.
-            antialias: !withComposer && quality !== 'SAVER',
+            // Kept in the saver profile too: phone GPUs do it almost for free.
+            antialias: !withComposer && !isSoftware,
             stencil: false,
             powerPreference: quality === 'SAVER' ? 'low-power' : 'high-performance',
             toneMapping: withComposer ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping,

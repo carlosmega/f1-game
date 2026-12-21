@@ -405,7 +405,7 @@
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: 112px;
+  bottom: 136px;
   z-index: 28;
   width: min(720px, calc(100% - 24px));
   display: flex;
@@ -588,6 +588,7 @@
 
 /* The Zero-Scroll 2-Row Bottom Command Bar */
 .compact-command-bar {
+  position: relative;
   pointer-events: auto;
   width: min(940px, calc(100vw - 20px));
   max-width: 100%;
@@ -1039,7 +1040,7 @@
     font-size: 0.65rem;
   }
   .stage-banner {
-    bottom: 138px;
+    bottom: 164px;
     padding: 8px 10px;
     gap: 8px;
   }
@@ -1161,5 +1162,90 @@
   to {
     transform: scale(1);
     opacity: 1;
+  }
+}
+
+/* ── Collapsible race tools dock ───────────────────────────────────────────── */
+.dock-hide-handle {
+  position: absolute;
+  top: -22px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 8px 8px 0 0;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-bottom: none;
+  background: rgba(10, 14, 22, 0.88);
+  color: var(--text-secondary, #94a3b8);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.dock-hide-handle:hover {
+  color: #f8fafc;
+}
+
+.dock-collapsed-tab {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: calc(100vw - 20px);
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(10, 14, 22, 0.9);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  color: #e2e8f0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  animation: popUpIn 150ms ease-out;
+}
+.dock-collapsed-tab:hover {
+  border-color: rgba(226, 232, 240, 0.6);
+}
+.dct-label {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 0.62rem;
+  color: #94a3b8;
+}
+.dct-driver {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border-left: 3px solid;
+  background: rgba(30, 41, 59, 0.7);
+  font-variant-numeric: tabular-nums;
+}
+.dct-flag {
+  font-style: normal;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.6rem;
+}
+
+/* With the dock folded the start / finish banner sits right above the tab. */
+.cinema-stage.dock-collapsed .stage-banner {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 58px);
+}
+@media (max-width: 860px) {
+  .cinema-stage.dock-collapsed .floating-minimap-wrap:not(.has-stage-banner) {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 58px);
+  }
+}
+@media (max-width: 480px) {
+  .dct-label {
+    display: none;
   }
 }

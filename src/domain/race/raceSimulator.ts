@@ -17,6 +17,7 @@ import {
   initialGridLane2D,
   stepLateralPhysics2D,
 } from './lateralPhysics2D';
+import { classificationProgress, stepCoolDown } from './coolDownLap';
 import { getSimTrack2D } from './simTrack2D';
 import type {
   CarState,
@@ -199,7 +200,24 @@ function applyLongitudinalInertia(
 /** Active runners always classify ahead of DNF retirements (which order by distance covered). */
 function compareCarsClassification(a: CarState, b: CarState): number {
   if (a.dnf !== b.dnf) return a.dnf ? 1 : -1;
-  return b.totalProgress - a.totalProgress;
+  // Cars that have taken the flag are classified in the order they crossed the line, ahead
+  // of everyone still racing; their cool-down lap never moves them.
+  const ra = a.finishRank;
+  const rb = b.finishRank;
+  if (ra !== undefined || rb !== undefined) {
+    if (ra === undefined) return 1;
+    if (rb === undefined) return -1;
+    return ra - rb;
+  }
+  return classificationProgress(b) - classificationProgress(a);
+}
+
+/** Gap in seconds between two classified cars, by the flag times when both have finished. */
+function gapSeconds(ahead: CarState, car: CarState, refLap: number): number {
+  if (ahead.finishTime !== undefined && car.finishTime !== undefined) {
+    return Math.max(0, car.finishTime - ahead.finishTime);
+  }
+  return Math.max(0, (classificationProgress(ahead) - classificationProgress(car)) * refLap);
 }
 
 export const SPRINT_LAPS = 10;
@@ -725,17 +743,14 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       car.overrideAvailable = false;
       continue;
     }
-    const progGapToLeader = Math.max(0, leader.totalProgress - car.totalProgress);
-    car.gapToLeader = progGapToLeader * refLap;
+    car.gapToLeader = gapSeconds(leader, car, refLap);
     if (i === 0) {
       car.interval = 0;
       car.dirtyAir = 0;
       car.overrideAvailable = false;
     } else {
       const ahead = ordered[i - 1];
-      const intervalSec = ahead.dnf
-        ? 99
-        : Math.max(0, (ahead.totalProgress - car.totalProgress) * refLap);
+      const intervalSec = ahead.dnf ? 99 : gapSeconds(ahead, car, refLap);
       car.interval = ahead.dnf ? 0 : intervalSec;
       car.dirtyAir = !car.inPitLane && intervalSec < 1.6 ? Math.max(0, 1 - intervalSec / 1.6) : 0;
       // 2026 Manual Override available within 1.0s of car ahead after lap 2 under Green flag
@@ -1455,6 +1470,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
 
       if (completedLapNum >= state.totalLaps) {
         car.finished = true;
+        car.finishRank = state.cars.filter((c) => c.finishRank !== undefined).length + 1;
+        car.finishTime = state.elapsedTime;
       }
       if (car.position === 1) {
         leaderLap = car.lap;
@@ -1507,6 +1524,9 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     }
   }
 
+  // 4.4. Cars that have taken the flag drive their cool-down lap (never affects the result).
+  stepCoolDown(state.cars, circuit, dtSec);
+
   // 4.5. Step unified 2D lateral physics (steering, anticipation, passing, and hull separation)
   stepLateralPhysics2D(state.cars, circuit, dtSec, state.elapsedTime);
 
@@ -1519,11 +1539,9 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       car.gapToLeader = 0;
       car.interval = 0;
     } else {
-      car.gapToLeader = Math.max(0, (newLeader.totalProgress - car.totalProgress) * refLap);
+      car.gapToLeader = gapSeconds(newLeader, car, refLap);
       car.interval =
-        idx === 0 || state.cars[idx - 1].dnf
-          ? 0
-          : Math.max(0, (state.cars[idx - 1].totalProgress - car.totalProgress) * refLap);
+        idx === 0 || state.cars[idx - 1].dnf ? 0 : gapSeconds(state.cars[idx - 1], car, refLap);
     }
   });
 
@@ -1533,8 +1551,12 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     state.cars.every((c) => c.finished || c.dnf) ||
     (newLeader.finished && finishedCount >= Math.max(1, Math.floor(activeCount * 0.8)))
   ) {
+    // Everyone still running is classified where they are and starts their cool-down lap.
+    let rank = state.cars.filter((c) => c.finishRank !== undefined).length;
     state.cars.forEach((c) => {
-      if (!c.dnf) c.finished = true;
+      if (c.dnf) return;
+      if (c.finishRank === undefined) c.finishRank = ++rank;
+      c.finished = true;
     });
     state.status = 'FINISHED';
     addEvent(state, {

@@ -60,6 +60,21 @@ export interface CarIncident {
 
 export type PassStyle = 'STRAIGHT_TOW' | 'DIVEBOMB' | 'OUTSIDE' | 'SWITCHBACK';
 
+export type CoolDownPhase = 'CRUISE' | 'PIT_IN' | 'PARKED';
+
+export interface CoolDownState {
+  phase: CoolDownPhase;
+  /** Real road speed, m/s. */
+  speedMs: number;
+  /** Race distance (laps) when the car took the flag: what the classification uses. */
+  finishTotal: number;
+  /** Lane (world m from centreline) and race distance when the car turned into the pit lane. */
+  entryLane?: number;
+  entryTotal?: number;
+  /** Parc fermé bay, 0 = front of the queue. */
+  bay?: number;
+}
+
 export interface CarState {
   driverId: string;
   /** Driver this car is committed to overtaking (move in progress), if any. */
@@ -156,6 +171,12 @@ export interface CarState {
   pitStops: number;
   usedDryCompounds: TyreCompound[];
   finished: boolean;
+  /** Order in which the car took the chequered flag (1 = winner). */
+  finishRank?: number;
+  /** Race time (s) when the car took the chequered flag. */
+  finishTime?: number;
+  /** Cool-down lap and parc fermé after the flag (see coolDownLap.ts). */
+  coolDown?: CoolDownState;
   dnf: boolean;
   /** Per-lap history for uPlot charts */
   telemetry: LapTelemetryPoint[];

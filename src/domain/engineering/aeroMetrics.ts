@@ -71,3 +71,33 @@ function round(v: number, digits: number): number {
   const f = 10 ** digits;
   return Math.round(v * f) / f;
 }
+
+/** Minimum 2026 car mass with driver (kg): the yardstick for "enough downforce to drive upside down". */
+export const CAR_MIN_MASS_KG = 768;
+
+export interface AeroLoads {
+  downforceKg: number;
+  frontKg: number;
+  rearKg: number;
+  dragKg: number;
+  /** Power spent pushing through the air at this speed (kW). */
+  dragPowerKw: number;
+  /** Downforce as a share of the car's weight (1 = could stick to a ceiling). */
+  weightRatio: number;
+}
+
+/** The forces the tunnel balance reads at `kmh`: both grow with the square of the air speed. */
+export function aeroLoadsAt(metrics: Pick<AeroMetrics, 'clA' | 'cdA' | 'frontBalancePct'>, kmh: number): AeroLoads {
+  const downN = aeroForceN(metrics.clA, kmh);
+  const dragN = aeroForceN(metrics.cdA, kmh);
+  const downforceKg = downN / G;
+  const front = metrics.frontBalancePct / 100;
+  return {
+    downforceKg: Math.round(downforceKg),
+    frontKg: Math.round(downforceKg * front),
+    rearKg: Math.round(downforceKg * (1 - front)),
+    dragKg: Math.round(dragN / G),
+    dragPowerKw: Math.round((dragN * (kmh / 3.6)) / 1000),
+    weightRatio: round(downforceKg / CAR_MIN_MASS_KG, 2),
+  };
+}

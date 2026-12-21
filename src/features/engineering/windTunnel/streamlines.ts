@@ -23,12 +23,17 @@ export interface StreamlineGeometry {
   colors: Float32Array;
   /** Random phase per line (per vertex), so streaks do not march in lockstep. */
   seeds: Float32Array;
+  /** Every line as a polyline of STREAMLINE_STEPS points (xyz), for smoke particles. */
+  points: Float32Array;
+  /** rgb per polyline point. */
+  pointColors: Float32Array;
   lineCount: number;
 }
 
 const Z_IN = 6.5;
 const Z_OUT = -9;
 const STEPS = 120;
+export const STREAMLINE_STEPS = STEPS;
 
 /** Height of the car's top surface at lateral offset x and position z (0 = no bodywork). */
 export function bodyHeight(x: number, z: number): number {
@@ -76,6 +81,9 @@ export function buildStreamlines(params: FlowParams, seed = 7): StreamlineGeomet
   const along = new Float32Array(segs * 2);
   const colors = new Float32Array(segs * 2 * 3);
   const seeds = new Float32Array(segs * 2);
+  const points = new Float32Array(lineCount * STEPS * 3);
+  const pointColors = new Float32Array(lineCount * STEPS * 3);
+  let line = 0;
 
   const ys = new Float32Array(STEPS);
   const xs = new Float32Array(STEPS);
@@ -125,6 +133,18 @@ export function buildStreamlines(params: FlowParams, seed = 7): StreamlineGeomet
       else if (ys[i] > h + 0.12 && rise < 0.01) kind[i] = 2;
     }
 
+    for (let j = 0; j < STEPS; j++) {
+      const o = (line * STEPS + j) * 3;
+      points[o] = xs[j];
+      points[o + 1] = ys[j];
+      points[o + 2] = lerp(Z_IN, Z_OUT, j / (STEPS - 1));
+      const c = KIND_COLORS[kind[j]];
+      pointColors[o] = c[0];
+      pointColors[o + 1] = c[1];
+      pointColors[o + 2] = c[2];
+    }
+    line++;
+
     for (let i = 0; i < STEPS - 1; i++) {
       for (let k = 0; k < 2; k++) {
         const j = i + k;
@@ -144,7 +164,7 @@ export function buildStreamlines(params: FlowParams, seed = 7): StreamlineGeomet
     }
   }
 
-  return { positions, along, colors, seeds, lineCount };
+  return { positions, along, colors, seeds, points, pointColors, lineCount };
 }
 
 const KIND_COLORS: ReadonlyArray<readonly [number, number, number]> = [

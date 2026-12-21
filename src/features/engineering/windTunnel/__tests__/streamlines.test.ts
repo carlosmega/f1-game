@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyHeight, buildStreamlines } from '../streamlines';
+import { bodyHeight, buildStreamlines, STREAMLINE_STEPS } from '../streamlines';
 
 describe('wind tunnel streamlines', () => {
   it('never pass through the bodywork', () => {
@@ -28,5 +28,19 @@ describe('wind tunnel streamlines', () => {
       return m;
     };
     expect(maxY(1)).toBeGreaterThan(maxY(0) + 0.2);
+  });
+});
+
+describe('streamline polylines (smoke paths)', () => {
+  it('match the drawn segments point for point', () => {
+    const s = buildStreamlines({ downforce: 0.4, drag: 0.4, wing: 1 });
+    expect(s.points.length).toBe(s.lineCount * STREAMLINE_STEPS * 3);
+    for (let line = 0; line < s.lineCount; line++) {
+      for (let j = 0; j < STREAMLINE_STEPS - 1; j++) {
+        const seg = (line * (STREAMLINE_STEPS - 1) + j) * 2 * 3;
+        const pt = (line * STREAMLINE_STEPS + j) * 3;
+        for (let k = 0; k < 3; k++) expect(s.points[pt + k]).toBe(s.positions[seg + k]);
+      }
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aeroForceN, deriveAeroMetrics } from '../engineering/aeroMetrics';
+import { aeroForceN, aeroLoadsAt, deriveAeroMetrics } from '../engineering/aeroMetrics';
 import { createDefaultEngineeringState, simulateCarOnCircuit } from '../engineering/engineering';
 import { createDefaultRoster } from '../roster/roster';
 
@@ -39,5 +39,18 @@ describe('aero metrics', () => {
 
   it('improves efficiency with aero upgrades', () => {
     expect(metricsFor(0, 3).efficiency).toBeGreaterThan(metricsFor(0).efficiency);
+  });
+});
+
+describe('aeroLoadsAt', () => {
+  it('grows with the square of air speed and splits by the balance', () => {
+    const m = { clA: 4, cdA: 1, frontBalancePct: 42 };
+    const a = aeroLoadsAt(m, 150);
+    const b = aeroLoadsAt(m, 300);
+    expect(b.downforceKg / a.downforceKg).toBeCloseTo(4, 1);
+    expect(b.dragKg / a.dragKg).toBeCloseTo(4, 1);
+    expect(Math.abs(b.frontKg + b.rearKg - b.downforceKg)).toBeLessThanOrEqual(1);
+    expect(b.frontKg / b.downforceKg).toBeCloseTo(0.42, 2);
+    expect(b.weightRatio).toBeGreaterThan(1);
   });
 });

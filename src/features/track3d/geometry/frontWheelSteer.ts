@@ -112,12 +112,24 @@ export function emptyWheelBoxes(): Record<WheelCorner, THREE.Box3> {
 export { buildSubGeometry };
 
 /**
- * Wheel roll for one frame: distance over radius, capped so a fast wheel never seems to
- * turn backwards (the stroboscopic "wagon wheel" effect) — slop-newyork caps it at 0.48 rad.
+ * Largest wheel rotation drawn in one frame (rad, 13.75°).
+ *
+ * A wheel at racing speed turns several times per frame, far more than a screen can show: past
+ * half the spacing of the rim's spokes it reads as spinning backwards or flickering (the
+ * wagon-wheel effect). Staying under 18°, half the pitch of a 10-spoke rim, keeps every car's
+ * wheels visibly rolling forward at any speed and any frame rate.
  */
-export function wheelSpinStep(distance: number, radius: number, maxStep = 0.48): number {
+export const WHEEL_SPIN_MAX_STEP = 0.24;
+
+/**
+ * Rotation (rad) to add to a wheel this frame for `distance` covered on a wheel of `radius`.
+ * True rolling at low speed, easing smoothly into the visible limit; `speedNorm` (0–1) keeps a
+ * little extra pace at top speed so a fast car's wheels still look quicker than a slow one's.
+ */
+export function wheelSpinStep(distance: number, radius: number, speedNorm = 0): number {
   if (!(distance > 0) || !(radius > 0)) return 0;
-  return Math.min(maxStep, distance / radius);
+  const limit = WHEEL_SPIN_MAX_STEP * (0.6 + 0.4 * Math.max(0, Math.min(1, speedNorm)));
+  return limit * Math.tanh(distance / radius / limit);
 }
 
 /**
@@ -218,7 +230,7 @@ export function extractSteerableFrontWheels(root: THREE.Object3D): SteerableFron
 export const WHEELBASE_MODEL_M = 3.6;
 const MAX_STEER_RAD = 0.3;
 /** Drawn a little larger than the true geometric angle so steering reads from a TV camera. */
-const STEER_VISUAL_GAIN = 1.6;
+const STEER_VISUAL_GAIN = 1.25;
 
 /**
  * Front-wheel angle that matches the motion actually drawn: a car that turns its nose by
@@ -243,3 +255,47 @@ export function splitAckermann(angle: number): { flAngle: number; frAngle: numbe
     : { flAngle: angle * 0.94, frAngle: angle * 1.06 };
 }
 
+
+const fixInRoot = new THREE.Matrix4();
+const rootInverse = new THREE.Matrix4();
+
+/**
+ * Poses the wheels split out by `extractSteerableFrontWheels`: steering on the front pivots
+ * and roll on all four.
+ *
+ * `groundFix` is an optional world-space correction (road-plane pose × inverse body pose) that
+ * keeps the wheels planted on the road while the sprung body above them pitches and rolls —
+ * wheels are unsprung, so they must not lean or lift with the chassis.
+ */
+export function poseWheels(
+  root: THREE.Object3D,
+  wheels: { flPivot: THREE.Group; frPivot: THREE.Group; spins: THREE.Group[] },
+  flAngle: number,
+  frAngle: number,
+  spin: number,
+  groundFix?: THREE.Matrix4 | null
+): void {
+  wheels.flPivot.rotation.y = flAngle;
+  wheels.frPivot.rotation.y = frAngle;
+  for (const g of wheels.spins) g.rotation.x = spin;
+
+  if (groundFix) {
+    root.updateWorldMatrix(true, false);
+    rootInverse.copy(root.matrixWorld).invert();
+    fixInRoot.multiplyMatrices(rootInverse, groundFix).multiply(root.matrixWorld);
+  }
+  const plant = (holder: THREE.Object3D) => {
+    if (!groundFix) {
+      holder.matrixAutoUpdate = true;
+      return;
+    }
+    holder.matrixAutoUpdate = false;
+    holder.updateMatrix();
+    holder.matrix.premultiply(fixInRoot);
+    holder.matrixWorldNeedsUpdate = true;
+  };
+  plant(wheels.flPivot);
+  plant(wheels.frPivot);
+  // Rear wheels hang straight off the root; the front spin groups ride inside their pivots.
+  for (const g of wheels.spins) if (g.parent === root) plant(g);
+}

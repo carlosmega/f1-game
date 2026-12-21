@@ -2,6 +2,8 @@ import {
   Activity,
   AlertTriangle,
   BatteryCharging,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Flame,
   Fuel,
@@ -45,6 +47,9 @@ type ActivePopover =
   | 'FEED';
 
 interface CompactPitWallDockProps {
+  /** Folded down to a one-line tab (player choice, or a start/finish banner is showing). */
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   raceState: RaceState;
   selectedDriverId: string;
   mcResult: MonteCarloResult | null;
@@ -161,6 +166,8 @@ const ERS_PILLS: Array<{ id: ErsMode; short: string; tone: string; title: string
 ];
 
 export function CompactPitWallDock({
+  collapsed = false,
+  onToggleCollapsed,
   raceState,
   selectedDriverId,
   mcResult,
@@ -209,6 +216,30 @@ export function CompactPitWallDock({
   const toggle = (key: Exclude<ActivePopover, null>) => {
     setPopover((prev) => (prev === key ? null : key));
   };
+
+  if (collapsed) {
+    return (
+      <div className="pitwall-dock-layer">
+        <button
+          type="button"
+          className="dock-collapsed-tab"
+          onClick={onToggleCollapsed}
+          aria-expanded={false}
+          title="Mostrar herramientas de carrera"
+        >
+          <Wrench size={13} />
+          <span className="dct-label">Herramientas</span>
+          {playerCars.map((c) => (
+            <span key={c.driverId} className="dct-driver" style={{ borderColor: c.teamColor }}>
+              {c.dnf ? 'OUT' : `P${c.position}`} <b>{c.code}</b>
+            </span>
+          ))}
+          {activeCar.strategy.pitRequested && <em className="dct-flag">BOX</em>}
+          <ChevronUp size={14} />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="pitwall-dock-layer">
@@ -594,6 +625,21 @@ export function CompactPitWallDock({
 
       {/* Compact 2-Row Bottom Command Bar (Zero horizontal scroll, instant 1-click access) */}
       <div className="compact-command-bar" role="toolbar" aria-label="Controles rápidos del Muro de Boxes">
+        {onToggleCollapsed && (
+          <button
+            type="button"
+            className="dock-hide-handle"
+            onClick={() => {
+              setPopover(null);
+              onToggleCollapsed();
+            }}
+            aria-expanded={true}
+            title="Ocultar herramientas de carrera"
+          >
+            <ChevronDown size={13} />
+            <span>Ocultar</span>
+          </button>
+        )}
         {/* Row 1: Driver selector + Live Vitals + Analytics Popovers */}
         <div className="dock-top-row">
           <div className="dock-drivers">

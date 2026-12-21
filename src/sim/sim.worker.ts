@@ -4,6 +4,8 @@ import {
   stepRaceSimulation,
   triggerManualSafetyCar,
 } from '../domain/race/raceSimulator';
+import { getCircuitById } from '../domain/circuits/circuits';
+import { isCoolDownRunning, stepCoolDown } from '../domain/race/coolDownLap';
 import { SeededRNG } from '../domain/rng';
 import type { RaceState, SimSpeed } from '../domain/types';
 import {
@@ -21,6 +23,12 @@ let simSpeed: SimSpeed = 1;
 let tickHandle: ReturnType<typeof setInterval> | null = null;
 let tickCount = 0;
 let lastSignature = '';
+/** Sim seconds of cool-down lap driven since the flag (safety cap). */
+let coolDownSec = 0;
+/** Sim speed the race finished at, reused for the cool-down lap. */
+let coolDownSpeed: SimSpeed = 1;
+/** Long enough for a slow lap of the longest circuit plus parking. */
+const COOL_DOWN_MAX_SEC = 240;
 
 function post(msg: SimOutbound): void {
   self.postMessage(msg);
@@ -64,7 +72,18 @@ function stopLoop(): void {
 function ensureLoop(): void {
   if (tickHandle !== null) return;
   tickHandle = setInterval(() => {
-    if (!raceState || raceState.status !== 'RACING' || simSpeed === 0) return;
+    if (!raceState) return;
+    // After the flag the race is over, but the cars still drive their cool-down lap into
+    // parc fermé (at the chosen sim speed, at least 1×) until every car has parked.
+    if (raceState.status === 'FINISHED') {
+      if (coolDownSec >= COOL_DOWN_MAX_SEC || !isCoolDownRunning(raceState.cars)) return;
+      const dt = (TICK_MS / 1000) * Math.min(4, Math.max(1, coolDownSpeed));
+      stepCoolDown(raceState.cars, getCircuitById(raceState.circuitId), dt);
+      coolDownSec += dt;
+      postTick();
+      return;
+    }
+    if (raceState.status !== 'RACING' || simSpeed === 0) return;
 
     // Sub-stepping at high speeds (4x / 16x) keeps physics accurate without huge dt jumps
     const totalSimSec = (TICK_MS / 1000) * simSpeed;
@@ -74,6 +93,8 @@ function ensureLoop(): void {
     for (let i = 0; i < subSteps; i++) {
       stepRaceSimulation(raceState, subDt, rng);
       if (isFinished(raceState)) {
+        coolDownSpeed = simSpeed;
+        coolDownSec = 0;
         simSpeed = 0;
         break;
       }
@@ -89,6 +110,7 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
   switch (msg.type) {
     case 'INIT_RACE': {
       raceState = createInitialRaceState(msg.payload);
+      coolDownSec = 0;
       rng = new SeededRNG(raceState.seed ^ 0x9e3779b9);
       simSpeed = 1;
       stopLoop();
@@ -97,6 +119,7 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
     }
     case 'LOAD_RACE': {
       raceState = msg.payload;
+      coolDownSec = 0;
       rng = new SeededRNG((raceState.seed ^ Math.floor(raceState.elapsedTime * 100)) >>> 0);
       simSpeed = 0;
       ensureLoop();
@@ -113,6 +136,7 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
     }
     case 'SET_SPEED': {
       simSpeed = msg.payload;
+      if (simSpeed > 0) coolDownSpeed = simSpeed;
       if (simSpeed > 0 && raceState?.status === 'RACING') {
         ensureLoop();
       }

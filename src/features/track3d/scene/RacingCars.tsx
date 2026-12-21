@@ -807,9 +807,12 @@ export function RacingCarsRB22Instanced({
       audio.vx = carVx;
       audio.vz = carVz;
       audio.speedKmh = car.speedKmh;
-      audio.longAccel = state.status === 'RACING' && !car.dnf ? longAccel : 0;
+      // After the flag the finishers still drive a cool-down lap: keep them alive.
+      const movingPhase =
+        state.status === 'RACING' || (state.status === 'FINISHED' && car.coolDown !== undefined);
+      audio.longAccel = movingPhase && !car.dnf ? longAccel : 0;
       audio.active = !car.dnf;
-      const racingNow = state.status === 'RACING' && !car.dnf;
+      const racingNow = movingPhase && !car.dnf;
       // Front wheels follow the arc the car is actually drawn on, eased so they never flicker.
       let steerAngle = steerMapRef.current.get(car.driverId) ?? 0;
       if (activeSpeed > 0) {
@@ -831,7 +834,7 @@ export function RacingCarsRB22Instanced({
         steerMapRef.current.set(car.driverId, steerAngle);
       }
       const rivalSteer = splitAckermann(steerAngle);
-      const bodyLive = state.status === 'RACING' && !car.dnf && !incOverlay.isSpinning;
+      const bodyLive = racingNow && !incOverlay.isSpinning;
       let latAccel = 0;
       if (drawn && bodyLive) {
         const moved = Math.hypot(cx - drawn.x, cz - drawn.z);

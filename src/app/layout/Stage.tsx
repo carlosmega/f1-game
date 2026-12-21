@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
@@ -23,7 +24,7 @@ import {
 import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
-import { ui, useUiStore } from '../stores/uiStore';
+import { isDockCollapsed, ui, useUiStore } from '../stores/uiStore';
 
 const CAM_ORDER = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
 const CAM_SHORT: Record<(typeof CAM_ORDER)[number], string> = {
@@ -292,12 +293,14 @@ function CoachOverlay() {
   );
 }
 
-function PitWall() {
+function PitWall({ collapsed }: { collapsed: boolean }) {
   const raceState = useRaceStore((s) => s.raceState!);
   const mcResult = useRaceStore((s) => s.mcResult);
   const mcLoading = useRaceStore((s) => s.mcLoading);
   return (
     <CompactPitWallDock
+      collapsed={collapsed}
+      onToggleCollapsed={() => ui.setDockCollapsed(!collapsed)}
       raceState={raceState}
       selectedDriverId={raceState.selectedDriverId}
       mcResult={mcResult}
@@ -331,8 +334,18 @@ function TrackStatusOverlay() {
 /** Full-bleed race stage: track viewport with floating broadcast HUD. */
 export function Stage() {
   const status = useRaceStore((s) => s.raceState!.status);
+  const dockPref = useUiStore((s) => s.dockPref);
+  const hasBanner = status === 'PRE_RACE' || status === 'FINISHED';
+  const dockCollapsed = isDockCollapsed(dockPref, hasBanner);
+
+  // A new grid or the chequered flag hands the dock back to the automatic layout, so the
+  // start / finish banner is never hidden behind the race tools.
+  useEffect(() => {
+    if (status === 'PRE_RACE' || status === 'FINISHED') ui.set({ dockPref: 'auto' });
+  }, [status]);
+
   return (
-    <main className="cinema-stage">
+    <main className={`cinema-stage${dockCollapsed ? ' dock-collapsed' : ''}`}>
       <section className="stage-viewport" aria-label="Visualización de Carrera a Pantalla Completa">
         <Viewport />
       </section>
@@ -345,7 +358,7 @@ export function Stage() {
       {status === 'RACING' && <StartLightsOverlay simClient={getSimClient()} />}
       {status === 'RACING' && <PitStopStatus />}
       {status === 'FINISHED' && <FinishBanner />}
-      <PitWall />
+      <PitWall collapsed={dockCollapsed} />
     </main>
   );
 }

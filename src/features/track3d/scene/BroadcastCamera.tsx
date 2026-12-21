@@ -21,7 +21,11 @@ import { AtmosphericSkyFallback, GP_SUN_OFFSET } from './AtmosphericSkyFallback'
  * Keeps a tight shadow frustum (±44–64 m depending on quality) centered on the focused car.
  */
 /** Key-light strength; late-afternoon angle + calibrated fill gives crisp long shadows & metallic depth. */
-const SUN_INTENSITY = 3.35;
+const SUN_INTENSITY = 5.4;
+/** Sky fill for the "real" style: low enough for the sun to model shapes and cast clear shadows. */
+const SKY_FILL = 0.72;
+/** The same for the procedural sky, whose environment is dimmer than the HDRI's. */
+const SKY_FILL_PROCEDURAL = 1.05;
 
 export function BroadcastCameraAndAtmosphere({
   simClient,
@@ -485,11 +489,13 @@ export function BroadcastCameraAndAtmosphere({
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = (clean ? 2.4 : SUN_INTENSITY) - wetness * 1.85;
+      dirLightRef.current.intensity = (clean ? 2.4 : SUN_INTENSITY) - wetness * (clean ? 1.85 : 4.1);
     }
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
-      scene.environmentIntensity = (clean ? 0.95 : 1.28) - wetness * 0.42;
+      scene.environmentIntensity = clean
+        ? 0.95 - wetness * 0.42
+        : (useHdriSky ? SKY_FILL : SKY_FILL_PROCEDURAL) + wetness * 0.14;
     }
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = clean
@@ -517,7 +523,7 @@ export function BroadcastCameraAndAtmosphere({
             <Environment
               files="/hdri/gp_daylight_1k.hdr"
               background
-              environmentIntensity={1.15}
+              environmentIntensity={SKY_FILL}
             />
           </Suspense>
         </SilentPropBoundary>
@@ -528,7 +534,7 @@ export function BroadcastCameraAndAtmosphere({
       <fogExp2 attach="fog" args={['#c4d7e8', 0.0004]} />
       <object3D ref={sunTargetRef} />
 
-      <ambientLight intensity={clean ? 0.45 : 0.14} color="#dbeafe" />
+      <ambientLight intensity={clean ? 0.45 : 0.05} color="#dbeafe" />
       <directionalLight
         ref={dirLightRef}
         position={[GP_SUN_OFFSET[0], GP_SUN_OFFSET[1], GP_SUN_OFFSET[2]]}
@@ -547,7 +553,7 @@ export function BroadcastCameraAndAtmosphere({
       />
       <hemisphereLight
         key={clean ? 'clean' : 'real'}
-        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : ['#9ad0ff', '#2a3c2d', 0.52]}
+        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : ['#a9d2ff', '#39452c', 0.34]}
       />
       <pointLight ref={scLightRef} color="#f59e0b" intensity={0} distance={75} />
     </>

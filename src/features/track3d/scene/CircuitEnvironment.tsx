@@ -25,8 +25,12 @@ import {
   getSponsorBridgeTexture,
   getCircuitKerbTexture,
   getPaintedRunoffTexture,
+  getConcreteTexture,
 } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
+import { createAsphaltMaterial, createGrassMaterial, type CanopyMap } from '../materials/surfaceMaterials';
+import { rasterizeCanopy, type ForestLayout } from '../geometry/vegetation';
+import { inPitStraight } from '../geometry/tracksideLayout';
 
 interface StreamedPbrPack {
   asphaltDiff: THREE.Texture;
@@ -37,6 +41,9 @@ interface StreamedPbrPack {
   gravelDiff: THREE.Texture;
   gravelNor: THREE.Texture;
 }
+
+/** Pulls the orange sand photo towards the grey-beige pebbles of a real gravel trap. */
+const GRAVEL_TINT = new THREE.Color().setRGB(0.86, 1.12, 1.5);
 
 let cachedPbrPack: StreamedPbrPack | null = null;
 let pendingPbrPack: Promise<StreamedPbrPack> | null = null;
@@ -67,8 +74,6 @@ function loadPbrPackAsync(maxAniso: number): Promise<StreamedPbrPack> {
       asphaltDiff.colorSpace = THREE.SRGBColorSpace;
       grassDiff.colorSpace = THREE.SRGBColorSpace;
       gravelDiff.colorSpace = THREE.SRGBColorSpace;
-      grassDiff.repeat.set(128, 128);
-      grassNor.repeat.set(128, 128);
       cachedPbrPack = { asphaltDiff, asphaltNor, asphaltRough, grassDiff, grassNor, gravelDiff, gravelNor };
       return cachedPbrPack;
     }
@@ -91,6 +96,7 @@ export function CircuitEnvironment({
   simClient,
   showRacingLine = true,
   withScenery = false,
+  forest = null,
 }: {
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
@@ -98,6 +104,8 @@ export function CircuitEnvironment({
   showRacingLine?: boolean;
   /** A real scenery model surrounds the track: skip our generic ground and hillsides. */
   withScenery?: boolean;
+  /** Vegetation layout, used to darken the ground under the trees. */
+  forest?: ForestLayout | null;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -112,6 +120,8 @@ export function CircuitEnvironment({
     if (samples.length < 4) return null;
     // Meshes use a corner-densified copy (≤2° turn per segment) so edges, kerbs and walls stay round.
     const meshSamples = densifyTrackSamples(samples);
+    const lastSample = samples[samples.length - 1];
+    const lapLength = lastSample.arcDist + Math.hypot(samples[0].x - lastSample.x, samples[0].z - lastSample.z);
 
     const archCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-gantryHalfSpan, -0.4, 0),
@@ -162,6 +172,7 @@ export function CircuitEnvironment({
         gravelR: null as THREE.BufferGeometry | null,
         vergeGrassL: null as THREE.BufferGeometry | null,
         vergeGrassR: null as THREE.BufferGeometry | null,
+        pitApron: null as THREE.BufferGeometry | null,
         wallL: build3DProfiledWallGeometry(meshSamples, -1, -0.06, 1.24, 0.56, 34.0),
         wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.24, 0.56, 34.0),
         skirtL: buildWallSkirtGeometry(meshSamples, -1),
@@ -253,7 +264,19 @@ export function CircuitEnvironment({
         0.06
       ),
       wallL: build3DProfiledWallGeometry(meshSamples, -1, -0.06, 1.18, 0.6, 36.0),
-      wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.18, 0.6, 36.0),
+      // The pit straight has no outer wall on the right: the apron runs up to the garages.
+      wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.18, 0.6, 36.0, (s) => !inPitStraight(s, lapLength)),
+      pitApron: buildDynamicBandGeometry(
+        meshSamples,
+        1,
+        () => 5.42,
+        (s) => (inPitStraight(s, lapLength) ? 14.6 : 5.44),
+        0.076,
+        0.076,
+        10.0,
+        4.5,
+        0.5
+      ),
       skirtL: buildWallSkirtGeometry(meshSamples, -1),
       skirtR: buildWallSkirtGeometry(meshSamples, 1),
       embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, false, -0.34),
@@ -290,57 +313,55 @@ export function CircuitEnvironment({
     };
   }, [maxAniso]);
 
-  const asphaltDiff = pbrPack?.asphaltDiff ?? instantAsphalt;
-  const asphaltNor = pbrPack?.asphaltNor ?? null;
-  const asphaltRough = pbrPack?.asphaltRough ?? null;
   const gravelDiff = pbrPack?.gravelDiff ?? instantGravel;
   const gravelNor = pbrPack?.gravelNor ?? null;
 
-  // 128x tiled meadow grass + 1:1 world-meter tiled grass clones for hillsides & verges
-  const { grassDiff, grassNor, vergeGrassDiff, vergeGrassNor } = useMemo(() => {
-    const srcDiff = pbrPack?.grassDiff ?? instantGrass;
-    const srcNor = pbrPack?.grassNor ?? null;
+  // Soft map of the tree canopy: the grass shader darkens the ground beneath it.
+  const canopy = useMemo<CanopyMap | null>(() => {
+    if (!forest || forest.trees.length === 0) return null;
+    const size = 512;
+    const texture = new THREE.DataTexture(rasterizeCanopy(forest, size), size, size, THREE.RedFormat);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    return { texture, center: forest.center, halfSize: forest.halfSize };
+  }, [forest]);
+  useEffect(() => () => canopy?.texture.dispose(), [canopy]);
 
-    const meadowDiff = srcDiff.clone();
-    meadowDiff.wrapS = THREE.RepeatWrapping;
-    meadowDiff.wrapT = THREE.RepeatWrapping;
-    meadowDiff.repeat.set(128, 128);
-    meadowDiff.colorSpace = THREE.SRGBColorSpace;
-    meadowDiff.anisotropy = maxAniso;
-    meadowDiff.needsUpdate = true;
-
-    const vergeD = srcDiff.clone();
-    vergeD.wrapS = THREE.RepeatWrapping;
-    vergeD.wrapT = THREE.RepeatWrapping;
-    vergeD.repeat.set(1, 1);
-    vergeD.colorSpace = THREE.SRGBColorSpace;
-    vergeD.anisotropy = maxAniso;
-    vergeD.needsUpdate = true;
-
-    const vergeN = srcNor ? srcNor.clone() : null;
-    if (vergeN) {
-      vergeN.wrapS = THREE.RepeatWrapping;
-      vergeN.wrapT = THREE.RepeatWrapping;
-      vergeN.repeat.set(1, 1);
-      vergeN.anisotropy = maxAniso;
-      vergeN.needsUpdate = true;
-    }
+  // One grass for the plain and one (with baked shading) for banks and verges, both in world space.
+  const { plainGrass, bankGrass } = useMemo(() => {
+    const common = {
+      map: pbrPack?.grassDiff ?? instantGrass,
+      normalMap: pbrPack?.grassNor ?? null,
+      palette: theme.grass,
+      canopy,
+    };
     return {
-      grassDiff: meadowDiff,
-      grassNor: srcNor,
-      vergeGrassDiff: vergeD,
-      vergeGrassNor: vergeN,
+      plainGrass: createGrassMaterial({ ...common, vertexColors: false }),
+      bankGrass: createGrassMaterial({ ...common, vertexColors: true }),
     };
-  }, [pbrPack, instantGrass, maxAniso]);
+  }, [pbrPack, instantGrass, theme.grass, canopy]);
+  useEffect(
+    () => () => {
+      plainGrass.dispose();
+      bankGrass.dispose();
+    },
+    [plainGrass, bankGrass]
+  );
 
-  useEffect(() => {
-    return () => {
-      grassDiff.dispose();
-      vergeGrassDiff.dispose();
-      vergeGrassNor?.dispose();
-    };
-  }, [grassDiff, vergeGrassDiff, vergeGrassNor]);
+  const asphaltMat = useMemo(
+    () =>
+      createAsphaltMaterial({
+        map: pbrPack?.asphaltDiff ?? instantAsphalt,
+        normalMap: pbrPack?.asphaltNor ?? null,
+        roughnessMap: pbrPack?.asphaltRough ?? null,
+        halfWidth: isStreet ? 4.2 : 5.0,
+      }),
+    [pbrPack, instantAsphalt, isStreet]
+  );
+  useEffect(() => () => asphaltMat.dispose(), [asphaltMat]);
 
+  const apronTex = useMemo(() => getConcreteTexture(maxAniso), [maxAniso]);
   const kerbTex = useMemo(
     () => getCircuitKerbTexture(circuit.id, maxAniso),
     [circuit.id, maxAniso]
@@ -404,9 +425,11 @@ export function CircuitEnvironment({
     const n = samples.length;
     if (n < 20) return pts;
     const stride = 12;
+    const lapLength = samples[n - 1].arcDist;
     for (let i = 0; i < n; i += stride) {
       const s = samples[i];
       for (const side of [-1, 1] as const) {
+        if (!isStreet && side > 0 && inPitStraight(s, lapLength)) continue;
         const mag = (side > 0 ? s.wallOffR : s.wallOffL) + 0.65;
         const off = clampLateralOffset(s, side * mag);
         pts.push({
@@ -418,7 +441,7 @@ export function CircuitEnvironment({
       }
     }
     return pts;
-  }, [samples]);
+  }, [samples, isStreet]);
 
   const postRef = useRef<THREE.InstancedMesh | null>(null);
   useEffect(() => {
@@ -434,7 +457,6 @@ export function CircuitEnvironment({
     postRef.current.instanceMatrix.needsUpdate = true;
   }, [barrierPosts]);
 
-  const asphaltMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   /** The five start-light lenses on the start gantry, lit by the race's start sequence. */
   const startLightMats = useRef<Array<THREE.MeshStandardMaterial | null>>([]);
   const rainInstRef = useRef<THREE.InstancedMesh | null>(null);
@@ -452,7 +474,7 @@ export function CircuitEnvironment({
   );
   const rainDummy = useMemo(() => new THREE.Object3D(), []);
 
-  useFrame((_, delta) => {
+  useFrame(({ scene }, delta) => {
     const state = simClient.latestFrame;
     const wetness = state ? state.trackWetness / 100 : 0;
 
@@ -463,11 +485,11 @@ export function CircuitEnvironment({
       if (m) m.emissiveIntensity = i < lit ? 6 : 0;
     }
 
-    if (asphaltMatRef.current) {
-      asphaltMatRef.current.roughness = 0.88 - wetness * 0.68;
-      asphaltMatRef.current.metalness = 0.03 + wetness * 0.44;
-      asphaltMatRef.current.envMapIntensity = 0.65 + wetness * 0.95;
-    }
+    asphaltMat.roughness = 0.92 - wetness * 0.7;
+    asphaltMat.metalness = wetness * 0.44;
+    // Its own reference to the sky: `envMapIntensity` has no effect on `scene.environment`.
+    if (asphaltMat.envMap !== scene.environment) asphaltMat.envMap = scene.environment;
+    asphaltMat.envMapIntensity = 0.72 + wetness * 0.75;
 
     if (rainInstRef.current) {
       const visible = wetness > 0.14;
@@ -524,8 +546,6 @@ export function CircuitEnvironment({
   }, [samples, isStreet, circuit]);
 
   // Low-shimmer calibrated normal scales eliminate high-frequency specular grain at 300 km/h
-  const asphaltNormalScale = useMemo(() => new THREE.Vector2(0.13, 0.13), []);
-  const grassNormalScale = useMemo(() => new THREE.Vector2(0.16, 0.16), []);
   const gravelNormalScale = useMemo(() => new THREE.Vector2(0.2, 0.2), []);
 
   if (!geometries) return null;
@@ -544,82 +564,33 @@ export function CircuitEnvironment({
       ) : (
         <>
           {/* Real Poly Haven CC0 Photographic Turf / Grass Meadow */}
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} receiveShadow>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.34, 0]} material={plainGrass} receiveShadow>
             <planeGeometry args={[6400, 6400]} />
-            <meshStandardMaterial
-              key={pbrPack ? 'grass-pbr' : 'grass-instant'}
-              map={grassDiff}
-              userData={{ clean: '#74b874' }}
-              normalMap={grassNor}
-              normalScale={grassNormalScale}
-              roughness={0.94}
-              metalness={0.01}
-            />
           </mesh>
 
           {/* 4-Ring Sculpted Undulating Photographic Grass Hillsides (or Mediterranean Limestone Cliffs for Monaco) */}
-          <mesh geometry={geometries.embankL} receiveShadow>
-            {isStreet ? (
+          {isStreet ? (
+            <mesh geometry={geometries.embankL} receiveShadow>
               <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
-            ) : (
-              <meshStandardMaterial
-                key={pbrPack ? 'embankL-pbr' : 'embankL-instant'}
-                map={vergeGrassDiff}
-                userData={{ clean: '#82c37e' }}
-                normalMap={vergeGrassNor}
-                normalScale={grassNormalScale}
-                vertexColors
-                roughness={0.94}
-                metalness={0.01}
-              />
-            )}
-          </mesh>
-          <mesh geometry={geometries.embankR} receiveShadow>
-            {isStreet ? (
+            </mesh>
+          ) : (
+            <mesh geometry={geometries.embankL} material={bankGrass} receiveShadow />
+          )}
+          {isStreet ? (
+            <mesh geometry={geometries.embankR} receiveShadow>
               <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
-            ) : (
-              <meshStandardMaterial
-                key={pbrPack ? 'embankR-pbr' : 'embankR-instant'}
-                map={vergeGrassDiff}
-                userData={{ clean: '#82c37e' }}
-                normalMap={vergeGrassNor}
-                normalScale={grassNormalScale}
-                vertexColors
-                roughness={0.94}
-                metalness={0.01}
-              />
-            )}
-          </mesh>
+            </mesh>
+          ) : (
+            <mesh geometry={geometries.embankR} material={bankGrass} receiveShadow />
+          )}
         </>
       )}
 
       {/* Lush Photographic Trackside Grass Apron with Baked Barrier Contact Shadow AO */}
       {geometries.vergeGrassL && geometries.vergeGrassR && (
         <>
-          <mesh geometry={geometries.vergeGrassL} receiveShadow>
-            <meshStandardMaterial
-              key={pbrPack ? 'vergeL-pbr' : 'vergeL-instant'}
-              map={vergeGrassDiff}
-              userData={{ clean: '#82c37e' }}
-              normalMap={vergeGrassNor}
-              normalScale={grassNormalScale}
-              vertexColors
-              roughness={0.94}
-              metalness={0.01}
-            />
-          </mesh>
-          <mesh geometry={geometries.vergeGrassR} receiveShadow>
-            <meshStandardMaterial
-              key={pbrPack ? 'vergeR-pbr' : 'vergeR-instant'}
-              map={vergeGrassDiff}
-              userData={{ clean: '#82c37e' }}
-              normalMap={vergeGrassNor}
-              normalScale={grassNormalScale}
-              vertexColors
-              roughness={0.94}
-              metalness={0.01}
-            />
-          </mesh>
+          <mesh geometry={geometries.vergeGrassL} material={bankGrass} receiveShadow />
+          <mesh geometry={geometries.vergeGrassR} material={bankGrass} receiveShadow />
         </>
       )}
 
@@ -630,6 +601,7 @@ export function CircuitEnvironment({
             <meshStandardMaterial
               key={pbrPack ? 'gravelL-pbr' : 'gravelL-instant'}
               map={gravelDiff}
+              color={GRAVEL_TINT}
               userData={{ clean: '#ecdcae' }}
               normalMap={gravelNor}
               normalScale={gravelNormalScale}
@@ -642,6 +614,7 @@ export function CircuitEnvironment({
             <meshStandardMaterial
               key={pbrPack ? 'gravelR-pbr' : 'gravelR-instant'}
               map={gravelDiff}
+              color={GRAVEL_TINT}
               userData={{ clean: '#ecdcae' }}
               normalMap={gravelNor}
               normalScale={gravelNormalScale}
@@ -692,25 +665,18 @@ export function CircuitEnvironment({
       </mesh>
 
       {/* Instant Procedural -> Streamed 2K Poly Haven Asphalt PBR Surface with Crown/Edge AO & Braking-Zone Darkening */}
-      <mesh geometry={geometries.asphalt} receiveShadow>
-        <meshStandardMaterial
-          key={pbrPack ? 'asphalt-pbr' : 'asphalt-instant'}
-          ref={asphaltMatRef}
-          userData={{ clean: '#4a4e5c' }}
-          map={asphaltDiff}
-          normalMap={asphaltNor}
-          normalScale={asphaltNormalScale}
-          roughnessMap={asphaltRough}
-          vertexColors
-          roughness={0.88}
-          metalness={0.03}
-          envMapIntensity={0.65}
-        />
-      </mesh>
+      <mesh geometry={geometries.asphalt} material={asphaltMat} receiveShadow />
+
+      {/* Pit lane and garage apron */}
+      {geometries.pitApron && (
+        <mesh geometry={geometries.pitApron} receiveShadow>
+          <meshStandardMaterial map={apronTex} color="#b9b9b6" roughness={0.9} userData={{ clean: '#a5abb8' }} />
+        </mesh>
+      )}
 
       {/* Apex-Hugging Rubberized Dark Racing Groove (1:1 with Optimal Outside-Inside-Outside Racing Line) */}
       <mesh geometry={geometries.groove}>
-        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.34} />
+        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.72} />
       </mesh>
 
       {/* Dynamic F1 Telemetry Racing Line (Green: Full Throttle · Yellow: Apex/Turn-In · Red: Heavy Braking) */}
@@ -752,10 +718,10 @@ export function CircuitEnvironment({
 
       {/* Solid 3D Profiled Tecpro / Armco Trackside Barriers with Grounded Base-Contact Shadow AO */}
       <mesh geometry={geometries.wallL} receiveShadow>
-        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} vertexColors roughness={0.48} metalness={0.22} />
+        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} vertexColors roughness={0.5} metalness={0.3} />
       </mesh>
       <mesh geometry={geometries.wallR} receiveShadow>
-        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} vertexColors roughness={0.48} metalness={0.22} />
+        <meshStandardMaterial map={barrierWallTex} userData={{ clean: '#dfe2ee' }} vertexColors roughness={0.5} metalness={0.3} />
       </mesh>
 
       {/* Galvanized Steel Barrier Support Posts */}
@@ -816,10 +782,9 @@ export function CircuitEnvironment({
           <mesh geometry={geometries.archBanner} castShadow>
             <meshStandardMaterial
               map={bridgeTex}
-          userData={{ clean: 'keep' }}
-              roughness={0.35}
-              metalness={0.22}
-              side={THREE.DoubleSide}
+              userData={{ clean: 'keep' }}
+              roughness={0.4}
+              metalness={0.05}
             />
           </mesh>
           {bp.isStart && (

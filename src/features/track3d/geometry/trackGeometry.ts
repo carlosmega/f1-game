@@ -432,9 +432,9 @@ export function buildOrganicEmbankmentGeometry(
   const minClearSq = 13.5 * 13.5;
 
   // Natural ambient occlusion & sunlit hillside tinting (multiplies with Poly Haven grass texture)
-  const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#85967a');
-  const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#c8d4ba');
-  const colMeadow = new THREE.Color(isStreet ? '#9e9c96' : '#aebf9e');
+  const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#c4c4c4');
+  const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#f2f2f2');
+  const colMeadow = new THREE.Color(isStreet ? '#9e9c96' : '#ffffff');
   const tmpCol = new THREE.Color();
 
   for (let i = 0; i <= n; i++) {
@@ -491,7 +491,8 @@ export function buildOrganicEmbankmentGeometry(
       positions.push(vx, vy, vz);
       uvs.push(r.u, v);
       // Subtle organic patchiness across the hillside
-      const patch = 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);
+      // (not on the outer ring, which must match the plain it meets).
+      const patch = r.col === colMeadow ? 1 : 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);
       tmpCol.copy(r.col).multiplyScalar(patch);
       colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
     }
@@ -516,24 +517,34 @@ export function buildOrganicEmbankmentGeometry(
   return geo;
 }
 
+export interface BarrierOptions {
+  /** Lateral magnitude of the face looking at the track, per sample. */
+  offset: (s: HighResTrackSample) => number;
+  yBottom: number;
+  yTop: number;
+  thickness: number;
+  metersPerTileU: number;
+  /** Stretches to build (all of the lap by default). */
+  include?: (s: HighResTrackSample) => boolean;
+}
+
 /**
- * Builds solid 3D Profiled Tecpro / Armco Safety Barriers (front face, beveled top rail, rear backing)
- * following the dynamic organic track envelope — ZERO paper-thin planes!
+ * Builds a solid barrier along the track: a face looking at the track, a top and a back, each
+ * with its own flat normals. Texture `u` runs left to right as seen from in front of each
+ * face, so lettering reads correctly on both sides of the track.
  */
-export function build3DProfiledWallGeometry(
+export function buildBarrierGeometry(
   samples: HighResTrackSample[],
   sideSign: -1 | 1,
-  yBottom: number,
-  yTop: number,
-  thickness: number,
-  metersPerTileU: number
+  { offset, yBottom, yTop, thickness, metersPerTileU, include }: BarrierOptions
 ): THREE.BufferGeometry {
   const n = samples.length;
-  const cols = 4;
   const positions: number[] = [];
+  const normals: number[] = [];
   const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
+  const ROW = 6;
 
   const totalLoopDist =
     n > 1
@@ -544,53 +555,76 @@ export function build3DProfiledWallGeometry(
   for (let i = 0; i <= n; i++) {
     const s = samples[i % n];
     const dist = i === n ? totalLoopDist : s.arcDist;
-    const u = dist / metersPerTileU;
-    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
-    const effInner = clampLateralOffset(s, wallMag * sideSign);
-    const effOuter = effInner + sideSign * thickness;
-    const bankY = -effInner * Math.sin(s.bankAngle);
+    const inner = clampLateralOffset(s, offset(s) * sideSign);
+    const outer = inner + sideSign * thickness;
+    const bankY = -inner * Math.sin(s.bankAngle);
+    const lo = s.y + yBottom + bankY;
+    const hi = s.y + yTop + bankY;
+    // Seen from the track, forward is to the right on the left side and to the left on the right.
+    const uFront = (-sideSign * dist) / metersPerTileU;
+    const nx = -sideSign * s.rx;
+    const nz = -sideSign * s.rz;
 
-    // Order strictly left (-rx) to right (+rx) so all 3 faces (front, top cap, rear) have outward normals!
-    const lowOff = Math.min(effInner, effOuter);
-    const highOff = Math.max(effInner, effOuter);
-
-    // Baked PhobosLab ground-contact AO: darkened base where wall meets asphalt/gravel, sunlit top rail
-    const pts: Array<[number, number, number, number]> = [
-      [lowOff, s.y + yBottom + bankY, 0.0, 0.54],
-      [lowOff, s.y + yTop + bankY, 0.96, 0.96],
-      [highOff, s.y + yTop + bankY, 0.98, 1.0],
-      [highOff, s.y + yBottom + bankY, 0.0, 0.58],
+    // [offset, height, u, v, contact shade, normal]
+    const pts: Array<[number, number, number, number, number, number, number, number]> = [
+      [inner, lo, uFront, 0, 0.5, nx, 0, nz],
+      [inner, hi, uFront, 1, 1, nx, 0, nz],
+      [inner, hi, uFront, 0.985, 1, 0, 1, 0],
+      [outer, hi, uFront, 0.985, 1, 0, 1, 0],
+      [outer, hi, -uFront, 1, 0.95, -nx, 0, -nz],
+      [outer, lo, -uFront, 0, 0.5, -nx, 0, -nz],
     ];
-
-    for (let c = 0; c < cols; c++) {
-      const [off, py, tv, ao] = pts[c];
+    for (const [off, py, u, v, ao, ax, ay, az] of pts) {
       positions.push(s.x + s.rx * off, py, s.z + s.rz * off);
+      normals.push(ax, ay, az);
       colors.push(ao, ao, ao);
-      uvs.push(u, tv);
+      uvs.push(u, v);
     }
 
-    if (i < n) {
-      for (let c = 0; c < cols - 1; c++) {
-        const a = i * cols + c;
+    if (i < n && (!include || (include(s) && include(samples[(i + 1) % n])))) {
+      for (let c = 0; c < ROW; c += 2) {
+        const a = i * ROW + c;
         const b = a + 1;
-        const d = (i + 1) * cols + c;
+        const d = a + ROW;
         const e = d + 1;
-        indices.push(a, b, d, b, e, d);
+        if (sideSign > 0) indices.push(a, b, d, b, e, d);
+        else indices.push(a, d, b, b, d, e);
       }
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   return geo;
 }
 
+/** The Armco / concrete barrier that follows the organic outer edge of the circuit. */
+export function build3DProfiledWallGeometry(
+  samples: HighResTrackSample[],
+  sideSign: -1 | 1,
+  yBottom: number,
+  yTop: number,
+  thickness: number,
+  metersPerTileU: number,
+  include?: (s: HighResTrackSample) => boolean
+): THREE.BufferGeometry {
+  return buildBarrierGeometry(samples, sideSign, {
+    offset: (s) => (sideSign > 0 ? s.wallOffR : s.wallOffL),
+    yBottom,
+    yTop,
+    thickness,
+    metersPerTileU,
+    include,
+  });
+}
+
 /**
- * Builds a sleek curved F1 overhead sponsor fascia arc (replaces boxy flat bridge boards).
+ * Curved overhead sponsor fascia: one sheet on each side of the arch, so the lettering reads
+ * correctly from both directions.
  */
 export function buildCurvedArchBannerGeometry(
   halfSpan: number,
@@ -603,20 +637,21 @@ export function buildCurvedArchBannerGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs; // 0..1
-    const u = t * 2 - 1; // -1..1
-    const x = u * halfSpan;
-    const yBot = baseY + (1 - u * u) * archRise;
-    const yTop = yBot + height;
-    const zBow = (1 - u * u) * 0.45;
-    // Front & back thickness baked smoothly as curved arc
-    positions.push(x, yBot, zBow, x, yTop, zBow);
-    uvs.push(t, 0, t, 1);
-
-    if (i < segs) {
-      const a = i * 2;
-      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+  for (const facing of [1, -1] as const) {
+    const base = positions.length / 3;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs; // 0..1
+      const u = t * 2 - 1; // -1..1
+      const yBot = baseY + (1 - u * u) * archRise;
+      const zBow = facing * 0.76; // just outside the arch's twin ribs
+      positions.push(u * halfSpan, yBot, zBow, u * halfSpan, yBot + height, zBow);
+      const tu = facing > 0 ? t : 1 - t;
+      uvs.push(tu, 0, tu, 1);
+      if (i < segs) {
+        const a = base + i * 2;
+        if (facing > 0) indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+        else indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
     }
   }
 

@@ -65,7 +65,8 @@ export function buildHorizonRingGeometry(
       const b = a + 1;
       const c = (r + 1) * rowLen + s;
       const d = c + 1;
-      indices.push(a, c, b, b, c, d);
+      // Wound to face up: the slopes looking at the circuit are the ones to draw.
+      indices.push(a, b, c, b, d, c);
     }
   }
 

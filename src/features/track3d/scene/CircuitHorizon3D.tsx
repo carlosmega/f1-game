@@ -13,9 +13,12 @@ import { buildHorizonRingGeometry, buildSculptedYachtHullGeometry, buildSculpted
 export function CircuitHorizon3D({
   circuit,
   samples,
+  forestRadius = 0,
 }: {
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
+  /** Distance the planted forest reaches from the origin: the hills start behind it. */
+  forestRadius?: number;
 }) {
   const theme = useMemo(() => getCircuitVisualTheme(circuit.id), [circuit.id]);
   const seedOffset = useMemo(() => {
@@ -28,7 +31,7 @@ export function CircuitHorizon3D({
     () => samples.reduce((m, s) => Math.max(m, Math.hypot(s.x, s.z)), 450),
     [samples]
   );
-  const horizonInnerR = Math.max(600, trackMaxR + 180);
+  const horizonInnerR = Math.max(600, trackMaxR + 180, forestRadius);
 
   const horizonGeo = useMemo(
     () => buildHorizonRingGeometry(theme, seedOffset, horizonInnerR),
@@ -63,7 +66,7 @@ export function CircuitHorizon3D({
     const dummy = new THREE.Object3D();
     const colorTmp = new THREE.Color();
     const monacoPalette = ['#efe7db', '#e6d8c5', '#dce3eb', '#e2c9b0', '#f1eee8'];
-    const cityPalette = ['#cbd5e1', '#b6c5d6', '#d1dbe6', '#a8b8c9', '#c2cedb'];
+    const cityPalette = ['#e9e4da', '#cfd6dc', '#d9cdbd', '#b9c4cd', '#dcdcd8', '#c9b9a8'];
     const hangarBaseDist = Math.max(540, trackMaxR + 110);
     const cityBaseDist = Math.max(640, trackMaxR + 140);
 
@@ -89,8 +92,10 @@ export function CircuitHorizon3D({
           ? Math.PI * 1.05 + (i / skylineCount) * Math.PI * 0.9
           : (i / skylineCount) * Math.PI * 2;
         const dist = theme.hasSea ? 560 + (i % 5) * 62 : cityBaseDist + (i % 4) * 85;
-        const h = theme.hasSea ? 32 + (i % 6) * 15 : 40 + (i % 7) * 18;
-        const w = 18 + (i % 4) * 7.5;
+        // City blocks: mostly mid-rise with a tall one here and there, in no visible pattern.
+        const rise = ((i * 0.618034) % 1) ** 2.2;
+        const h = theme.hasSea ? 32 + (i % 6) * 15 : 26 + rise * 78;
+        const w = theme.hasSea ? 18 + (i % 4) * 7.5 : 20 + ((i * 0.7548777) % 1) * 20;
         const baseElev = theme.hasSea ? (i % 5) * 12.0 : 0;
         const bx = Math.cos(angle) * dist;
         const bz = Math.sin(angle) * dist;
@@ -106,9 +111,9 @@ export function CircuitHorizon3D({
         // Stepped architectural penthouse / terracotta crown to break rectangular rooflines!
         if (skylineCrownRef.current) {
           const ch = theme.hasSea ? 4.2 : 6.5 + (i % 3) * 3.5;
-          dummy.position.set(bx, baseElev + h + ch * 0.45 - 0.5, bz);
+          dummy.position.set(bx, baseElev + h + ch * (theme.hasSea ? 0.45 : 0.28) - 0.5, bz);
           dummy.rotation.set(0, angle, 0);
-          dummy.scale.set(w * 0.68, ch, w * 0.62);
+          dummy.scale.set(w * 0.68, theme.hasSea ? ch : ch * 0.6, w * 0.62);
           dummy.updateMatrix();
           skylineCrownRef.current.setMatrixAt(i, dummy.matrix);
         }
@@ -262,7 +267,7 @@ export function CircuitHorizon3D({
     <group>
       {/* High-Resolution 360-degree Sculpted Horizon Hills / Mountains */}
       <mesh geometry={horizonGeo}>
-        <meshStandardMaterial vertexColors roughness={0.94} metalness={0.02} userData={{ clean: '#a6cf9c' }} />
+        <meshLambertMaterial vertexColors userData={{ clean: '#a6cf9c' }} />
       </mesh>
 
       {/* Shimmering Mediterranean Sea + Sculpted Port Hercule Superyachts for Monaco GP */}
@@ -323,7 +328,7 @@ export function CircuitHorizon3D({
             args={[undefined, undefined, skylineCount]}
           >
             <boxGeometry args={[1, 1, 1]} />
-            <meshStandardMaterial map={facadeTex} roughness={0.56} metalness={0.24} />
+            <meshLambertMaterial map={facadeTex} />
           </instancedMesh>
           <instancedMesh
             frustumCulled={false}
@@ -331,11 +336,7 @@ export function CircuitHorizon3D({
             args={[undefined, undefined, skylineCount]}
           >
             <cylinderGeometry args={[0.45, 0.72, 1, 6]} />
-            <meshStandardMaterial
-              color={theme.hasSea ? '#b4654a' : '#3b4a5e'}
-              roughness={0.68}
-              metalness={0.22}
-            />
+            <meshLambertMaterial color={theme.hasSea ? '#b4654a' : theme.hasHangars ? '#5b6675' : '#aeb4b8'} />
           </instancedMesh>
         </>
       )}

@@ -19,6 +19,12 @@ import { CircuitHorizon3D } from './scene/CircuitHorizon3D';
 import { ShaderWarmup } from './scene/ShaderWarmup';
 import { CircuitModularArchitectureGLB } from './scene/CircuitArchitecture';
 import { CleanStyle } from './scene/CleanStyle';
+import { TracksideStructures } from './scene/TracksideStructures';
+import { Vegetation } from './scene/Vegetation';
+import { buildFootprints, buildStandPlacements } from './geometry/tracksideLayout';
+import { buildTracksideCameras } from './geometry/tracksideCameras';
+import { buildForestLayout } from './geometry/vegetation';
+import { getCircuitVisualTheme } from './themes/circuitThemes';
 import { CircuitScenery, hasCircuitScenery } from './scene/CircuitScenery';
 
 interface TrackScene3DProps {
@@ -59,6 +65,22 @@ export function TrackScene3D({
   const isSoftware = useMemo(() => detectSoftwareWebGLSync(), []);
   const quality: GraphicsQuality = graphicsQuality ?? (batterySaver ? 'SAVER' : 'ULTRA');
   const profile = useMemo(() => getQualityProfile(quality, isSoftware), [quality, isSoftware]);
+  const withScenery = hasCircuitScenery(circuit.id);
+  const stands = useMemo(
+    () => buildStandPlacements(samples, circuit.id, Boolean(circuit.isStreetCircuit)),
+    [samples, circuit]
+  );
+  const theme = getCircuitVisualTheme(circuit.id);
+  const forest = useMemo(() => {
+    if (!theme.forest || withScenery) return null;
+    const isStreet = Boolean(circuit.isStreetCircuit);
+    return buildForestLayout(samples, theme.forest, {
+      seed: [...circuit.id].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 9973, 7),
+      densityScale: profile.treeDensity,
+      obstacles: buildFootprints(samples, stands, circuit.id, isStreet),
+      cameras: buildTracksideCameras(samples, isStreet),
+    });
+  }, [samples, circuit, theme, withScenery, stands, profile.treeDensity]);
   const withComposer = profile.postFx !== 'off';
   const perfHud = usePerfHudEnabled();
   const clean = visualStyle === 'CLEAN';
@@ -95,7 +117,7 @@ export function TrackScene3D({
             stencil: false,
             powerPreference: quality === 'SAVER' ? 'low-power' : 'high-performance',
             toneMapping: withComposer ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.04,
+            toneMappingExposure: clean ? 1.04 : 1.24,
           }}
         >
           <CleanStyle enabled={clean} />
@@ -105,14 +127,35 @@ export function TrackScene3D({
               samples={samples}
               simClient={simClient}
               showRacingLine={showRacingLine}
-              withScenery={hasCircuitScenery(circuit.id)}
+              withScenery={withScenery}
+              forest={forest}
+            />
+            {forest && theme.forest && (
+              <Vegetation
+                layout={forest}
+                spec={theme.forest}
+                castShadow={profile.shadows}
+                clean={clean}
+                smoothEdges={quality !== 'SAVER' && !isSoftware}
+              />
+            )}
+            <TracksideStructures
+              circuit={circuit}
+              samples={samples}
+              simClient={simClient}
+              teams={roster.teams}
+              castShadow={profile.shadows}
             />
             <ShaderWarmup />
           </Suspense>
-          {hasCircuitScenery(circuit.id) ? (
+          {withScenery ? (
             <CircuitScenery circuitId={circuit.id} />
           ) : (
-            <CircuitHorizon3D circuit={circuit} samples={samples} />
+            <CircuitHorizon3D
+              circuit={circuit}
+              samples={samples}
+              forestRadius={forest ? Math.hypot(...forest.center) + forest.halfSize * 1.25 : 0}
+            />
           )}
           <SilentPropBoundary>
             <Suspense fallback={null}>
@@ -121,7 +164,8 @@ export function TrackScene3D({
                 samples={samples}
                 batterySaver={quality === 'SAVER' || isSoftware}
                 teams={roster.teams}
-                withScenery={hasCircuitScenery(circuit.id)}
+                stands={stands}
+                withScenery={withScenery}
               />
               <ShaderWarmup />
             </Suspense>
@@ -136,6 +180,7 @@ export function TrackScene3D({
               simSpeed={simSpeed}
               shadowsEnabled={profile.shadows}
               farLodDistance={profile.farLodDistance}
+              showPointer={cameraMode === 'TV_HELI' || cameraMode === 'TV_TRACKSIDE'}
               roster={roster}
             />
             <ShaderWarmup />

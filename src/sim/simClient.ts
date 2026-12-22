@@ -5,6 +5,7 @@ import type {
   RaceState,
   SimSpeed,
 } from '../domain/types';
+import type { QualiOrder } from '../domain/quali/qualifying';
 import { FrameInterpolator } from './frameInterpolator';
 import {
   SIM_PROTOCOL_VERSION,
@@ -138,6 +139,22 @@ export class SimWorkerClient {
 
   startRace(): void {
     this.post({ type: 'START_RACE' });
+  }
+
+  startQualifying(): void {
+    this.post({ type: 'START_QUALI' });
+  }
+
+  orderQuali(order: QualiOrder): void {
+    this.post({ type: 'QUALI_ORDER', payload: order });
+  }
+
+  simulateQuali(scope: 'SEGMENT' | 'ALL'): void {
+    this.post({ type: 'SIMULATE_QUALI', payload: scope });
+  }
+
+  formGrid(startSets: Record<string, number>): void {
+    this.post({ type: 'FORM_GRID', payload: startSets });
   }
 
   setSpeed(speed: SimSpeed): void {

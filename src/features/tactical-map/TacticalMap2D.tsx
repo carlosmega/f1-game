@@ -267,6 +267,7 @@ export function TacticalMap2D({
         const nextHitBoxes: Array<{ driverId: string; x: number; y: number }> = [];
 
         for (const car of sortedForDraw) {
+          if (car.inGarage) continue;
           const pose = getInterpolatedTrackPose(
             circuit,
             simClient.renderLapProgress(car.driverId) ?? car.lapProgress

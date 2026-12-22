@@ -33,6 +33,7 @@ export type LayoutCar = Pick<
   | 'gridPosition'
   | 'inPitLane'
   | 'dnf'
+  | 'inGarage'
   | 'incident'
   | 'passTargetId'
   | 'speedKmh'
@@ -594,7 +595,10 @@ export class CarLayout {
       let isPinned = false;
       let isRemoved = false;
 
-      if (elapsedTime !== undefined && (car.dnf || car.incident)) {
+      if (car.inGarage) {
+        isRemoved = true;
+        ignoreTraffic = true;
+      } else if (elapsedTime !== undefined && (car.dnf || car.incident)) {
         const recovery = evaluateDnfRecovery(elapsedTime, car.incident, car.dnf);
         if (recovery.removed) {
           isRemoved = true;

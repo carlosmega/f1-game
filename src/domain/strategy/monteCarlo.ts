@@ -4,6 +4,7 @@ import {
   computeTyreWearPenalty,
   computeWetnessPenalty,
 } from '../physics/physics';
+import { bestSetOf } from '../quali/tyreSets';
 import { SeededRNG } from '../rng';
 import { findDriver, findTeam } from '../roster/roster';
 import type {
@@ -58,7 +59,7 @@ function simulateStintTotalTime(params: {
       const scDiscount = isSc ? 0.52 : 1.0;
       totalSec += Math.max(8, (circuit.pitLaneLossSec + (team.pitCrewTime - 2.5) + pitNoise) * scDiscount);
       compound = nextCompound;
-      wear = 0;
+      wear = bestSetOf(car, nextCompound)?.wear ?? 0;
     }
 
     const spec = COMPOUND_SPECS[compound];

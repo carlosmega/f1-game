@@ -90,7 +90,7 @@ function EngineeringOverlay() {
       roster={leagueRoster(league)}
       playerTeamId={raceState.playerTeamId}
       initialCircuitId={raceState.circuitId}
-      raceStatus={raceState.status}
+      raceStatus={raceState.qualified && raceState.status === 'PRE_RACE' ? 'RACING' : raceState.status}
       engineering={season.engineering}
       onDevelopUpgrade={developCarUpgrade}
       onUpdateSetup={updateCircuitCarSetup}

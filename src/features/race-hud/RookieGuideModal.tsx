@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Timer,
   BatteryCharging,
   Cpu,
   Eye,
@@ -83,6 +84,22 @@ export function RookieGuideModal({
                 </p>
               </div>
             </div>
+          </section>
+
+          <section className="guide-section">
+            <h3>
+              <Timer size={16} /> Clasificación: gánate el lugar de salida
+            </h3>
+            <p className="guide-intro">
+              Antes de la carrera, pulsa <b>Clasificación</b>. Elige gomas y riesgo, y manda a cada
+              auto a pista cuando te convenga: sale, calienta gomas y hace su vuelta rápida. En cada
+              tanda quedan fuera los más lentos.
+            </p>
+            <p className="guide-intro">
+              <b>Salir tarde</b> da más agarre, pero hay tráfico y una bandera roja puede dejarte sin
+              vuelta. <b>Al límite</b> es más rápido y falla más. Las gomas que uses llegan gastadas a
+              la carrera, así que piensa qué juegos quieres guardar.
+            </p>
           </section>
 
           {/* Section 2: Plain-Spanish visual cheat sheet of EVERY tool */}

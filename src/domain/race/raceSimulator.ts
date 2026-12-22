@@ -40,6 +40,7 @@ import {
 } from './duels';
 import { getSpeedProfile, progressAtTime, speedFactorAt, timeGapSec, timeProgress } from './speedProfile';
 import { planDryStops } from '../strategy/stintModel';
+import { bestSetOf, fitTyres } from '../quali/tyreSets';
 import type {
   CarState,
   CircuitDefinition,
@@ -326,12 +327,18 @@ function generateWeatherForecast(
   return slots;
 }
 
-function buildAiPitPlan(
+/** Water on the track when the race starts under this sky. */
+export function startingWetness(weather: WeatherCondition): number {
+  return weather === 'HEAVY_RAIN' ? 72 : weather === 'LIGHT_RAIN' ? 32 : 0;
+}
+
+export function buildAiPitPlan(
   circuit: CircuitDefinition,
   startCompound: TyreCompound,
   rng: SeededRNG,
   raceFormat: RaceFormat = 'GP',
-  wearFactor = 1
+  wearFactor = 1,
+  startWear?: (compound: TyreCompound) => number
 ): { laps: number[]; compounds: TyreCompound[] } {
   if (raceFormat === 'SPRINT') {
     if (startCompound === 'SOFT') {
@@ -343,7 +350,7 @@ function buildAiPitPlan(
   if (startCompound === 'INTER' || startCompound === 'WET') {
     return { laps: [Math.round(total * 0.55)], compounds: ['INTER'] };
   }
-  const plan = planDryStops(circuit, startCompound, total, rng, wearFactor);
+  const plan = planDryStops(circuit, startCompound, total, rng, wearFactor, startWear);
   // Nobody stops exactly on the lap the numbers say.
   const jitter = Math.round(rng.range(-1.49, 1.49));
   return { laps: plan.laps.map((lap) => lap + jitter), compounds: plan.compounds };
@@ -363,8 +370,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     raceFormat === 'SPRINT' ? totalLaps : undefined
   );
   const startWeather = forecast[0].condition;
-  const initialWetness =
-    startWeather === 'HEAVY_RAIN' ? 72 : startWeather === 'LIGHT_RAIN' ? 32 : 0;
+  const initialWetness = startingWetness(startWeather);
 
   // Simulate qualifying order based on car pace + driver pace + small randomness
   const roster = normalizeRoster(options.roster);
@@ -1066,11 +1072,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         car.damage = 0;
         const newCompound = car.strategy.nextCompound;
         const newSpec = COMPOUND_SPECS[newCompound];
-        car.compound = newCompound;
-        car.tyreWear = 0;
-        car.tyreMechanicalDeg = 0;
-        car.tyreThermalDeg = 0;
-        car.tyreAge = 0;
+        fitTyres(car, newCompound, bestSetOf(car, newCompound));
         car.tyreTemp = newSpec.optTempMin + 3;
         car.pitStops += 1;
         car.stints?.push({ compound: newCompound, fromLap: car.lap + 1 });

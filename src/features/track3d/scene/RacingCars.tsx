@@ -666,7 +666,8 @@ export function RacingCarsRB22Instanced({
 
       // Marshals clear retired (DNF) cars behind the barrier so stranded cars do not stay parked roadside
       const dnfRecovery = evaluateDnfRecovery(state.elapsedTime, car.incident, car.dnf);
-      if (dnfRecovery.removed) {
+      if (dnfRecovery.removed || car.inGarage) {
+        drawnMapRef.current.delete(car.driverId);
         const gone = carAudioFeed.get(car.driverId);
         if (gone) gone.active = false;
         shadowsRef.current.setMatrixAt(i, zeroMat);

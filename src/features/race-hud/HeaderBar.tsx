@@ -113,10 +113,16 @@ export function HeaderBar({
         </button>
 
         <div className="lap-counter">
-          <span className="lap-label hide-sm">VUELTA</span>
+          <span className="lap-label hide-sm">{raceState.quali ? 'SESIÓN' : 'VUELTA'}</span>
           <span className="lap-value">
-            V{raceState.currentLap}
-            <small>/{raceState.totalLaps}</small>
+            {raceState.quali ? (
+              raceState.quali.segments[raceState.quali.index]
+            ) : (
+              <>
+                V{raceState.currentLap}
+                <small>/{raceState.totalLaps}</small>
+              </>
+            )}
           </span>
         </div>
 

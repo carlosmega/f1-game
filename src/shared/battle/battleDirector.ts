@@ -51,7 +51,7 @@ const onTrack = (c: CarFrame) => !c.dnf && !c.inPitLane && !c.finished && !c.inc
 
 /** Every fight between neighbours right now. */
 export function listBattles(frame: RaceFrame, lapKm: number, now: number): Battle[] {
-  if (frame.status !== 'RACING' || frame.flag !== 'GREEN') return [];
+  if (frame.quali || frame.status !== 'RACING' || frame.flag !== 'GREEN') return [];
   const byId = new Map(frame.cars.map((c) => [c.driverId, c]));
   const out: Battle[] = [];
   const busy = new Set<string>();

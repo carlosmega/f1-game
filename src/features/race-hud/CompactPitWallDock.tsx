@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useState } from 'react';
+import { bestSetOf, isNewSet } from '../../domain/quali/tyreSets';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type {
   AeroMode,
@@ -538,6 +539,7 @@ export function CompactPitWallDock({
                 {COMPOUNDS.map((c) => {
                   const s = COMPOUND_SPECS[c];
                   const selected = activeCar.strategy.nextCompound === c;
+                  const nextSet = bestSetOf(activeCar, c);
                   return (
                     <button
                       key={c}
@@ -562,6 +564,11 @@ export function CompactPitWallDock({
                                 ? 'Inter'
                                 : 'Lluvia'}
                       </small>
+                      {nextSet && (
+                        <small className="comp-wear">
+                          {isNewSet(nextSet) ? 'nueva' : `usada ${Math.round(nextSet.wear)}%`}
+                        </small>
+                      )}
                     </button>
                   );
                 })}

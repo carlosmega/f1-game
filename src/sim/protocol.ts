@@ -1,4 +1,5 @@
 import type { CreateRaceOptions } from '../domain/race/raceSimulator';
+import type { QualiOrder } from '../domain/quali/qualifying';
 import type { PlannedStop } from '../domain/strategy/debrief';
 import type {
   CarState,
@@ -9,7 +10,7 @@ import type {
 } from '../domain/types';
 
 /** Bump when message shapes change so stale workers (old PWA cache) can be detected. */
-export const SIM_PROTOCOL_VERSION = 3;
+export const SIM_PROTOCOL_VERSION = 4;
 
 /** Simulation tick: 20 Hz. */
 export const TICK_MS = 50;
@@ -23,7 +24,7 @@ export const SNAPSHOT_EVERY_TICKS = 4;
  */
 export type CarFrame = Omit<
   CarState,
-  'telemetry' | 'aiPlannedPitLaps' | 'aiNextCompounds' | 'usedDryCompounds' | 'stints'
+  'telemetry' | 'aiPlannedPitLaps' | 'aiNextCompounds' | 'usedDryCompounds' | 'stints' | 'tyreSets'
 >;
 export interface RaceFrame
   extends Omit<RaceState, 'cars' | 'events' | 'roster' | 'forecast' | 'chronicle'> {
@@ -41,6 +42,7 @@ export function toRaceFrame(state: RaceState): RaceFrame {
         aiNextCompounds: _n,
         usedDryCompounds: _u,
         stints: _s,
+        tyreSets: _ts,
         ...car
       }) => car
     ),
@@ -57,7 +59,14 @@ export type SimInbound =
   | { type: 'UPDATE_COMMAND'; payload: { driverId: string; patch: Partial<DriverStrategyCommand> } }
   | { type: 'SELECT_DRIVER'; payload: string }
   | { type: 'TRIGGER_SC'; payload: 'SC' | 'VSC' }
-  | { type: 'GET_CHECKPOINTS' };
+  | { type: 'GET_CHECKPOINTS' }
+  /** Plays qualifying for the race on the grid. */
+  | { type: 'START_QUALI' }
+  | { type: 'QUALI_ORDER'; payload: QualiOrder }
+  /** Plays the current segment, or everything left, at once. */
+  | { type: 'SIMULATE_QUALI'; payload: 'SEGMENT' | 'ALL' }
+  /** Closes qualifying and forms the grid (driver id → starting tyre set). */
+  | { type: 'FORM_GRID'; payload: Record<string, number> };
 
 export type SimOutbound =
   | { type: 'HELLO'; version: number }

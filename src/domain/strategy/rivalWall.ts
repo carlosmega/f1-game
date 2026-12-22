@@ -2,6 +2,7 @@ import { COMPOUND_SPECS } from '../physics/physics';
 import { SeededRNG } from '../rng';
 import { findDriver, findTeam } from '../roster/roster';
 import { timeGapSec } from '../race/speedProfile';
+import { bestSetOf } from '../quali/tyreSets';
 import { bestSlickFor, wearPerLap } from './stintModel';
 import type {
   CarState,
@@ -152,7 +153,7 @@ export function slickFor(
   avoid?: TyreCompound
 ): TyreCompound {
   const factor = wearFactorOf(findTeam(state.roster, car.teamId), findDriver(state.roster, car.driverId));
-  return bestSlickFor(circuit, laps, factor, avoid);
+  return bestSlickFor(circuit, laps, factor, avoid, (compound) => bestSetOf(car, compound)?.wear ?? 0);
 }
 
 /** True on the lap a car stopped and on its out-lap. */

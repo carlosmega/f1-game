@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { isTyreMaterialName, isWheelMaterialName } from '../geometry/frontWheelSteer';
-import { buildRimGeometry, buildTyreGeometry, measureWheels, tyreV, wheelBlur } from '../scene/carWheels';
+import { buildRimGeometry, buildTyreGeometry, measureWheels, treadPattern, tyreV, wheelBlur } from '../scene/carWheels';
 
 /** Largest and smallest distance from the axle around the tread, over the edges of the polygon. */
 function treadRadii(geo: THREE.BufferGeometry): { min: number; max: number } {
@@ -70,6 +70,12 @@ describe('shared car wheels', () => {
     expect(wheelBlur(80)).toBeGreaterThan(0.2);
     expect(wheelBlur(80)).toBeLessThan(0.8);
     expect(wheelBlur(300)).toBe(1);
+  });
+
+  it('cuts grooves only into the wet-weather tyres', () => {
+    expect((['SOFT', 'MEDIUM', 'HARD'] as const).map(treadPattern)).toEqual([0, 0, 0]);
+    expect(treadPattern('INTER')).toBe(1);
+    expect(treadPattern('WET')).toBe(2);
   });
 
   it('finds the four tyres of a model from its rubber alone', () => {

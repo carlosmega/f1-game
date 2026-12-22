@@ -135,7 +135,7 @@ export function Vegetation({
           '#include <color_vertex>',
           /* glsl */ `#include <color_vertex>
           // Trunks (the bark cell of the atlas) do not take the leaf tint.
-          if (uv.x > 0.5 && uv.y < 0.5) vColor.rgb = color.rgb * vec3(0.6, 0.54, 0.44);`
+          if (uv.x > 0.5 && uv.y < 0.5) vColor.rgb = color.rgb * vec3(0.33, 0.33, 0.31);`
         )
         .replace(
           '#include <begin_vertex>',
@@ -160,7 +160,7 @@ export function Vegetation({
         '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * 0.055;'
       );
     };
-    mat.customProgramCacheKey = () => 'foliage-v4';
+    mat.customProgramCacheKey = () => 'foliage-v5';
     return { material: mat, windTime: time };
   }, [gl, smoothEdges, gain]);
 

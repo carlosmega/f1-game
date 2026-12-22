@@ -348,6 +348,8 @@ function createTyreMaterial(anisotropy: number): THREE.MeshStandardMaterial {
         float pattern = floor(vWheel.a * 0.5 + 0.001);
         float blur = clamp(vWheel.a - pattern * 2.0, 0.0, 1.0);
         float mark = blur < 0.5 ? mix(tyre.r, tyre.g, blur * 2.0) : mix(tyre.g, tyre.b, blur * 2.0 - 1.0);
+        // Lettering belongs to the sidewall: far away its colour bled over the whole tread.
+        mark *= 1.0 - smoothstep(0.455, 0.49, vMapUv.y);
         float groove = 0.0;
         if (pattern > 0.5 && vMapUv.y > 0.5) {
           // across: 0 mid-tread, 1 at the shoulder. Swept grooves meet in a V at the middle.
@@ -362,7 +364,7 @@ function createTyreMaterial(anisotropy: number): THREE.MeshStandardMaterial {
           float ring = 1.0 - smoothstep(0.0, 0.02, abs(across - (deep ? 0.0 : 0.42)) - (deep ? 0.05 : 0.018));
           groove = max(swept * smoothstep(0.04, 0.12, across), ring) * (1.0 - smoothstep(0.93, 1.0, across));
         }
-        diffuseColor.rgb = mix(vec3(0.0155, 0.0155, 0.017) * (0.2 + tyre.a * 1.55), vWheel.rgb, mark * 0.92) * (1.0 - groove * 0.8);`
+        diffuseColor.rgb = mix(vec3(0.024, 0.0238, 0.0245) * (0.2 + tyre.a * 1.55), vWheel.rgb, mark * 0.92) * (1.0 - groove * 0.8);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -383,11 +385,27 @@ function createSpinDiscMaterial(): THREE.MeshStandardMaterial {
   mat.name = 'car_spin_disc';
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute vec4 ${WHEEL_ATTRIBUTE};\nvarying float vSpin;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSpin = mod(${WHEEL_ATTRIBUTE}.a, 2.0);`);
+      .replace(
+        '#include <common>',
+        `#include <common>\nattribute vec4 ${WHEEL_ATTRIBUTE};\nvarying float vSpin;\nvarying float vHeat;\nvarying float vHub;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>\nvSpin = mod(${WHEEL_ATTRIBUTE}.a, 2.0);\nvHeat = ${WHEEL_ATTRIBUTE}.r;\nvHub = length(position.yz);`
+      );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vSpin;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vSpin * 0.86;');
+      .replace('#include <common>', '#include <common>\nvarying float vSpin;\nvarying float vHeat;\nvarying float vHub;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vSpin * 0.86;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        /* glsl */ `#include <emissivemap_fragment>
+        {
+          // The carbon disc seen through the turning spokes: orange at its working edge, red around.
+          float disc = smoothstep(0.085, 0.115, vHub) * (1.0 - smoothstep(0.135, 0.17, vHub));
+          float heat = vHeat * vHeat;
+          totalEmissiveRadiance += disc * heat * mix(vec3(0.5, 0.02, 0.002), vec3(1.35, 0.3, 0.035), heat);
+        }`
+      );
   };
   return mat;
 }
@@ -404,6 +422,8 @@ export interface CarWheelPose {
   detail: 'near' | 'far';
   /** The selected car keeps the sculpted rim of its own model. */
   ownRim?: boolean;
+  /** Glow of the brake discs, 0 (cold) to 1. */
+  brakeHeat?: number;
 }
 
 export interface CarWheels {
@@ -450,6 +470,7 @@ export function createCarWheels(anisotropy: number, castShadow: boolean): CarWhe
   const tints = new Map(
     (Object.keys(COMPOUND_SPECS) as TyreCompound[]).map((c) => [c, new THREE.Color(COMPOUND_SPECS[c].color)])
   );
+  const heatTint = new THREE.Color();
   const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const quat = new THREE.Quaternion();
   const scale = new THREE.Vector3();
@@ -476,7 +497,7 @@ export function createCarWheels(anisotropy: number, castShadow: boolean): CarWhe
       tyreMat.envMapIntensity = 0.55 + 0.5 * wetness;
       rimMat.envMapIntensity = discMat.envMapIntensity = 1.1;
     },
-    add({ ground, layout, spin, flAngle, frAngle, compound, speedKmh, detail, ownRim }) {
+    add({ ground, layout, spin, flAngle, frAngle, compound, speedKmh, detail, ownRim, brakeHeat = 0 }) {
       const tint = tints.get(compound) ?? tints.get('MEDIUM')!;
       const blur = wheelBlur(speedKmh);
       const packed = treadPattern(compound) * 2 + blur;
@@ -492,7 +513,8 @@ export function createCarWheels(anisotropy: number, castShadow: boolean): CarWhe
         mat.compose(fit.center, quat, scale).premultiply(ground);
         put(tyres[detail], tint, packed);
         if (!ownRim) put(rims[detail], tint, packed);
-        if (blur > 0.02) put(discs, tint, packed);
+        // The blurred disc has no lettering to tint, so its red channel carries the brake heat.
+        if (blur > 0.02) put(discs, heatTint.setRGB(brakeHeat * (k === 'fl' || k === 'fr' ? 1 : 0.7), 0, 0), packed);
       }
     },
     commit() {

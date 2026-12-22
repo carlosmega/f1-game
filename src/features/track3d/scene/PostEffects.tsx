@@ -1,5 +1,11 @@
 import { Bloom, EffectComposer, N8AO, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { useFrame } from '@react-three/fiber';
 import { ToneMappingMode } from 'postprocessing';
+import { useEffect, useMemo, useRef } from 'react';
+import { renderHeadingRad } from '../geometry/renderHold';
+import { cameraCuts } from './cameraCuts';
+import { carAudioFeed } from './carAudioFeed';
+import { type BlurCar, MotionBlurEffect } from './MotionBlurEffect';
 
 /**
  * Broadcast-style post-processing for the race view.
@@ -7,6 +13,7 @@ import { ToneMappingMode } from 'postprocessing';
  * The renderer outputs linear HDR (NoToneMapping); this chain adds, in order:
  * - N8AO ambient occlusion (full mode only): contact darkening where cars meet the
  *   asphalt, under kerbs, walls and grandstands — the biggest "depth" win.
+ * - Motion blur: the surroundings streak past while the cars the camera follows stay sharp.
  * - Bloom on HDR highlights only (sun glints on clearcoat, LEDs, wet track).
  * - Khronos PBR Neutral tone mapping: keeps team liveries saturated and true to their hex
  *   colours while rolling off highlights (AgX looked washed-out on this art direction).
@@ -15,6 +22,32 @@ import { ToneMappingMode } from 'postprocessing';
  * - A light vignette to frame the shot like a TV camera.
  */
 export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; clean?: boolean }) {
+  const blur = useMemo(() => new MotionBlurEffect(), []);
+  useEffect(() => () => blur.dispose(), [blur]);
+  const cutSeen = useRef(-1);
+  const carsRef = useRef<BlurCar[]>([]);
+
+  // Mounted after the cars and the camera, so both are already in this frame's place.
+  useFrame(({ camera }, delta) => {
+    const cars = carsRef.current;
+    cars.length = 0;
+    for (const [id, car] of carAudioFeed) {
+      if (!car.active) continue;
+      cars.push({
+        x: car.x,
+        y: car.y,
+        z: car.z,
+        vx: car.vx,
+        vz: car.vz,
+        climb: car.climb,
+        camber: car.camber,
+        heading: renderHeadingRad.get(id) ?? 0,
+      });
+    }
+    blur.track(camera, delta, cutSeen.current !== cameraCuts.current, cars);
+    cutSeen.current = cameraCuts.current;
+  });
+
   return (
     <EffectComposer multisampling={4} enableNormalPass={false}>
       {mode === 'full' ? (
@@ -29,6 +62,7 @@ export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; cl
       ) : (
         <></>
       )}
+      <primitive object={blur} dispose={null} />
       {/* The clean style is flat and bright on purpose: no glow, no TV vignette. */}
       <Bloom
         mipmapBlur

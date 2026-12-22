@@ -28,7 +28,13 @@ import {
   getConcreteTexture,
 } from '../textures/proceduralTextures';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
-import { createAsphaltMaterial, createGrassMaterial, type CanopyMap } from '../materials/surfaceMaterials';
+import {
+  createAsphaltMaterial,
+  createGrassMaterial,
+  setAsphaltWetness,
+  type CanopyMap,
+} from '../materials/surfaceMaterials';
+import { wrapAround } from '../geometry/wrapAround';
 import { rasterizeCanopy, type ForestLayout } from '../geometry/vegetation';
 import { inPitStraight } from '../geometry/tracksideLayout';
 
@@ -41,6 +47,10 @@ interface StreamedPbrPack {
   gravelDiff: THREE.Texture;
   gravelNor: THREE.Texture;
 }
+
+/** The rain falls inside a box this wide and tall (m) that travels with the camera. */
+const RAIN_BOX = 30;
+const RAIN_TOP = 15;
 
 /** Pulls the orange sand photo towards the grey-beige pebbles of a real gravel trap. */
 const GRAVEL_TINT = new THREE.Color().setRGB(0.86, 1.12, 1.5);
@@ -460,21 +470,21 @@ export function CircuitEnvironment({
   /** The five start-light lenses on the start gantry, lit by the race's start sequence. */
   const startLightMats = useRef<Array<THREE.MeshStandardMaterial | null>>([]);
   const rainInstRef = useRef<THREE.InstancedMesh | null>(null);
-  const rainCount = 320;
+  const rainCount = 420;
 
   const rainSeeds = useMemo(
     () =>
       Array.from({ length: rainCount }, (_, i) => ({
-        x: ((i * 79.3) % 240) - 120,
-        y: (i * 2.1) % 32,
-        z: ((i * 113.1) % 220) - 110,
-        speed: 28 + (i % 7) * 3.0,
+        x: (i * 7.93) % RAIN_BOX,
+        y: (i * 2.1) % RAIN_TOP,
+        z: (i * 11.31) % RAIN_BOX,
+        speed: 11 + (i % 7) * 0.9,
       })),
     []
   );
   const rainDummy = useMemo(() => new THREE.Object3D(), []);
 
-  useFrame(({ scene }, delta) => {
+  useFrame(({ scene, camera }, delta) => {
     const state = simClient.latestFrame;
     const wetness = state ? state.trackWetness / 100 : 0;
 
@@ -485,8 +495,8 @@ export function CircuitEnvironment({
       if (m) m.emissiveIntensity = i < lit ? 6 : 0;
     }
 
-    asphaltMat.roughness = 0.92 - wetness * 0.7;
-    asphaltMat.metalness = wetness * 0.44;
+    asphaltMat.roughness = 0.92 - wetness * 0.34;
+    setAsphaltWetness(asphaltMat, wetness);
     // Its own reference to the sky: `envMapIntensity` has no effect on `scene.environment`.
     if (asphaltMat.envMap !== scene.environment) asphaltMat.envMap = scene.environment;
     asphaltMat.envMapIntensity = 0.72 + wetness * 0.75;
@@ -502,9 +512,16 @@ export function CircuitEnvironment({
           } else {
             const s = rainSeeds[i];
             s.y -= s.speed * delta;
-            if (s.y < 0) s.y = 32;
-            rainDummy.position.set(s.x, s.y, s.z);
-            rainDummy.scale.set(0.06, 1.3, 0.06);
+            if (s.y < 0) s.y += RAIN_TOP;
+            // The shower travels with the camera: each drop wraps round a box centred on it.
+            rainDummy.position.set(
+              wrapAround(s.x, camera.position.x, RAIN_BOX),
+              camera.position.y + s.y - RAIN_TOP * 0.45,
+              wrapAround(s.z, camera.position.z, RAIN_BOX)
+            );
+            // None right on the lens, where one drop would be a thick white bar.
+            const near = rainDummy.position.distanceToSquared(camera.position) < 36;
+            rainDummy.scale.set(near ? 0 : 0.008, near ? 0 : 0.42, near ? 0 : 0.008);
           }
           rainDummy.updateMatrix();
           rainInstRef.current.setMatrixAt(i, rainDummy.matrix);
@@ -676,7 +693,7 @@ export function CircuitEnvironment({
 
       {/* Apex-Hugging Rubberized Dark Racing Groove (1:1 with Optimal Outside-Inside-Outside Racing Line) */}
       <mesh geometry={geometries.groove}>
-        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.72} />
+        <meshBasicMaterial map={grooveTex} userData={{ clean: 'hide' }} transparent depthWrite={false} opacity={0.72} polygonOffset polygonOffsetFactor={-1.5} polygonOffsetUnits={-6} />
       </mesh>
 
       {/* Dynamic F1 Telemetry Racing Line (Green: Full Throttle · Yellow: Apex/Turn-In · Red: Heavy Braking) */}
@@ -831,7 +848,7 @@ export function CircuitEnvironment({
         visible={false}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial color="#cbd5e1" transparent opacity={0.42} />
+        <meshBasicMaterial color="#dbe3ea" transparent opacity={0.38} depthWrite={false} />
       </instancedMesh>
     </group>
   );

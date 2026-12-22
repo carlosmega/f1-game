@@ -159,7 +159,8 @@ export function createAsphaltMaterial({
   });
   mat.name = 'asphalt';
   mat.userData.clean = '#4a4e5c';
-  const uniforms = { uHalfWidth: { value: halfWidth } };
+  const uniforms = { uHalfWidth: { value: halfWidth }, uWet: { value: 0 } };
+  mat.userData.wet = uniforms.uWet;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -171,7 +172,9 @@ export function createAsphaltMaterial({
         `#include <common>
         varying vec2 vTrack;
         uniform float uHalfWidth;
+        uniform float uWet;
         float sfWear = 0.0;
+        float sfPool = 0.0;
         ${NOISE_GLSL}`
       )
       .replace(
@@ -217,14 +220,35 @@ export function createAsphaltMaterial({
           // Dust and marbles off line.
           float edge = smoothstep(uHalfWidth * 0.6, uHalfWidth * 1.0, abs(across) + (drift - 0.5) * 1.2);
           tar = mix(tar, vec3(0.112, 0.104, 0.092), edge * 0.42);
+          // Rain: soaked tar turns dark, and water stands where the surface dips and in the tracks
+          // worn by the tyres.
+          float dip = sfNoise(vec2(across * 0.55, along * 0.09)) * 0.65 + sfNoise(vec2(across * 2.3, along * 0.31)) * 0.35;
+          sfPool = smoothstep(0.62, 0.3, dip) * smoothstep(0.2, 0.75, uWet);
+          tar *= 1.0 - 0.48 * smoothstep(0.02, 0.4, uWet) - 0.14 * sfPool;
           diffuseColor.rgb *= tar;
         }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor - sfWear * 0.12, 0.04, 1.0);'
+        '#include <roughnessmap_fragment>\nroughnessFactor = clamp(mix(roughnessFactor - sfWear * 0.12, 0.1, sfPool * 0.88), 0.04, 1.0);'
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        // Standing water is flat: it hides the grain and mirrors the sky.
+        '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, sfPool * 0.9));'
+      )
+      .replace(
+        '#include <lights_physical_fragment>',
+        // Coarse dry tar has no sheen at a grazing angle; a low sun turned the whole road beige.
+        '#include <lights_physical_fragment>\nfloat sfSheen = mix(0.35, 1.0, smoothstep(0.1, 0.6, uWet));\nmaterial.specularColor *= sfSheen;\nmaterial.specularColorBlended *= sfSheen;\nmaterial.specularF90 *= sfSheen;'
       );
   };
-  mat.customProgramCacheKey = () => 'asphalt-v2';
+  mat.customProgramCacheKey = () => 'asphalt-v4';
   return mat;
+}
+
+/** How soaked the asphalt looks, 0 (dry) to 1. */
+export function setAsphaltWetness(mat: THREE.Material, wetness: number): void {
+  const wet = mat.userData.wet as { value: number } | undefined;
+  if (wet) wet.value = wetness;
 }

@@ -184,6 +184,7 @@ export function TrackScene3D({
               farLodDistance={profile.farLodDistance}
               showPointer={cameraMode === 'BATTLE' || cameraMode === 'TV_HELI' || cameraMode === 'TV_TRACKSIDE'}
               roster={roster}
+              sprayPuffs={profile.sprayPuffs}
             />
             <ShaderWarmup />
           </Suspense>

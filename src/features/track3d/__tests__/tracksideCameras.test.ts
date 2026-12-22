@@ -3,6 +3,7 @@ import { getCircuitById } from '../../../domain/circuits/circuits';
 import { buildHighResTrackSamples } from '../geometry/trackSamples';
 import {
   buildTracksideCameras,
+  stationSightline,
   selectTracksideCamera,
   type TracksideCameraStation,
 } from '../geometry/tracksideCameras';
@@ -19,6 +20,15 @@ describe('Trackside F1 TV broadcast cameras', () => {
         expect(Number.isFinite(st.z)).toBe(true);
         expect(st.baseFov).toBeGreaterThanOrEqual(24);
         expect(st.baseFov).toBeLessThanOrEqual(34);
+      }
+    }
+  });
+
+  it('sees the cars it covers, also on hilly circuits', () => {
+    for (const [id, isStreet] of [['interlagos', false], ['spa', false], ['monza', false], ['monaco', true]] as const) {
+      const samples = buildHighResTrackSamples(getCircuitById(id));
+      for (const st of buildTracksideCameras(samples, isStreet)) {
+        expect(stationSightline(samples, st), `${id} ${st.index}`).toBeGreaterThan(0.7);
       }
     }
   });

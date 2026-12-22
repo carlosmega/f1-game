@@ -169,6 +169,7 @@ export function TrackMiniMap({
         const nextHitBoxes: DriverHitBox[] = [];
 
         for (const car of sortedForDraw) {
+          if (car.inGarage) continue;
           const pose = getInterpolatedTrackPose(
             circuit,
             simClient.renderLapProgress(car.driverId) ?? car.lapProgress

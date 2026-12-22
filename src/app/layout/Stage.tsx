@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
+import { Camera, Timer, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { BattleBanner } from '../../features/race-hud/BattleBanner';
@@ -9,13 +9,19 @@ import { PitStopOverlay } from '../../features/race-hud/PitStopOverlay';
 import { TimingTower } from '../../features/race-hud/TimingTower';
 import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
 import { TrackStatusBanner } from '../../features/race-hud/TrackStatusBanner';
+import { QualiHud } from '../../features/qualifying/QualiHud';
+import { QualiTower } from '../../features/qualifying/QualiTower';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
 import { TrackMiniMap } from '../../features/tactical-map/TrackMiniMap';
 import { TrackScene3D } from '../../features/track3d/TrackScene3D';
 import {
   applyMonteCarloRecommendation,
+  formGridFromQuali,
+  orderQuali,
   runMonteCarlo,
   selectDriver,
+  simulateQuali,
+  startQualifying,
   startRace,
   toggleEngineerCoach,
   triggerSafetyCar,
@@ -134,11 +140,19 @@ function TowerOverlay() {
 
       {showTower && (
         <div className="floating-tower-body">
-          <TimingTower
-            raceState={raceState}
-            selectedDriverId={raceState.selectedDriverId}
-            onSelectDriver={selectDriver}
-          />
+          {raceState.quali ? (
+            <QualiTower
+              raceState={raceState}
+              selectedDriverId={raceState.selectedDriverId}
+              onSelectDriver={selectDriver}
+            />
+          ) : (
+            <TimingTower
+              raceState={raceState}
+              selectedDriverId={raceState.selectedDriverId}
+              onSelectDriver={selectDriver}
+            />
+          )}
         </div>
       )}
     </div>
@@ -224,19 +238,33 @@ function PreRaceBanner() {
           {circuit.flag} {circuit.name} · {raceState.totalLaps} VUELTAS
           {modeTags.length > 0 ? ` · ${modeTags.join(' · ')}` : ''}
         </span>
-        <strong>Parrilla formada — Mejora tu auto en Ingeniería o arranca el Gran Premio</strong>
+        <strong>
+          {raceState.qualified
+            ? `Sales ${raceState.cars
+                .filter((c) => c.isPlayer)
+                .map((c) => `P${c.gridPosition} con ${c.code}`)
+                .join(' y ')}. Autos en parque cerrado.`
+            : 'Gánate la parrilla en la clasificación o sal con la prevista'}
+        </strong>
       </div>
       <div className="ov-actions">
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => ui.set({ showEngineering: true })}
-        >
-          <FlaskConical size={14} /> Ingeniería I+D
-        </button>
+        {!raceState.qualified && (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => ui.set({ showEngineering: true })}
+          >
+            <FlaskConical size={14} /> Ingeniería I+D
+          </button>
+        )}
         <button type="button" className="btn-secondary" onClick={() => ui.set({ showSetup: true })}>
           <Sparkles size={14} /> Modo / Garaje
         </button>
+        {!raceState.qualified && (
+          <button type="button" className="btn-secondary btn-quali" onClick={startQualifying}>
+            <Timer size={14} /> Clasificación
+          </button>
+        )}
         <button type="button" className="btn-start-gp" onClick={startRace}>
           <Flag size={14} /> INICIAR CARRERA
         </button>
@@ -364,9 +392,25 @@ function TrackStatusOverlay() {
   return <TrackStatusBanner raceState={raceState} />;
 }
 
+function Qualifying() {
+  const raceState = useRaceStore((s) => s.raceState!);
+  const is3D = useCampaignStore((s) => s.settings.renderMode === '3D');
+  return (
+    <QualiHud
+      raceState={raceState}
+      is3D={is3D}
+      onOrder={orderQuali}
+      onSimulate={simulateQuali}
+      onFormGrid={formGridFromQuali}
+      onSelectDriver={selectDriver}
+    />
+  );
+}
+
 /** Full-bleed race stage: track viewport with floating broadcast HUD. */
 export function Stage() {
   const status = useRaceStore((s) => s.raceState!.status);
+  const qualifying = useRaceStore((s) => s.raceState!.quali !== undefined);
   const dockPref = useUiStore((s) => s.dockPref);
   const hasBanner = status === 'PRE_RACE' || status === 'FINISHED';
   const dockCollapsed = isDockCollapsed(dockPref, hasBanner);
@@ -376,6 +420,20 @@ export function Stage() {
   useEffect(() => {
     if (status === 'PRE_RACE' || status === 'FINISHED') ui.set({ dockPref: 'auto' });
   }, [status]);
+
+  if (qualifying) {
+    return (
+      <main className="cinema-stage quali-stage">
+        <section className="stage-viewport" aria-label="Clasificación en pista">
+          <Viewport />
+        </section>
+        <TowerOverlay />
+        <MiniMapOverlay />
+        <MobileCameraChip />
+        <Qualifying />
+      </main>
+    );
+  }
 
   return (
     <main className={`cinema-stage${dockCollapsed ? ' dock-collapsed' : ''}`}>

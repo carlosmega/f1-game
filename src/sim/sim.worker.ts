@@ -6,6 +6,14 @@ import {
 } from '../domain/race/raceSimulator';
 import { getCircuitById } from '../domain/circuits/circuits';
 import { isCoolDownRunning, stepCoolDown } from '../domain/race/coolDownLap';
+import { formGrid } from '../domain/quali/grid';
+import {
+  atRest,
+  beginQualifying,
+  orderQuali,
+  simulateSegment,
+  stepQualifying,
+} from '../domain/quali/qualifying';
 import { captureCheckpoint, checkpointDue } from '../domain/strategy/debrief';
 import { SeededRNG } from '../domain/rng';
 import type { RaceState, SimSpeed } from '../domain/types';
@@ -40,8 +48,8 @@ function post(msg: SimOutbound): void {
 /** Cheap fingerprint of the discrete parts of the race the UI must react to immediately. */
 function discreteSignature(state: RaceState): string {
   let order = '';
-  for (const c of state.cars) order += c.code;
-  return `${state.status}|${state.currentLap}|${state.flag}|${state.weather}|${state.events.length}|${state.events[0]?.id ?? ''}|${order}`;
+  for (const c of state.cars) order += c.code + (c.quali?.phase ?? '');
+  return `${state.quali?.phase ?? ''}${state.status}|${state.currentLap}|${state.flag}|${state.weather}|${state.events.length}|${state.events[0]?.id ?? ''}|${order}`;
 }
 
 function postSnapshot(): void {
@@ -87,6 +95,7 @@ function ensureLoop(): void {
       return;
     }
     if (raceState.status !== 'RACING' || simSpeed === 0) return;
+    if (raceState.quali && atRest(raceState.quali)) return;
 
     // Sub-stepping at high speeds (4x / 16x) keeps physics accurate without huge dt jumps
     const totalSimSec = (TICK_MS / 1000) * simSpeed;
@@ -94,6 +103,10 @@ function ensureLoop(): void {
     const subDt = totalSimSec / subSteps;
 
     for (let i = 0; i < subSteps; i++) {
+      if (raceState.quali) {
+        stepQualifying(raceState, subDt);
+        continue;
+      }
       stepRaceSimulation(raceState, subDt, rng);
       if (checkpointDue(raceState, checkpoints.at(-1))) checkpoints.push(captureCheckpoint(raceState));
       if (isFinished(raceState)) {
@@ -163,6 +176,32 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
     case 'TRIGGER_SC': {
       if (!raceState) return;
       triggerManualSafetyCar(raceState, msg.payload);
+      postSnapshot();
+      break;
+    }
+    case 'START_QUALI': {
+      if (raceState?.status !== 'PRE_RACE' || raceState.qualified) return;
+      beginQualifying(raceState);
+      if (simSpeed === 0) simSpeed = 1;
+      ensureLoop();
+      postSnapshot();
+      break;
+    }
+    case 'QUALI_ORDER': {
+      if (!raceState || !orderQuali(raceState, msg.payload)) return;
+      postSnapshot();
+      break;
+    }
+    case 'SIMULATE_QUALI': {
+      if (!raceState?.quali) return;
+      do simulateSegment(raceState);
+      while (msg.payload === 'ALL' && raceState.quali.phase === 'BREAK');
+      postSnapshot();
+      break;
+    }
+    case 'FORM_GRID': {
+      if (!raceState?.quali) return;
+      formGrid(raceState, msg.payload);
       postSnapshot();
       break;
     }

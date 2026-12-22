@@ -1,8 +1,10 @@
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Several tests run whole races: a busy CI machine needs more than the default 5 s.
+  test: { testTimeout: 20_000 },
   plugins: [
     react(),
     VitePWA({

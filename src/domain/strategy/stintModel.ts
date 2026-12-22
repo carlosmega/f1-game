@@ -23,11 +23,13 @@ export function stintCostSec(
   circuit: CircuitDefinition,
   compound: TyreCompound,
   laps: number,
-  wearFactor = 1
+  wearFactor = 1,
+  /** Wear the set already has when it is fitted, %. */
+  startWear = 0
 ): number {
   const perLap = wearPerLap(circuit, compound, wearFactor);
   let cost = COMPOUND_SPECS[compound].basePaceDelta * laps;
-  for (let lap = 0; lap < laps; lap++) cost += computeTyreWearPenalty(compound, perLap * (lap + 0.5));
+  for (let lap = 0; lap < laps; lap++) cost += computeTyreWearPenalty(compound, startWear + perLap * (lap + 0.5));
   return cost;
 }
 
@@ -36,13 +38,14 @@ export function bestSlickFor(
   circuit: CircuitDefinition,
   laps: number,
   wearFactor = 1,
-  avoid?: TyreCompound
+  avoid?: TyreCompound,
+  startWear: (compound: TyreCompound) => number = () => 0
 ): TyreCompound {
   let best: TyreCompound = avoid === 'HARD' ? 'MEDIUM' : 'HARD';
   let bestCost = Infinity;
   for (const compound of SLICKS) {
     if (compound === avoid) continue;
-    const cost = stintCostSec(circuit, compound, laps, wearFactor);
+    const cost = stintCostSec(circuit, compound, laps, wearFactor, startWear(compound));
     if (cost < bestCost) {
       best = compound;
       bestCost = cost;
@@ -71,14 +74,15 @@ export function planDryStops(
   start: TyreCompound,
   totalLaps: number,
   rng: SeededRNG,
-  wearFactor = 1
+  wearFactor = 1,
+  startWear: (compound: TyreCompound) => number = () => 0
 ): StopPlan {
   const costs = new Map<string, number>();
   const cost = (compound: TyreCompound, laps: number) => {
     const key = `${compound}${laps}`;
     let value = costs.get(key);
     if (value === undefined) {
-      value = stintCostSec(circuit, compound, laps, wearFactor);
+      value = stintCostSec(circuit, compound, laps, wearFactor, startWear(compound));
       costs.set(key, value);
     }
     return value;

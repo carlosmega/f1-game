@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { chaseRigOffsets, createChaseRig, lateralG, onboardRigOffsets, stepChaseRig } from './chaseCameraRig';
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { watchedQualiCar } from '../../../shared/battle/qualiDirector';
 import { getTheatreController } from '../../../shared/theatre/theatre';
 import type { AppSettings, CircuitDefinition, SimSpeed } from '../../../domain/types';
 import { battleFocus } from '../../../shared/battle/battleDirector';
@@ -148,6 +149,9 @@ export function BroadcastCameraAndAtmosphere({
     const state = simClient.latestFrame;
     if (!state || samples.length === 0) return;
 
+    const followedId = state.quali
+      ? watchedQualiCar(state, selectedRef.current)
+      : selectedRef.current;
     // The battle camera follows the fight the TV director picked; with none on, it falls back
     // to the trackside cameras on the player's driver.
     const battle = modeRef.current === 'BATTLE' ? battleFocus.current : null;
@@ -158,7 +162,7 @@ export function BroadcastCameraAndAtmosphere({
       modeRef.current !== 'BATTLE' ? modeRef.current : inBattle ? 'BATTLE' : 'TV_TRACKSIDE';
     const selected =
       (inBattle && battleAttacker) ||
-      (state.cars.find((c) => c.driverId === selectedRef.current) ?? state.cars[0]);
+      (state.cars.find((c) => c.driverId === followedId) ?? state.cars[0]);
     const subject = `${selected.driverId}|${mode}`;
     if (subjectRef.current !== subject) {
       subjectRef.current = subject;
@@ -322,7 +326,7 @@ export function BroadcastCameraAndAtmosphere({
         bestDistM = 16;
         for (let i = 0; i < state.cars.length; i++) {
           const c = state.cars[i];
-          if (c.driverId === selected.driverId || c.inPitLane || c.dnf) continue;
+          if (c.driverId === selected.driverId || c.inPitLane || c.dnf || c.inGarage) continue;
           const rp = simClient.renderLapProgress(c.driverId) ?? c.lapProgress;
           let ds = Math.abs(rp - camProg) * trackLength;
           if (ds > trackLength / 2) ds = trackLength - ds;

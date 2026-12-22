@@ -22,8 +22,9 @@ function onSnapshot(state: RaceState): void {
   applySnapshot(state);
 
   // New race loaded → run an initial strategy analysis for the selected driver
-  if (state.raceId !== lastRaceId) {
-    lastRaceId = state.raceId;
+  const key = state.quali ? null : `${state.raceId}${state.qualified ? '-grid' : ''}`;
+  if (key && key !== lastRaceId) {
+    lastRaceId = key;
     if (state.selectedDriverId) void runMonteCarlo(state.selectedDriverId);
   }
 

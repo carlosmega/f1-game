@@ -12,6 +12,7 @@ import type {
   TyreCompound,
   WeatherCondition,
 } from './primitives';
+import type { QualiCar, QualiState, TyreSet } from './quali';
 import type { Roster } from './roster';
 
 export interface DriverStrategyCommand {
@@ -229,6 +230,13 @@ export interface CarState {
   usedDryCompounds: TyreCompound[];
   /** Tyre sets used so far, in order (absent in races saved by older versions). */
   stints?: TyreStint[];
+  /** Tyre sets left for the weekend. Only after a played qualifying; otherwise every stop fits new tyres. */
+  tyreSets?: TyreSet[];
+  /** Set fitted now. */
+  tyreSetId?: number;
+  /** Qualifying only: this car's session, and whether it is parked out of sight in its garage. */
+  quali?: QualiCar;
+  inGarage?: boolean;
   /** Seconds added to the result by the stewards. */
   penaltySec?: number;
   /** Excluded from the results (kept at the back of the classified cars). */
@@ -308,6 +316,10 @@ export interface RaceState {
   difficulty?: DifficultyLevel;
   /** Full GP or 10-lap Sprint format (defaults to GP when absent). */
   raceFormat?: RaceFormat;
+  /** Present while qualifying is being played, before the race. */
+  quali?: QualiState;
+  /** The grid was earned on track: cars are in parc fermé. */
+  qualified?: boolean;
   chronicle?: RaceChronicle;
   /** Set only while the debrief replays a race. */
   script?: RaceScript;

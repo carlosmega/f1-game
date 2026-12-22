@@ -5,6 +5,7 @@ import {
   normalizeEngineeringState,
   updateCarSetup,
 } from '../domain/engineering/engineering';
+import type { QualiOrder } from '../domain/quali/qualifying';
 import { leagueRoster } from '../domain/league/league';
 import { migrateRaceState } from '../domain/race/migrations';
 import { exhibitionFrom } from '../domain/strategy/debrief';
@@ -116,6 +117,8 @@ export function updateCircuitCarSetup(patch: Partial<CircuitCarSetup>): void {
 /** Re-applies installed engineering upgrades & setup to the current pre-race grid (no-op mid-race). */
 export function applyEngineeringToPreRace(circuitIdOverride?: string): void {
   const curRace = race().raceState;
+  // Parc fermé: work done after qualifying waits for the next Grand Prix.
+  if (curRace?.quali || (curRace?.qualified && curRace.status === 'PRE_RACE')) return;
   const { season, settings } = campaign();
   if (!curRace || curRace.status === 'PRE_RACE' || curRace.status === 'FINISHED') {
     initRace({
@@ -176,6 +179,34 @@ export function startRace(): void {
   triggerHaptic('heavy');
   useRaceStore.setState({ simSpeed: 1 });
   sim().startRace();
+}
+
+// ---- Qualifying --------------------------------------------------------------------------
+
+export function startQualifying(): void {
+  triggerHaptic('heavy');
+  // An out lap takes about two minutes: the session opens four times faster than real time.
+  useRaceStore.setState({ simSpeed: 4, mcResult: null });
+  sim().setSpeed(4);
+  sim().startQualifying();
+}
+
+export function orderQuali(order: QualiOrder): void {
+  triggerHaptic(order.kind === 'SEND' || order.kind === 'OPEN' ? 'medium' : 'light');
+  if (order.kind === 'OPEN' && race().simSpeed === 0) setSimSpeed(4);
+  sim().orderQuali(order);
+}
+
+export function simulateQuali(scope: 'SEGMENT' | 'ALL'): void {
+  triggerHaptic('light');
+  sim().simulateQuali(scope);
+}
+
+/** Ends qualifying: the race grid is the order earned on track. */
+export function formGridFromQuali(startSets: Record<string, number>): void {
+  triggerHaptic('success');
+  setSimSpeed(1);
+  sim().formGrid(startSets);
 }
 
 export function startNewRace(config: NewRaceConfig): void {
@@ -248,7 +279,7 @@ export async function quickSave(): Promise<void> {
   const state = race().raceState;
   if (!state) return;
   const circuit = getCircuitById(state.circuitId);
-  await saveRaceSnapshot(state, `${circuit.city} — V${state.currentLap}`);
+  await saveRaceSnapshot(state, state.quali ? `${circuit.city} — Clasificación` : `${circuit.city} — V${state.currentLap}`);
   useCampaignStore.setState({ savedRaces: await listSavedRaces() });
   triggerHaptic('success');
   ui.set({ saveFlash: true });

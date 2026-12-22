@@ -55,6 +55,10 @@ export function TimingTower({
                   </em>
                 ) : car.inPitLane ? (
                   <em className="pit-tag">BOX</em>
+                ) : car.duel ? (
+                  <em className="duel-tag" title="Atacando al coche de delante">
+                    ⚔
+                  </em>
                 ) : damagePct >= 15 ? (
                   <em className="dmg-tag" title={`Daño estructural: ${damagePct}%`}>
                     ⚠{damagePct}%

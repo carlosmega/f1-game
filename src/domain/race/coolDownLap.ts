@@ -149,6 +149,7 @@ export function stepCoolDown(cars: CarState[], circuit: CircuitDefinition, dtSec
     car.overrideActive = false;
     car.dirtyAir = 0;
     car.passTargetId = undefined;
+    car.duel = undefined;
 
     // Lane: settle onto the racing line on the slow lap, then swing across into the pit lane.
     const base = sampleSimTrack2D(track, car.lapProgress).racingLineLane;

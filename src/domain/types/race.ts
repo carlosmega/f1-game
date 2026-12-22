@@ -111,8 +111,29 @@ export interface CoolDownState {
   bay?: number;
 }
 
+/** An overtaking move in progress, decided when it starts and acted out along the corner. */
+export interface DuelState {
+  targetId: string;
+  /** Passing zone of the circuit, or -1 for a move that needs no corner. */
+  zone: number;
+  style: PassStyle;
+  /** Whether the move will work. */
+  win: boolean;
+  /** The car ahead takes the inside line. */
+  covers: boolean;
+  /** Side the attacker pulls out to (+1 right). */
+  side: -1 | 1;
+  sec: number;
+  startGapM: number;
+  /** Distance to the braking point when it started (world m, negative before it). */
+  startAtM: number;
+}
+
 export interface CarState {
   driverId: string;
+  duel?: DuelState;
+  /** Last straight on which this car decided whether to attack (lap × 64 + zone). */
+  duelKey?: number;
   /** Driver this car is committed to overtaking (move in progress), if any. */
   passTargetId?: string;
   /** Seconds the current overtake has been in progress. */

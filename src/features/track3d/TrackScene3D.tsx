@@ -182,7 +182,7 @@ export function TrackScene3D({
               simSpeed={simSpeed}
               shadowsEnabled={profile.shadows}
               farLodDistance={profile.farLodDistance}
-              showPointer={cameraMode === 'TV_HELI' || cameraMode === 'TV_TRACKSIDE'}
+              showPointer={cameraMode === 'BATTLE' || cameraMode === 'TV_HELI' || cameraMode === 'TV_TRACKSIDE'}
               roster={roster}
             />
             <ShaderWarmup />

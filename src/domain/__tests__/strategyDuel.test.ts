@@ -7,6 +7,7 @@ import {
   stepRaceSimulation,
   type CreateRaceOptions,
 } from '../race/raceSimulator';
+import { getSpeedProfile, progressAtTime, timeProgress } from '../race/speedProfile';
 import { applyTyreRule, needsSecondCompound, TYRE_RULE_PENALTY_SEC } from '../race/tyreRule';
 import { SeededRNG } from '../rng';
 import { applyRaceResultToSeason, createDefaultSeason } from '../season/season';
@@ -140,7 +141,9 @@ describe('rival pit walls', () => {
       c.lapProgress = progress % 1;
     };
     place(rival, 15.6);
-    place(me, 15.6 - gapSec / circuit.baseLapTimeSec);
+    const profile = getSpeedProfile(circuit);
+    const behind = timeProgress(profile, 15.6) - gapSec / circuit.baseLapTimeSec;
+    place(me, progressAtTime(profile, behind));
     Object.assign(rival, { compound: 'MEDIUM', tyreAge: 15, tyreWear: 45, pitStops: 0 });
     Object.assign(rival, { usedDryCompounds: ['MEDIUM'], aiPlannedPitLaps: [18], aiNextCompounds: ['HARD'] });
     Object.assign(me, { compound: 'HARD', tyreAge: 1, pitStops: 1 });

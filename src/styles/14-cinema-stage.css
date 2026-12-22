@@ -1249,3 +1249,178 @@
     display: none;
   }
 }
+
+/* ── Battle lower third ────────────────────────────────────────── */
+.battle-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 104px;
+  transform: translateX(-50%);
+  z-index: 13;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  width: min(520px, calc(100% - 24px));
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(8, 12, 21, 0.86);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  color: #f1f5f9;
+  pointer-events: none;
+  animation: bb-in 0.25s ease-out;
+}
+@keyframes bb-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+.battle-banner.phase-move,
+.battle-banner.phase-side {
+  border-color: rgba(251, 191, 36, 0.75);
+}
+.battle-banner.phase-passed {
+  border-color: rgba(34, 197, 94, 0.8);
+}
+.battle-banner.phase-held {
+  border-color: rgba(56, 189, 248, 0.75);
+}
+.bb-car {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 46px;
+  padding-left: 7px;
+  border-left: 4px solid;
+  line-height: 1.15;
+}
+.bb-car b {
+  font-size: 0.66rem;
+  color: #94a3b8;
+}
+.bb-car strong {
+  font-size: 0.98rem;
+}
+.bb-car small {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+.bb-mid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+}
+.bb-mid > strong {
+  font-size: 0.84rem;
+  line-height: 1.2;
+}
+.bb-mid > span {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: #cbd5e1;
+}
+.bb-strip {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.2);
+}
+.bb-strip i {
+  position: absolute;
+  top: 0;
+  width: 12%;
+  height: 8px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+  transition: left 0.15s linear;
+}
+.bb-watch {
+  pointer-events: auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.duel-tag {
+  color: #fbbf24;
+  font-style: normal;
+}
+@media (max-width: 1000px) {
+  /* Narrow screens: over the timing tower and the mini map. */
+  .battle-banner {
+    z-index: 27;
+    background: rgba(8, 12, 21, 0.95);
+  }
+}
+@media (max-width: 760px) {
+  .battle-banner {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 150px);
+    gap: 7px;
+    padding: 6px 8px;
+  }
+  .bb-mid > strong {
+    font-size: 0.76rem;
+  }
+  .bb-watch span {
+    display: none;
+  }
+}
+/* The pit-stop card uses the same spot: the battle moves up. */
+.cinema-stage:has(.pitstop-hud-card) .battle-banner {
+  bottom: 212px;
+}
+@media (max-width: 760px) {
+  .cinema-stage:has(.pitstop-hud-card) .battle-banner {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 256px);
+  }
+}
+.cinema-stage.dock-collapsed .battle-banner {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 60px);
+}
+@media (max-width: 760px) {
+  /* The mini map sits above the battle, always in the same place. */
+  .floating-minimap-wrap:not(.has-stage-banner) {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 212px);
+  }
+  .cinema-stage.dock-collapsed .floating-minimap-wrap:not(.has-stage-banner) {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 122px);
+  }
+}
+/* Phones held sideways: one thin line at the top, clear of the cars. */
+@media (max-height: 520px) {
+  .cinema-stage .battle-banner,
+  .cinema-stage.dock-collapsed .battle-banner,
+  .cinema-stage:has(.pitstop-hud-card) .battle-banner {
+    top: 38px;
+    bottom: auto;
+    width: min(430px, calc(100% - 270px));
+    padding: 3px 8px;
+  }
+  .battle-banner .bb-strip {
+    display: none;
+  }
+  .battle-banner .bb-watch {
+    min-height: 30px;
+  }
+  .cinema-stage:has(.battle-banner) .engineer-coach-bar {
+    top: 88px;
+  }
+}

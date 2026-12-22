@@ -1,10 +1,14 @@
 import { COMPOUND_SPECS } from '../physics/physics';
 import { SeededRNG } from '../rng';
 import { findDriver, findTeam } from '../roster/roster';
+import { timeGapSec } from '../race/speedProfile';
+import { bestSlickFor, wearPerLap } from './stintModel';
 import type {
   CarState,
   CircuitDefinition,
+  DriverDefinition,
   RaceState,
+  TeamDefinition,
   TyreCompound,
   WallCall,
   WallCallKind,
@@ -123,6 +127,11 @@ export function pitLossSec(circuit: CircuitDefinition, pitCrewTime = 2.5): numbe
   return circuit.pitLaneLossSec + (pitCrewTime - 2.5);
 }
 
+/** How hard a car and its driver are on the tyres (1 = average). */
+export function wearFactorOf(team: TeamDefinition, driver: DriverDefinition): number {
+  return team.tyreWearFactor * (1 + (92 - driver.tyreManagement) * 0.012);
+}
+
 /** Racing laps a new set lasts before its cliff, for this car. */
 export function tyreLifeLaps(
   state: RaceState,
@@ -130,18 +139,11 @@ export function tyreLifeLaps(
   circuit: CircuitDefinition,
   compound: TyreCompound
 ): number {
-  const team = findTeam(state.roster, car.teamId);
-  const driver = findDriver(state.roster, car.driverId);
-  const spec = COMPOUND_SPECS[compound];
-  const wearPerLap =
-    spec.mechWearPerLap *
-    circuit.tyreStress *
-    team.tyreWearFactor *
-    (1 + (92 - driver.tyreManagement) * 0.012);
-  return Math.floor((spec.cliffWear - 3) / wearPerLap);
+  const factor = wearFactorOf(findTeam(state.roster, car.teamId), findDriver(state.roster, car.driverId));
+  return Math.floor((COMPOUND_SPECS[compound].cliffWear - 3) / wearPerLap(circuit, compound, factor));
 }
 
-/** Softest slick that lasts `laps`, avoiding `avoid` (hard if none does). */
+/** Fastest slick for the next `laps`, avoiding `avoid`. */
 export function slickFor(
   state: RaceState,
   car: CarState,
@@ -149,10 +151,8 @@ export function slickFor(
   laps: number,
   avoid?: TyreCompound
 ): TyreCompound {
-  const options = (['SOFT', 'MEDIUM', 'HARD'] as const).filter((c) => c !== avoid);
-  return (
-    options.find((c) => tyreLifeLaps(state, car, circuit, c) >= laps) ?? options[options.length - 1]
-  );
+  const factor = wearFactorOf(findTeam(state.roster, car.teamId), findDriver(state.roster, car.driverId));
+  return bestSlickFor(circuit, laps, factor, avoid);
 }
 
 /** True on the lap a car stopped and on its out-lap. */
@@ -170,7 +170,7 @@ export function marginIfPitNow(
   circuit: CircuitDefinition,
   pitCrewTime?: number
 ): number {
-  const gap = (car.totalProgress - rival.totalProgress) * circuit.baseLapTimeSec;
+  const gap = timeGapSec(circuit, car.totalProgress, rival.totalProgress);
   const rivalStillToLose = rival.inPitLane ? rival.pitTimer * (1 - PIT_CRAWL) : 0;
   return gap + rivalStillToLose - pitLossSec(circuit, pitCrewTime);
 }
@@ -237,7 +237,7 @@ export function decideRivalWall(
     tyreLifeLaps(state, car, circuit, next) >= until;
 
   const others = state.cars.filter((c) => !c.dnf && !c.finished && c.teamId !== car.teamId);
-  const gapTo = (o: CarState) => (o.totalProgress - car.totalProgress) * circuit.baseLapTimeSec;
+  const gapTo = (o: CarState) => timeGapSec(circuit, o.totalProgress, car.totalProgress);
 
   // 1. Someone behind has just stopped and would get past: answer or stay out on purpose.
   let threat: CarState | null = null;
@@ -253,8 +253,8 @@ export function decideRivalWall(
   }
   if (threat) {
     if (canStop && roll(style.cover)) return { call: make('COVER', threat), pitFor: next };
-    const wearPerLap = car.tyreWear / Math.max(1, car.tyreAge);
-    const cliffLaps = Math.floor((COMPOUND_SPECS[car.compound].cliffWear - car.tyreWear) / Math.max(0.5, wearPerLap));
+    const lapWear = car.tyreWear / Math.max(1, car.tyreAge);
+    const cliffLaps = Math.floor((COMPOUND_SPECS[car.compound].cliffWear - car.tyreWear) / Math.max(0.5, lapWear));
     const delayTo = Math.min(planned + 5, car.lap + cliffLaps, state.totalLaps - 5);
     if (delayTo > planned && roll(style.extend)) return { call: make('EXTEND', threat), delayTo };
   }

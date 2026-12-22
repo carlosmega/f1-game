@@ -1,5 +1,7 @@
 import type { CarState, CircuitDefinition, PassStyle } from '../types';
-import { getSimTrack2D, type SimTrack2D } from './simTrack2D';
+import { DUEL_ROOM_M, duelGeometry, duelLanes } from './duels';
+import { getSpeedProfile, type SpeedProfile } from './speedProfile';
+import { getSimTrack2D, sampleSimTrack2D, type SimTrack2D } from './simTrack2D';
 
 /** Visual car footprint constants matching track3d (CAR_SCALE = 0.76). */
 export const SIM_CAR_SCALE = 0.76;
@@ -8,6 +10,8 @@ export const SIM_CAR_WIDTH_M = 2.0 * SIM_CAR_SCALE; // 1.52 m
 export const SIM_START_MERGE_M = 140;
 
 const pitInitialTimers = new WeakMap<CarState, number>();
+/** Cars closer than this along the track (centre to centre) count as side by side. */
+const ALONGSIDE_M = SIM_CAR_LENGTH_M + 1.4;
 const lastWrittenLane = new WeakMap<CarState, number>();
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -25,6 +29,9 @@ let scratchProg = new Float64Array(0);
 let scratchLane = new Float64Array(0);
 let scratchSpeed = new Float64Array(0);
 let scratchBase = new Float64Array(0);
+/** Lane asked for by an overtaking move (NaN: none) and the other car of that move (-1: none). */
+let scratchDuel = new Float64Array(0);
+let scratchMate = new Int16Array(0);
 const scratchById = new Map<string, number>();
 const corridorHitResult: { ahead: CarState; gapM: number } = {
   ahead: null as unknown as CarState,
@@ -48,6 +55,8 @@ function ensureScratch(n: number): void {
     scratchLane = new Float64Array(n);
     scratchSpeed = new Float64Array(n);
     scratchBase = new Float64Array(n);
+    scratchDuel = new Float64Array(n);
+    scratchMate = new Int16Array(n);
   }
 }
 
@@ -194,7 +203,8 @@ function stepLateralSubstep(
   cars: CarState[],
   track: SimTrack2D,
   dt: number,
-  elapsedTime: number
+  elapsedTime: number,
+  profile: SpeedProfile
 ): void {
   const n = cars.length;
   if (n === 0 || dt <= 0) return;
@@ -254,6 +264,27 @@ function stepLateralSubstep(
     } else {
       activeFlags[i] = 1;
     }
+  }
+
+  // Overtaking moves: lanes for the attacker and, when it matters, for the car being attacked.
+  const duelLane = scratchDuel;
+  const mates = scratchMate;
+  duelLane.fill(NaN, 0, n);
+  mates.fill(-1, 0, n);
+  for (let i = 0; i < n; i++) {
+    const duel = cars[i].duel;
+    if (!duel || !activeFlags[i]) continue;
+    const j = byId.get(duel.targetId);
+    if (j === undefined || !activeFlags[j]) continue;
+    const zone = profile.zones[duel.zone];
+    const geo = zone ? duelGeometry(zone, progs[i], L) : null;
+    const line = sampleSimTrack2D(track, progs[i]).racingLineLane;
+    const gapM = (cars[j].totalProgress - cars[i].totalProgress) * L;
+    const want = duelLanes(duel, zone, geo, gapM, line, lanes[j], track);
+    duelLane[i] = want.attacker;
+    if (want.defender !== null) duelLane[j] = want.defender;
+    mates[i] = j;
+    mates[j] = i;
   }
 
   for (let i = 0; i < n; i++) {
@@ -341,7 +372,8 @@ function stepLateralSubstep(
     }
 
     // 1) One-move inside defence against a close attacker.
-    if (car.defendingAgainstId && !car.passTargetId && !car.incident) {
+    const mate = mates[i];
+    if (mate < 0 && car.defendingAgainstId && !car.passTargetId && !car.incident) {
       const attIdx = byId.get(car.defendingAgainstId);
       if (attIdx !== undefined && activeFlags[attIdx] && !cars[attIdx].incident) {
         let dsBehind = (prog - progs[attIdx]) * L;
@@ -366,7 +398,21 @@ function stepLateralSubstep(
 
     // 2) Anticipatory F1 overtaking choreography.
     let committingPass = false;
-    if (car.passTargetId && !car.incident) {
+    if (mate >= 0) {
+      if (!Number.isNaN(duelLane[i])) want = duelLane[i];
+      // Side by side: always leave the other car its width of track.
+      const aheadM = (cars[mate].totalProgress - car.totalProgress) * L;
+      if (Math.abs(aheadM) < 7.5) {
+        const other = lanes[mate];
+        const away = prevLanes[i] >= other ? 1 : -1;
+        if ((want - other) * away < DUEL_ROOM_M) {
+          want = clamp(other + away * DUEL_ROOM_M, 0.3 - maxPassLane, maxPassLane - 0.3);
+        }
+      }
+      urgencies[i] = 1.4;
+      committingPass = true;
+      car.simSide = undefined;
+    } else if (car.passTargetId && !car.incident) {
       const targetIdx = byId.get(car.passTargetId);
       if (targetIdx !== undefined && !cars[targetIdx].inPitLane && !cars[targetIdx].dnf) {
         let dsAhead = (progs[targetIdx] - prog) * L;
@@ -461,7 +507,7 @@ function stepLateralSubstep(
     const baseOverlap = SIM_CAR_LENGTH_M * 1.85;
 
     for (let k = 0; k < n; k++) {
-      if (k === i || !activeFlags[k]) continue;
+      if (k === i || k === mate || !activeFlags[k]) continue;
       let ds = (progs[k] - prog) * L;
       if (ds > half) ds -= L;
       else if (ds < -half) ds += L;
@@ -505,7 +551,27 @@ function stepLateralSubstep(
       car.simSide = undefined;
     }
 
-    desiredLanes[i] = want;
+    // 5) Nobody turns across a car that is alongside: each keeps to its own side of the other.
+    let leftWall = -Infinity;
+    let rightWall = Infinity;
+    for (let k = 0; k < n; k++) {
+      if (k === i || k === mate || !activeFlags[k]) continue;
+      let ds = (progs[k] - prog) * L;
+      if (ds > half) ds -= L;
+      else if (ds < -half) ds += L;
+      const reach = Math.abs(ds);
+      if (reach >= ALONGSIDE_M) continue;
+      const room = (SIM_CAR_WIDTH_M + 0.34) * clamp((ALONGSIDE_M - reach) / 0.8, 0, 1);
+      if (room <= 0) continue;
+      const other = lanes[k];
+      const onRight = prevLanes[i] === other ? i > k : prevLanes[i] > other;
+      if (onRight) leftWall = Math.max(leftWall, other + room);
+      else rightWall = Math.min(rightWall, other - room);
+    }
+    if (leftWall > rightWall) want = (leftWall + rightWall) / 2;
+    else want = clamp(want, leftWall, rightWall);
+
+    desiredLanes[i] = clamp(want, -maxPassLane - 0.2, maxPassLane + 0.2);
   }
 
   // Unconditionally stable analytic critically-damped 2nd-order steering spring on deviation
@@ -534,7 +600,6 @@ function stepLateralSubstep(
     }
 
     const baseLine = bases[i];
-    const desiredDev = desiredLanes[i] - baseLine;
     const prevWritten = lastWrittenLane.get(car);
     const curDev =
       car.simDev !== undefined &&
@@ -544,6 +609,7 @@ function stepLateralSubstep(
         ? car.simDev
         : prevLanes[i] - baseLine;
 
+    const desiredDev = desiredLanes[i] - baseLine;
     const urg = urgencies[i];
     const omega = 1.9 * urg;
     const fwdMps = Math.max(0.1, speeds[i]);
@@ -691,5 +757,5 @@ export function stepLateralPhysics2D(
 ): void {
   if (dtSec <= 0) return;
   const track = getSimTrack2D(circuit);
-  stepLateralSubstep(cars, track, dtSec, elapsedTime);
+  stepLateralSubstep(cars, track, dtSec, elapsedTime, getSpeedProfile(circuit));
 }

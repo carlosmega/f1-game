@@ -908,8 +908,10 @@ export function RacingCarsRB22Instanced({
           }
 
           // Brief white tyre-smoke puff on hard braking into corners (especially divebombs or worn tyres)
-          const hardBraking = pose.racingLineSignal < -0.55 && accel < -115;
-          const lockupProne = car.passStyle === 'DIVEBOMB' || car.tyreWear > 42 || isSelected;
+          // A late lunge that is not going to stick locks up even on a gentler stop.
+          const overcooked = car.duel !== undefined && !car.duel.win && car.duel.style !== 'OUTSIDE';
+          const hardBraking = pose.racingLineSignal < -0.55 && accel < (overcooked ? -70 : -115);
+          const lockupProne = overcooked || car.passStyle === 'DIVEBOMB' || car.tyreWear > 42 || isSelected;
           if (hardBraking && lockupProne && nowT >= (lockupCooldownRef.current.get(car.driverId) ?? 0)) {
             const innerSign = pose.signedCurvature >= 0 ? 1 : -1;
             const wheelOffX = -backX * 1.28 + pose.rx * (innerSign * 0.55);

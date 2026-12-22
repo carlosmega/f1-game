@@ -1,7 +1,7 @@
 import { getCircuitById } from '../circuits/circuits';
 import { COMPOUND_SPECS } from '../physics/physics';
 import { findTeam } from '../roster/roster';
-import { justStopped, marginIfPitNow, radioRecord, wallStyleOf } from '../strategy/rivalWall';
+import { justStopped, marginIfPitNow, radioRecord, slickFor, wallStyleOf } from '../strategy/rivalWall';
 import { needsSecondCompound, TYRE_RULE_PENALTY_SEC } from './tyreRule';
 import type {
   CarState,
@@ -30,16 +30,9 @@ function chooseOptimalNextCompound(car: CarState, state: RaceState): TyreCompoun
   if (state.trackWetness >= 54) return 'WET';
   if (state.trackWetness >= 18) return 'INTER';
   const lapsLeft = Math.max(1, state.totalLaps - car.lap);
-  const preferred: TyreCompound =
-    lapsLeft <= 10 ? 'SOFT' : lapsLeft <= 20 ? 'MEDIUM' : 'HARD';
-  // Respect FIA 2-dry-compounds rule when possible
-  if (
-    car.usedDryCompounds.length < 2 &&
-    car.usedDryCompounds.includes(preferred)
-  ) {
-    return preferred === 'HARD' ? 'MEDIUM' : 'HARD';
-  }
-  return preferred;
+  // Both dry compounds are compulsory, so a car on its first cannot fit it again.
+  const used = car.usedDryCompounds.length < 2 ? car.usedDryCompounds[0] : undefined;
+  return slickFor(state, car, getCircuitById(state.circuitId), lapsLeft, used);
 }
 
 /** The answer to a rival's stop, or to a stop called on the radio, near this car. */

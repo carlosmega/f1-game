@@ -27,6 +27,8 @@ export interface CompoundSpec {
   /** Optimal tyre operating temperature range [min, max] in °C */
   optTempMin: number;
   optTempMax: number;
+  /** Lap time lost to worn rubber (s) if wear reached 100% with no cliff */
+  wearCostSec: number;
   /** Wear percentage where rubber hits the performance cliff */
   cliffWear: number;
   /** Optimal track wetness range [min, max] (0..100) */
@@ -41,10 +43,11 @@ export const COMPOUND_SPECS: Record<TyreCompound, CompoundSpec> = {
     label: 'Blando (C5)',
     shortLabel: 'S',
     color: '#ef4444',
-    basePaceDelta: -0.78,
+    basePaceDelta: -0.9,
     mechWearPerLap: 5.4,
     optTempMin: 94,
     optTempMax: 112,
+    wearCostSec: 5.2,
     cliffWear: 66,
     optWetMin: 0,
     optWetMax: 12,
@@ -59,6 +62,7 @@ export const COMPOUND_SPECS: Record<TyreCompound, CompoundSpec> = {
     mechWearPerLap: 3.3,
     optTempMin: 90,
     optTempMax: 108,
+    wearCostSec: 4.4,
     cliffWear: 75,
     optWetMin: 0,
     optWetMax: 14,
@@ -69,10 +73,11 @@ export const COMPOUND_SPECS: Record<TyreCompound, CompoundSpec> = {
     label: 'Duro (C1)',
     shortLabel: 'H',
     color: '#f1f5f9',
-    basePaceDelta: 0.62,
+    basePaceDelta: 0.6,
     mechWearPerLap: 2.15,
     optTempMin: 85,
     optTempMax: 104,
+    wearCostSec: 3.8,
     cliffWear: 84,
     optWetMin: 0,
     optWetMax: 15,
@@ -87,6 +92,7 @@ export const COMPOUND_SPECS: Record<TyreCompound, CompoundSpec> = {
     mechWearPerLap: 3.1,
     optTempMin: 64,
     optTempMax: 88,
+    wearCostSec: 1.65,
     cliffWear: 74,
     optWetMin: 14,
     optWetMax: 62,
@@ -101,6 +107,7 @@ export const COMPOUND_SPECS: Record<TyreCompound, CompoundSpec> = {
     mechWearPerLap: 2.4,
     optTempMin: 50,
     optTempMax: 76,
+    wearCostSec: 1.65,
     cliffWear: 80,
     optWetMin: 52,
     optWetMax: 100,
@@ -196,13 +203,13 @@ export function computeWetnessPenalty(compound: TyreCompound, trackWetness: numb
 export function computeTyreWearPenalty(compound: TyreCompound, wearPct: number): number {
   const spec = COMPOUND_SPECS[compound];
   const clamped = Math.max(0, Math.min(100, wearPct));
-  const linear = (clamped / 100) * 1.65;
+  const linear = (clamped / 100) * spec.wearCostSec;
   if (clamped <= spec.cliffWear) {
     return linear;
   }
   const overCliff = clamped - spec.cliffWear;
-  // Steep non-linear cliff drop-off
-  return linear + Math.pow(overCliff / 10, 1.85) * 1.35;
+  // Non-linear cliff: a dead soft tyre loses about 11 s a lap
+  return linear + Math.pow(overCliff / 10, 1.85) * 0.62;
 }
 
 /**
@@ -233,6 +240,8 @@ export function computeDamagePacePenaltySec(damage: number | undefined): number 
 
 export interface PhysicsStepOutput {
   effectiveLapTimeSec: number;
+  /** Lap time this car would do on its own: no dirty air and no difference between corner and straight. */
+  freeLapTimeSec: number;
   speedKmh: number;
   activeAero: ActiveAeroState;
   overrideActive: boolean;
@@ -385,6 +394,8 @@ export function evaluateCarPhysicsTick(params: {
     fuelMixPaceDelta +
     difficultyPaceDelta;
 
+  const freeLapTimeSec = effectiveLapTimeSec - aeroPaceDelta - dirtyAirPacePenalty;
+
   // Track wetness naturally slows all cars slightly even on proper wet tyres
   effectiveLapTimeSec += (trackWetness / 100) * 5.8;
 
@@ -491,6 +502,7 @@ export function evaluateCarPhysicsTick(params: {
 
   return {
     effectiveLapTimeSec,
+    freeLapTimeSec,
     speedKmh,
     activeAero,
     overrideActive,

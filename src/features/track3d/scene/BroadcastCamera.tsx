@@ -5,6 +5,7 @@ import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { getTheatreController } from '../../../shared/theatre/theatre';
 import type { AppSettings, CircuitDefinition, SimSpeed } from '../../../domain/types';
+import { battleFocus } from '../../../shared/battle/battleDirector';
 import type { SimWorkerClient } from '../../../sim/simClient';
 import { isSoftwareWebGL } from '../webgl';
 import type { QualityProfile } from '../constants';
@@ -81,6 +82,9 @@ export function BroadcastCameraAndAtmosphere({
   const activeStationIdxRef = useRef<number | null>(null);
   const duelBlendRef = useRef(0);
   const duelMidOffset = useMemo(() => new THREE.Vector3(), []);
+  /** Car the camera is on (the battle camera changes it by itself) and the battle shot on air. */
+  const subjectRef = useRef<string | null>(null);
+  const battleShotRef = useRef<string | null>(null);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
   const isStreet = useMemo(
@@ -144,8 +148,27 @@ export function BroadcastCameraAndAtmosphere({
     const state = simClient.latestFrame;
     if (!state || samples.length === 0) return;
 
+    // The battle camera follows the fight the TV director picked; with none on, it falls back
+    // to the trackside cameras on the player's driver.
+    const battle = modeRef.current === 'BATTLE' ? battleFocus.current : null;
+    const battleAttacker = battle && state.cars.find((c) => c.driverId === battle.attackerId);
+    const battleDefender = battle && state.cars.find((c) => c.driverId === battle.defenderId);
+    const inBattle = Boolean(battle && battleAttacker && battleDefender);
+    const mode =
+      modeRef.current !== 'BATTLE' ? modeRef.current : inBattle ? 'BATTLE' : 'TV_TRACKSIDE';
     const selected =
-      state.cars.find((c) => c.driverId === selectedRef.current) ?? state.cars[0];
+      (inBattle && battleAttacker) ||
+      (state.cars.find((c) => c.driverId === selectedRef.current) ?? state.cars[0]);
+    const subject = `${selected.driverId}|${mode}`;
+    if (subjectRef.current !== subject) {
+      subjectRef.current = subject;
+      followingMode.current = null;
+      smoothChaseYaw.current = null;
+      smoothCamLane.current = null;
+      activeStationIdxRef.current = null;
+      camSpeedRef.current = null;
+      battleShotRef.current = null;
+    }
 
     const clampedDt = Math.min(0.05, delta);
     const activeSpeed = speedRef.current;
@@ -195,8 +218,7 @@ export function BroadcastCameraAndAtmosphere({
       smoothCamLane.current += (desiredCarLane - smoothCamLane.current) * laneK;
     }
 
-    const mode = modeRef.current;
-    const laneWeight = mode === 'ONBOARD' ? 1.0 : mode === 'CHASE' ? 0.95 : 0.45;
+    const laneWeight = mode === 'ONBOARD' || mode === 'BATTLE' ? 1.0 : mode === 'CHASE' ? 0.95 : 0.45;
     const camLane = smoothCamLane.current * laneWeight;
     const sx = pose.x + pose.rx * camLane;
     const sy = pose.y - camLane * Math.sin(pose.bankAngle);
@@ -268,6 +290,8 @@ export function BroadcastCameraAndAtmosphere({
     let targetRoll = 0;
     let tracksideFov: number | null = null;
     let didTracksideCut = false;
+    let didBattleCut = false;
+    let battleFov = 40;
 
     // Detect an active wheel-to-wheel duel around the focused car so TV cameras frame both cars
     let duelSepM = 0;
@@ -355,6 +379,49 @@ export function BroadcastCameraAndAtmosphere({
           lookAtPos.y += Math.sin(clock.elapsedTime * 42) * tremor;
         }
       }
+    } else if (mode === 'BATTLE' && battle && battleDefender) {
+      // Two TV shots on the pair: head-on while one hunts the other, from behind for the move.
+      const rivalRaw =
+        simClient.renderLapProgress(battleDefender.driverId) ?? battleDefender.lapProgress;
+      const rivalHeld =
+        (renderHoldMetres.get(battleDefender.driverId) ?? 0) / Math.max(1, trackLength);
+      const rivalProg = (rivalRaw - rivalHeld + 1) % 1;
+      const rivalPose = sampleHighResPose(samples, rivalProg);
+      const rivalLane = renderLaneMetres.get(battleDefender.driverId) ?? rivalPose.racingLineLane;
+      const rx = rivalPose.x + rivalPose.rx * rivalLane;
+      const ry = rivalPose.y - rivalLane * Math.sin(rivalPose.bankAngle);
+      const rz = rivalPose.z + rivalPose.rz * rivalLane;
+      let leadM = (rivalProg - camProg) * trackLength;
+      if (leadM > trackLength / 2) leadM -= trackLength;
+      if (leadM < -trackLength / 2) leadM += trackLength;
+      const headOn = battle.phase === 'CHASE' || battle.phase === 'PEEK';
+      const shot = `${battle.defenderId}|${headOn ? 'front' : 'rear'}`;
+      didBattleCut = battleShotRef.current !== shot;
+      battleShotRef.current = shot;
+      // The camera rides over the asphalt, so walls and trees never come between it and the cars.
+      const frontProg = leadM > 0 ? rivalProg : camProg;
+      const backProg = leadM > 0 ? camProg : rivalProg;
+      const railProg = headOn ? frontProg + 17 / trackLength : backProg - 11 / trackLength;
+      const rail = sampleHighResPose(samples, (railProg + 1) % 1);
+      const midLane = (camLane + rivalLane) * 0.5;
+      // Off to the emptier side, or the car in front would hide the other.
+      const emptySide = midLane > 0 ? -1 : 1;
+      const railLane = headOn ? midLane + emptySide * 3.4 : midLane + emptySide * 1.5;
+      targetPos.set(
+        rail.x + rail.rx * railLane,
+        rail.y - railLane * Math.sin(rail.bankAngle) + (headOn ? 2.9 : 3.1),
+        rail.z + rail.rz * railLane
+      );
+      // Aim under the cars: the race tools cover the bottom of the screen.
+      const w = headOn ? 0.7 : 0.5;
+      const portrait = camera instanceof THREE.PerspectiveCamera && camera.aspect < 0.85;
+      const aimBelow = (headOn ? 1.7 : 1.1) + (portrait ? 1.6 : 0);
+      lookAtPos.set(
+        sx + (rx - sx) * w,
+        sy + (ry - sy) * w - aimBelow,
+        sz + (rz - sz) * w
+      );
+      battleFov = headOn ? 30 : 42 - Math.min(8, Math.abs(leadM) * 0.3);
     } else if (mode === 'CHASE') {
       // Keep distance steady so car acceleration and braking feel 100% natural and uniform
       const dist = 7.8 * zoom * (1 + 0.08 * flowNorm - 0.1 * brakeNorm);
@@ -442,7 +509,12 @@ export function BroadcastCameraAndAtmosphere({
         smoothLookAt.lerp(lookAtPos, panK);
       }
     } else {
-      if (followingMode.current !== mode) {
+      if (didBattleCut) {
+        followingMode.current = mode;
+        followBaseY.current = sy;
+        followOffset.set(targetPos.x - sx, targetPos.y - sy, targetPos.z - sz);
+        followLookOffset.set(lookAtPos.x - sx, lookAtPos.y - sy, lookAtPos.z - sz);
+      } else if (followingMode.current !== mode) {
         followingMode.current = mode;
         followBaseY.current = sy;
         followOffset.set(camera.position.x - sx, camera.position.y - sy, camera.position.z - sz);
@@ -477,8 +549,10 @@ export function BroadcastCameraAndAtmosphere({
               ? 56 + flowNorm * 9 - brakeNorm * 2
               : mode === 'CHASE'
                 ? 46 + flowNorm * 7 - brakeNorm * 2
+                : mode === 'BATTLE'
+                  ? battleFov
                 : rigVal.fov) + portraitBoost;
-      if (didTracksideCut) {
+      if (didTracksideCut || didBattleCut) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
       } else if (Math.abs(camera.fov - targetFov) > 0.08) {

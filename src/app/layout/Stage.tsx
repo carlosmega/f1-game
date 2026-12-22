@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
+import { BattleBanner } from '../../features/race-hud/BattleBanner';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
 import { EngineerCoachBanner } from '../../features/race-hud/EngineerCoachBanner';
 import { PitStopOverlay } from '../../features/race-hud/PitStopOverlay';
@@ -26,8 +27,9 @@ import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { isDockCollapsed, ui, useUiStore } from '../stores/uiStore';
 
-const CAM_ORDER = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
+const CAM_ORDER = ['BATTLE', 'TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
 const CAM_SHORT: Record<(typeof CAM_ORDER)[number], string> = {
+  BATTLE: 'Batallas',
   TV_HELI: 'TV Heli',
   TV_TRACKSIDE: 'F1 TV',
   CHASE: 'Chase',
@@ -337,6 +339,26 @@ function PitStopStatus() {
   );
 }
 
+function BattleOverlay() {
+  const circuitId = useRaceStore((s) => s.raceState!.circuitId);
+  const selectedDriverId = useRaceStore((s) => s.raceState!.selectedDriverId);
+  const cameraMode = useCampaignStore((s) => s.settings.cameraMode);
+  const is3D = useCampaignStore((s) => s.settings.renderMode === '3D');
+  const simSpeed = useRaceStore((s) => s.simSpeed);
+  // At 16× a whole move lasts half a second: nothing to follow.
+  if (simSpeed > 4) return null;
+  const wholeField = is3D && cameraMode === 'BATTLE';
+  return (
+    <BattleBanner
+      simClient={getSimClient()}
+      lapKm={getCircuitById(circuitId).lengthKm}
+      selectedDriverId={selectedDriverId}
+      wholeField={wholeField}
+      onWatch={is3D && !wholeField ? () => updateSettings({ cameraMode: 'BATTLE' }) : undefined}
+    />
+  );
+}
+
 function TrackStatusOverlay() {
   const raceState = useRaceStore((s) => s.raceState!);
   return <TrackStatusBanner raceState={raceState} />;
@@ -367,6 +389,7 @@ export function Stage() {
       <CoachOverlay />
       {status === 'PRE_RACE' && <PreRaceBanner />}
       {status === 'RACING' && <StartLightsOverlay simClient={getSimClient()} />}
+      {status === 'RACING' && <BattleOverlay />}
       {status === 'RACING' && <PitStopStatus />}
       {status === 'FINISHED' && <FinishBanner />}
       <PitWall collapsed={dockCollapsed} />

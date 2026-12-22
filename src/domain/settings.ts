@@ -7,7 +7,7 @@ function detectDefaultQuality(): 'ULTRA' | 'STANDARD' {
   return narrow || coarse ? 'STANDARD' : 'ULTRA';
 }
 
-export const VALID_CAMERA_MODES = ['TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
+export const VALID_CAMERA_MODES = ['BATTLE', 'TV_HELI', 'TV_TRACKSIDE', 'CHASE', 'ONBOARD'] as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   renderMode: '3D',

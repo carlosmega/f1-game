@@ -31,12 +31,14 @@ import { getCircuitVisualTheme } from '../themes/circuitThemes';
 import {
   createAsphaltMaterial,
   createGrassMaterial,
+  setAsphaltRush,
   setAsphaltWetness,
   type CanopyMap,
 } from '../materials/surfaceMaterials';
 import { wrapAround } from '../geometry/wrapAround';
 import { rasterizeCanopy, type ForestLayout } from '../geometry/vegetation';
 import { inPitStraight } from '../geometry/tracksideLayout';
+import { cameraCuts } from './cameraCuts';
 
 interface StreamedPbrPack {
   asphaltDiff: THREE.Texture;
@@ -50,6 +52,8 @@ interface StreamedPbrPack {
 
 /** The rain falls inside a box this wide and tall (m) that travels with the camera. */
 const RAIN_BOX = 30;
+/** How long the shutter stays open for the road's grain, in seconds. */
+const ROAD_SHUTTER_S = 0.012;
 const RAIN_TOP = 15;
 
 /** Pulls the orange sand photo towards the grey-beige pebbles of a real gravel trap. */
@@ -107,6 +111,7 @@ export function CircuitEnvironment({
   showRacingLine = true,
   withScenery = false,
   forest = null,
+  rushingRoad = false,
 }: {
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
@@ -116,6 +121,8 @@ export function CircuitEnvironment({
   withScenery?: boolean;
   /** Vegetation layout, used to darken the ground under the trees. */
   forest?: ForestLayout | null;
+  /** Smear the asphalt's grain with speed, for the qualities without motion blur on screen. */
+  rushingRoad?: boolean;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -483,6 +490,8 @@ export function CircuitEnvironment({
     []
   );
   const rainDummy = useMemo(() => new THREE.Object3D(), []);
+  /** Last frame's camera, to know how fast the road runs under it. */
+  const roadCam = useRef({ x: 0, z: 0, cut: -1, speed: 0 });
 
   useFrame(({ scene, camera }, delta) => {
     const state = simClient.latestFrame;
@@ -497,6 +506,18 @@ export function CircuitEnvironment({
 
     asphaltMat.roughness = 0.92 - wetness * 0.34;
     setAsphaltWetness(asphaltMat, wetness);
+    if (rushingRoad) {
+      const last = roadCam.current;
+      const { x, z } = camera.position;
+      if (last.cut === cameraCuts.current && delta > 0) {
+        const speed = Math.min(95, Math.hypot(x - last.x, z - last.z) / delta);
+        last.speed += (speed - last.speed) * Math.min(1, delta * 10);
+      }
+      last.x = x;
+      last.z = z;
+      last.cut = cameraCuts.current;
+      setAsphaltRush(asphaltMat, last.speed * ROAD_SHUTTER_S);
+    }
     // Its own reference to the sky: `envMapIntensity` has no effect on `scene.environment`.
     if (asphaltMat.envMap !== scene.environment) asphaltMat.envMap = scene.environment;
     asphaltMat.envMapIntensity = 0.72 + wetness * 0.75;

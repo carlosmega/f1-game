@@ -131,6 +131,7 @@ export function TrackScene3D({
               showRacingLine={showRacingLine}
               withScenery={withScenery}
               forest={forest}
+              rushingRoad={!withComposer && quality !== 'SAVER'}
             />
             {forest && theme.forest && (
               <Vegetation

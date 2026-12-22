@@ -45,8 +45,8 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
   ULTRA: {
     dpr: [1, 2],
     shadows: true,
-    shadowMapSize: 3072,
-    shadowExtent: 54,
+    shadowMapSize: 2048,
+    shadowExtent: 44,
     hdriSky: true,
     postFx: 'full',
     farLodDistance: 70,

@@ -2,7 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { findTeam } from '../../../domain/roster/roster';
-import type { CircuitDefinition, Roster, SimSpeed } from '../../../domain/types';
+import type { CircuitDefinition, DriverDefinition, Roster, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
 import { RB22CarModel, useRB22FarGLTF, useRB22LodGLTFWhenReady } from '../../../shared/models/RB22CarModel';
 import {
@@ -38,6 +38,7 @@ import {
 } from '../geometry/carBodyDynamics';
 import { applyCarReflections } from './carReflections';
 import { createCarWheels, measureWheels, type WheelLayout } from './carWheels';
+import { drawNumberSheets, isNumberMaterial, NUMBER_SHEETS, pickSheetPerInstance, sheetTile } from '../../../shared/models/raceNumbers';
 import { createLiveryPaint, createLiveryTable, LIVERY_ATTRIBUTE, type LiveryTable } from '../../../shared/models/teamLivery';
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 import { createSkidMarks } from './skidMarks';
@@ -71,7 +72,15 @@ interface RB22LodMeshEntry {
   material: THREE.Material;
   instArgs: [THREE.BufferGeometry, THREE.Material, number];
   worldMatrix: THREE.Matrix4;
-  colorRole: 'paint' | 'accent' | 'led' | 'static';
+  colorRole: 'paint' | 'accent' | 'led' | 'number' | 'static';
+  /** Row of the number sheet for each driver (`number` meshes only). */
+  sheetRow?: ReadonlyMap<string, number>;
+}
+
+/** The drivers who share a team's own car model. */
+interface TeamCrew {
+  teamId: string;
+  drivers: ReadonlyArray<DriverDefinition>;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -127,7 +136,8 @@ function buildRB22Entries(
   maxAniso: number,
   keyPrefix: string,
   mode: 'tint' | 'livery' = 'tint',
-  liveries: LiveryTable | null = null
+  liveries: LiveryTable | null = null,
+  crew: TeamCrew | null = null
 ): RB22LodMeshEntry[] {
   const tint = mode === 'tint' && liveries !== null;
   scene.updateMatrixWorld(true);
@@ -141,6 +151,7 @@ function buildRB22Entries(
 
     let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
     let material: THREE.Material;
+    let sheetRow: Map<string, number> | undefined;
 
     if (tint && liveries && matName === 'redbull_paint.007') {
       colorRole = 'paint';
@@ -176,10 +187,21 @@ function buildRB22Entries(
         clonedMat.polygonOffsetUnits = -2;
         clonedMat.depthWrite = false;
       }
+      const sheet = crew ? NUMBER_SHEETS[crew.teamId] : undefined;
+      if (crew && sheet && clonedMat.map && isNumberMaterial(matName)) {
+        const sheets = drawNumberSheets(clonedMat.map, sheet, crew.drivers);
+        if (sheets) {
+          sheets.anisotropy = maxAniso;
+          clonedMat.map = sheets;
+          pickSheetPerInstance(clonedMat, LIVERY_ATTRIBUTE, crew.drivers.length, sheetTile(obj.geometry.getAttribute('uv')));
+          colorRole = 'number';
+          sheetRow = new Map(crew.drivers.map((d, i) => [d.id, i]));
+        }
+      }
       material = clonedMat;
     }
 
-    const geometry = colorRole === 'paint' ? withLiverySlots(obj.geometry) : obj.geometry;
+    const geometry = colorRole === 'paint' || colorRole === 'number' ? withLiverySlots(obj.geometry) : obj.geometry;
     entries.push({
       key: `${keyPrefix}${obj.name}_${entries.length}`,
       geometry,
@@ -187,6 +209,7 @@ function buildRB22Entries(
       instArgs: [geometry, material, 20],
       worldMatrix: obj.matrixWorld.clone(),
       colorRole,
+      sheetRow,
     });
   });
 
@@ -202,17 +225,18 @@ function getCachedRB22Entries(
   scene: THREE.Object3D,
   maxAniso: number,
   keyPrefix: string,
-  mode: 'livery'
+  mode: 'livery',
+  crew: TeamCrew | null = null
 ): RB22LodMeshEntry[] {
   let byKey = rb22EntriesCache.get(scene);
   if (!byKey) {
     byKey = new Map();
     rb22EntriesCache.set(scene, byKey);
   }
-  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}`;
+  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}:${crew ? crew.drivers.map((d) => `${d.id}/${d.name}/${d.number}`).join('|') : ''}`;
   let entries = byKey.get(cacheKey);
   if (!entries) {
-    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode);
+    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode, null, crew);
     byKey.set(cacheKey, entries);
   }
   return entries;
@@ -304,15 +328,16 @@ export function RacingCarsRB22Instanced({
     for (const teamId of Object.keys(TEAM_CAR_MODELS)) {
       const loaded = teamModels[teamId];
       if (!loaded?.far) continue;
+      const crew: TeamCrew = { teamId, drivers: roster.drivers.filter((d) => d.teamId === teamId) };
       list.push({
         key: teamId,
-        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery') : [],
-        far: getCachedRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
+        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery', crew) : [],
+        far: getCachedRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery', crew),
         wheels: measureWheels(loaded.far.scene),
       });
     }
     return list;
-  }, [teamModels, maxAniso]);
+  }, [teamModels, maxAniso, roster]);
 
   const rb22Wheels = useMemo(() => measureWheels(farGltf.scene), [farGltf.scene]);
   const wheels = useMemo(() => createCarWheels(maxAniso, effectiveShadows), [maxAniso, effectiveShadows]);
@@ -1159,6 +1184,11 @@ export function RacingCarsRB22Instanced({
             slot,
             liveries.teamIndex(car.teamId),
             liveries.driverIndex(car.driverId)
+          );
+        } else if (entry.colorRole === 'number') {
+          (inst.geometry.getAttribute(LIVERY_ATTRIBUTE) as THREE.InstancedBufferAttribute).setX(
+            slot,
+            entry.sheetRow?.get(car.driverId) ?? 0
           );
         } else if (entry.colorRole === 'accent') {
           colorTmp.set(car.teamAccent);

@@ -147,7 +147,7 @@ export function createTyreSpray(capacity: number): TyreSpray {
       p.life = dust ? 0.6 + rnd() * 0.6 : 0.9 + rnd() * 0.9;
       p.size = dust ? 0.4 + rnd() * 0.3 : 0.9 + rnd() * 0.6;
       p.grow = dust ? 2.2 : 3.6;
-      p.alpha = strength * (dust ? 0.55 : 0.8);
+      p.alpha = strength * (dust ? 0.55 : 0.62);
     },
     step(dt, camera) {
       if (liveCount === 0) {
@@ -175,7 +175,7 @@ export function createTyreSpray(capacity: number): TyreSpray {
         const s = p.size * (1 + t * p.grow);
         pos.set(p.x, p.y + s * 0.36, p.z);
         // A puff right on the lens would white out the picture.
-        const near = Math.min(1, Math.max(0, (pos.distanceTo(camera.position) - 2.2) / 4));
+        const near = Math.min(1, Math.max(0, (pos.distanceTo(camera.position) - 2.5) / 9));
         quat.copy(camera.quaternion).multiply(roll.setFromAxisAngle(axis, i * 2.4 + t * 0.5));
         mesh.setMatrixAt(n, mat.compose(pos, quat, scale.set(s, s, 1)));
         mesh.setColorAt(n, p.dust ? DUST : WATER);

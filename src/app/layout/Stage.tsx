@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
@@ -68,7 +68,8 @@ function Viewport() {
   const simSpeed = useRaceStore((s) => s.simSpeed);
   const settings = useCampaignStore((s) => s.settings);
   const covered = useUiStore(
-    (s) => s.showPrototype || s.showSetup || s.showEngineering || s.showRookieGuide
+    (s) =>
+      s.showPrototype || s.showSetup || s.showEngineering || s.showRookieGuide || s.showDebrief
   );
 
   if (covered) {
@@ -149,7 +150,8 @@ function MiniMapOverlay() {
   const status = useRaceStore((s) => s.raceState!.status);
   const showMiniMap = useUiStore((s) => s.showMiniMap);
   const covered = useUiStore(
-    (s) => s.showPrototype || s.showSetup || s.showEngineering || s.showRookieGuide
+    (s) =>
+      s.showPrototype || s.showSetup || s.showEngineering || s.showRookieGuide || s.showDebrief
   );
 
   if (renderMode !== '3D' || covered) return null;
@@ -248,7 +250,9 @@ function FinishBanner() {
     <div className="stage-banner finish-banner">
       <div>
         <span className="ov-kicker">
-          BANDERA A CUADROS · PUNTOS, PRESUPUESTO Y HORAS DE TÚNEL GUARDADOS
+          {raceState.exhibition
+            ? 'BANDERA A CUADROS · REPETICIÓN: NO SUMA PUNTOS'
+            : 'BANDERA A CUADROS · PUNTOS, PRESUPUESTO Y HORAS DE TÚNEL GUARDADOS'}
         </span>
         <div className="podium-strip">
           {podium.map((c, i) => (
@@ -259,6 +263,13 @@ function FinishBanner() {
         </div>
       </div>
       <div className="ov-actions">
+        <button
+          type="button"
+          className="btn-secondary btn-debrief"
+          onClick={() => ui.set({ showDebrief: true })}
+        >
+          <History size={14} /> Analizar carrera
+        </button>
         <button
           type="button"
           className="btn-secondary"

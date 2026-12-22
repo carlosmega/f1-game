@@ -31,6 +31,7 @@ function onSnapshot(state: RaceState): void {
   if (state.status === 'FINISHED' && !recordedRaceIds.has(state.raceId)) {
     recordedRaceIds.add(state.raceId);
     useRaceStore.setState({ simSpeed: 0 });
+    if (state.exhibition) return; // replayed from the debrief: no points, no prize
     const season = applyRaceResultToSeason(useCampaignStore.getState().season, state);
     useCampaignStore.setState({ season });
     void saveSeason(season);

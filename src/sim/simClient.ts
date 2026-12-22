@@ -36,6 +36,7 @@ export class SimWorkerClient {
   private listeners = new Set<SnapshotListener>();
   private mcPending: { requestId: number; resolve: (r: MonteCarloResult | null) => void } | null = null;
   private mcCounter = 0;
+  private checkpointWaiters: Array<(checkpoints: RaceState[]) => void> = [];
 
   /** Last full snapshot (UI rate). */
   public latestState: RaceState | null = null;
@@ -58,6 +59,9 @@ export class SimWorkerClient {
           this.interpolator.push(msg.payload, performance.now());
           this.latestState = msg.payload;
           this.listeners.forEach((fn) => fn(msg.payload));
+          break;
+        case 'CHECKPOINTS':
+          this.checkpointWaiters.splice(0).forEach((resolve) => resolve(msg.payload.checkpoints));
           break;
         case 'HELLO':
           if (msg.version !== SIM_PROTOCOL_VERSION) {
@@ -150,6 +154,14 @@ export class SimWorkerClient {
 
   triggerSafetyCar(type: 'SC' | 'VSC'): void {
     this.post({ type: 'TRIGGER_SC', payload: type });
+  }
+
+  /** The per-lap copies of the current race (empty for a race loaded after its finish). */
+  getCheckpoints(): Promise<RaceState[]> {
+    return new Promise((resolve) => {
+      this.checkpointWaiters.push(resolve);
+      this.post({ type: 'GET_CHECKPOINTS' });
+    });
   }
 
   /**

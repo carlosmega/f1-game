@@ -19,6 +19,15 @@ import {
 } from './lateralPhysics2D';
 import { classificationProgress, stepCoolDown } from './coolDownLap';
 import { getSimTrack2D } from './simTrack2D';
+import { applyTyreRule, needsSecondCompound, TYRE_RULE_PENALTY_SEC } from './tyreRule';
+import {
+  decideRivalWall,
+  isOverheard,
+  PIT_CRAWL,
+  PIT_FLAG_FACTOR,
+  pitLossSec,
+  slickFor,
+} from '../strategy/rivalWall';
 import type {
   CarState,
   CircuitDefinition,
@@ -418,6 +427,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
       pitTimer: 0,
       pitStops: 0,
       usedDryCompounds: spec.isWet ? [] : [compound],
+      stints: [{ compound, fromLap: 1 }],
       finished: false,
       dnf: false,
       telemetry: [],
@@ -484,6 +494,7 @@ export function createInitialRaceState(options: CreateRaceOptions): RaceState {
     lightsOutAt: startTiming.lightsOutAt,
     status: 'PRE_RACE',
     seed,
+    chronicle: { flags: [], retirements: [], commands: [], calls: [] },
     ...(difficulty ? { difficulty } : {}),
     ...(options.raceFormat ? { raceFormat: options.raceFormat } : {}),
     roster,
@@ -502,7 +513,8 @@ export function computePitExitProjections(
 ): Record<string, PitExitProjection> {
   const result: Record<string, PitExitProjection> = {};
   const flagMultiplier = state.flag === 'SC' ? 0.48 : state.flag === 'VSC' ? 0.62 : 1.0;
-  const estPitLoss = circuit.pitLaneLossSec * flagMultiplier;
+  const crewTime = state.roster.teams.find((t) => t.id === state.playerTeamId)?.pitCrewTime;
+  const estPitLoss = pitLossSec(circuit, crewTime) * flagMultiplier;
   const refLap = circuit.baseLapTimeSec * (state.flag === 'SC' ? 1.42 : state.flag === 'VSC' ? 1.3 : 1.0);
   const progressLoss = estPitLoss / refLap;
 
@@ -558,6 +570,127 @@ function addEvent(state: RaceState, event: Omit<RaceEventLog, 'id' | 'lap' | 'ti
   });
   if (state.events.length > 45) {
     state.events.length = 45;
+  }
+}
+
+/** Records a neutralization so the debrief can replay it at the same point of the race. */
+function recordFlag(state: RaceState, type: 'SC' | 'VSC'): void {
+  const leader = state.cars.find((c) => c.position === 1) ?? state.cars[0];
+  state.chronicle?.flags.push({
+    type,
+    atProgress: leader.totalProgress,
+    lap: state.currentLap,
+    laps: state.scLapsRemaining,
+  });
+}
+
+function recordRetirement(state: RaceState, car: CarState): void {
+  state.chronicle?.retirements.push({ driverId: car.driverId, atProgress: car.totalProgress });
+}
+
+/** The player's car closest to `car` on the road, if within `maxSec`. */
+function playerNearby(state: RaceState, car: CarState, refLap: number, maxSec: number): CarState | null {
+  let best: CarState | null = null;
+  let bestGap = maxSec;
+  for (const c of state.cars) {
+    if (!c.isPlayer || c.dnf || c.finished || c.teamId === car.teamId) continue;
+    const gap = Math.abs(c.totalProgress - car.totalProgress) * refLap;
+    if (gap <= bestGap) {
+      best = c;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+/** One reaction per lap of a rival's pit wall (undercut, cover, extend or bluff). */
+function runRivalWall(car: CarState, state: RaceState, circuit: CircuitDefinition): void {
+  const calls = state.chronicle?.calls;
+  if (!calls || car.wallLap === car.lap || car.lapProgress < 0.55) return;
+  car.wallLap = car.lap;
+
+  // Last lap's bluff: did the player bite?
+  const bluff = calls.find(
+    (c) => c.driverId === car.driverId && c.kind === 'BLUFF' && c.fooled === undefined && c.lap < car.lap
+  );
+  if (bluff) {
+    const prey = state.cars.find((c) => c.driverId === bluff.targetId);
+    bluff.fooled = prey?.stints?.some((s) => s.fromLap === bluff.lap + 1) ?? false;
+    addEvent(state, {
+      type: 'STRATEGY',
+      severity: bluff.fooled ? 'warning' : 'info',
+      title: bluff.fooled ? `Era un amago de ${car.code}` : `Amago de ${car.code}: no paró`,
+      message: bluff.fooled
+        ? `${car.name} siguió en pista y ${prey?.code} adelantó su parada. Ahora tiene la pista libre.`
+        : `${car.name} cantó parada por radio, pero siguió en pista. No picaste.`,
+      driverCode: car.code,
+    });
+  }
+
+  const decision = decideRivalWall(car, state, circuit);
+  if (!decision) return;
+  const { call } = decision;
+  if (decision.pitFor) {
+    car.strategy.pitRequested = true;
+    car.strategy.nextCompound = decision.pitFor;
+    call.onRadio = isOverheard(state, call);
+  }
+  if (decision.delayTo !== undefined) {
+    car.aiPlannedPitLaps[0] = decision.delayTo;
+    const until = (car.aiPlannedPitLaps[1] ?? state.totalLaps) - decision.delayTo;
+    car.aiNextCompounds[0] = slickFor(state, car, circuit, until, car.compound);
+  }
+  calls.push(call);
+  if (call.onRadio) {
+    const team = findTeam(state.roster, car.teamId);
+    addEvent(state, {
+      type: 'RADIO',
+      severity: 'warning',
+      title: `Radio interceptada — ${team.name}`,
+      message: `«Box, box, ${car.code}. Esta vuelta.» Puede ser verdad o un amago.`,
+      driverCode: car.code,
+    });
+  }
+}
+
+/** Tells the player why a nearby rival has just stopped, in one line. */
+function explainRivalStop(car: CarState, state: RaceState, circuit: CircuitDefinition): void {
+  if (car.isPlayer || state.flag !== 'GREEN' || COMPOUND_SPECS[car.strategy.nextCompound].isWet) return;
+  const mine = playerNearby(state, car, circuit.baseLapTimeSec, 5);
+  if (!mine) return;
+  const call = state.chronicle?.calls.findLast(
+    (c) => c.driverId === car.driverId && c.lap === car.lap && c.kind !== 'BLUFF'
+  );
+  const fresh = COMPOUND_SPECS[car.strategy.nextCompound].label;
+  const mineAhead = mine.totalProgress > car.totalProgress;
+  const text =
+    call?.kind === 'COVER' && call.targetId === mine.driverId
+      ? `${car.code} responde a tu parada para no perder la posición con ${mine.code}. Monta ${fresh}.`
+      : mineAhead
+        ? `${car.code} para antes que ${mine.code} y busca ganarle la posición con goma fresca (${fresh}). Responde en esta vuelta o alarga tu tanda.`
+        : `${car.code} deja libre la pista delante de ${mine.code}. Aprieta ahora: cada décima cuenta para salir delante cuando pares.`;
+  addEvent(state, {
+    type: 'STRATEGY',
+    severity: mineAhead ? 'warning' : 'info',
+    title: call?.kind === 'COVER' ? `${car.code} cubre la parada` : `${car.code} entra a boxes`,
+    message: text,
+    driverCode: car.code,
+  });
+}
+
+/** Keeps rivals inside the two-compound rule whatever made them stop. */
+function keepRivalLegal(car: CarState, state: RaceState, circuit: CircuitDefinition): void {
+  if (!needsSecondCompound(state, car)) return;
+  const lapsLeft = state.totalLaps - car.lap;
+  const only = car.usedDryCompounds[0];
+  const lastStop = car.aiPlannedPitLaps.length <= 1;
+  if (car.strategy.pitRequested) {
+    if (lastStop && car.strategy.nextCompound === only) {
+      car.strategy.nextCompound = slickFor(state, car, circuit, lapsLeft, only);
+    }
+  } else if (lapsLeft <= 3 && lapsLeft >= 1 && state.trackWetness < 16) {
+    car.strategy.pitRequested = true;
+    car.strategy.nextCompound = slickFor(state, car, circuit, lapsLeft, only);
   }
 }
 
@@ -620,6 +753,9 @@ function updateAiStrategy(
               : 'HARD';
   }
 
+  // 2b. Duel with the cars around
+  if (!car.strategy.pitRequested) runRivalWall(car, state, circuit);
+
   // 3. Planned pit lap or cliff emergency
   const nextPlannedLap = car.aiPlannedPitLaps[0];
   if (
@@ -647,6 +783,8 @@ function updateAiStrategy(
           : preferred;
     }
   }
+
+  keepRivalLegal(car, state, circuit);
 
   // 4. Pace, ERS, and Override tactical AI
   if (car.tyreTemp > spec.optTempMax + 4 || car.tyreWear > spec.cliffWear - 5) {
@@ -764,6 +902,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     if (!flagType || state.flag !== 'GREEN' || state.currentLap >= state.totalLaps - 2) return;
     state.flag = flagType;
     state.scLapsRemaining = flagType === 'SC' ? 3 : 2;
+    recordFlag(state, flagType);
     addEvent(state, {
       type: 'RACE_CONTROL',
       severity: flagType === 'SC' ? 'critical' : 'warning',
@@ -837,7 +976,11 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       car.currentLapTime += dtSec;
       car.totalTime += dtSec;
       // Crawl slowly through pit lane exit
-      const pitDelta = (dtSec / circuit.baseLapTimeSec) * 0.14;
+      // Held just short of the line if a long stop would carry it across: laps are counted on track.
+      const pitDelta = Math.min(
+        (dtSec / circuit.baseLapTimeSec) * PIT_CRAWL,
+        Math.max(0, 0.998 - car.lapProgress)
+      );
       car.totalProgress += pitDelta;
       car.lapProgress = ((car.totalProgress % 1) + 1) % 1;
       tickProgressDelta.set(car.driverId, pitDelta);
@@ -857,6 +1000,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         car.tyreAge = 0;
         car.tyreTemp = newSpec.optTempMin + 3;
         car.pitStops += 1;
+        car.stints?.push({ compound: newCompound, fromLap: car.lap + 1 });
         car.strategy.pitRequested = false;
         if (!newSpec.isWet && !car.usedDryCompounds.includes(newCompound)) {
           car.usedDryCompounds.push(newCompound);
@@ -1274,7 +1418,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           gapM < (car.passTargetId === ahead.driverId ? 12.5 : 9.5) &&
           (car.passTargetId === ahead.driverId || (sinceStartSec >= 2.5 && sinceStartSec <= 24));
 
-        if (battlingClosely) {
+        if (battlingClosely && !state.script) {
           const aheadDriver = findDriver(state.roster, ahead.driverId);
           const contact = evaluateWheelToWheelContact({
             attacker: car,
@@ -1302,6 +1446,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
             car.peekTargetId = undefined;
             if (contact.attackerDnf) {
               car.dnf = true;
+              recordRetirement(state, car);
               activeDnfCount++;
             }
 
@@ -1316,6 +1461,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
               ahead.defendingAgainstId = undefined;
               if (contact.defenderDnf) {
                 ahead.dnf = true;
+                recordRetirement(state, ahead);
                 activeDnfCount++;
               }
             }
@@ -1334,7 +1480,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
     }
 
     // Solo mistake check (lockups, aquaplaning on slicks in rain, cliff-tyre barrier crashes)
-    if (!hadIncidentThisTick && !car.incident && !car.dnf && state.flag === 'GREEN' && sinceStartSec > 12) {
+    if (!state.script && !hadIncidentThisTick && !car.incident && !car.dnf && state.flag === 'GREEN' && sinceStartSec > 12) {
       const solo = evaluateSoloMistake({
         car,
         driver,
@@ -1355,6 +1501,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
         car.passTargetId = undefined;
         if (solo.dnf) {
           car.dnf = true;
+          recordRetirement(state, car);
           activeDnfCount++;
         }
         addEvent(state, {
@@ -1417,11 +1564,13 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       const wingRepairPenalty = (car.damage ?? 0) >= 15 ? WING_REPAIR_EXTRA_SEC : 0;
       activePitTeams.add(car.teamId);
       const pitVariance = rng.gaussian() * 0.35;
-      const flagFactor = state.flag === 'SC' ? 0.55 : state.flag === 'VSC' ? 0.7 : 1.0;
+      const flagFactor = PIT_FLAG_FACTOR[state.flag];
+      explainRivalStop(car, state, circuit);
       // Stationary + pit lane delta + front wing replacement if damaged
       car.pitTimer = Math.max(
         7.5,
-        (circuit.pitLaneLossSec * 0.72 + team.pitCrewTime + pitVariance + doubleStackPenalty + wingRepairPenalty) *
+        ((pitLossSec(circuit, team.pitCrewTime) + pitVariance + doubleStackPenalty + wingRepairPenalty) /
+          (1 - PIT_CRAWL)) *
           flagFactor
       );
       if (doubleStackPenalty > 0 && car.isPlayer) {
@@ -1508,12 +1657,13 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           message: 'El Safety Car entra en boxes. Pista libre y Modo Override reactivado.',
         });
       }
-    } else if (state.currentLap >= 3 && state.currentLap <= state.totalLaps - 4) {
+    } else if (!state.script && state.currentLap >= 3 && state.currentLap <= state.totalLaps - 4) {
       // Rare debris/mechanical VSC fallback (most SC/VSCs now come directly from real on-track crashes)
       const debrisProb = 0.006 + (state.trackWetness > 30 ? 0.008 : 0);
       if (rng.next() < debrisProb) {
         state.flag = 'VSC';
         state.scLapsRemaining = 2;
+        recordFlag(state, 'VSC');
         addEvent(state, {
           type: 'RACE_CONTROL',
           severity: 'warning',
@@ -1523,6 +1673,8 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       }
     }
   }
+
+  if (state.script) stepScript(state, state.script);
 
   // 4.4. Cars that have taken the flag drive their cool-down lap (never affects the result).
   stepCoolDown(state.cars, circuit, dtSec);
@@ -1559,16 +1711,52 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       c.finished = true;
     });
     state.status = 'FINISHED';
+    const sanctioned = applyTyreRule(state, refLap);
+    if (sanctioned.length > 0) {
+      state.cars.sort(compareCarsClassification);
+      state.cars.forEach((car, idx) => {
+        car.position = idx + 1;
+        car.gapToLeader = car.dnf ? 0 : gapSeconds(state.cars[0], car, refLap);
+        car.interval = idx === 0 || car.dnf ? 0 : gapSeconds(state.cars[idx - 1], car, refLap);
+      });
+      for (const car of sanctioned) {
+        addEvent(state, {
+          type: 'RACE_CONTROL',
+          severity: 'critical',
+          title: car.disqualified
+            ? `${car.code} descalificado`
+            : `${car.code} recibe ${TYRE_RULE_PENALTY_SEC} s de sanción`,
+          message: 'No usó dos compuestos de seco distintos durante la carrera.',
+          driverCode: car.code,
+        });
+      }
+    }
     addEvent(state, {
       type: 'RACE_CONTROL',
       severity: 'critical',
-      title: `Bandera a Cuadros — Victoria de ${newLeader.code}`,
-      message: `${newLeader.name} gana el GP en ${circuit.name}.`,
-      driverCode: newLeader.code,
+      title: `Bandera a Cuadros — Victoria de ${state.cars[0].code}`,
+      message: `${state.cars[0].name} gana el GP en ${circuit.name}.`,
+      driverCode: state.cars[0].code,
     });
   }
 
-  state.pitProjections = computePitExitProjections(state, circuit);
+  // Replays have no pit wall to inform.
+  if (!state.script) state.pitProjections = computePitExitProjections(state, circuit);
+}
+
+/** Replays the race's neutralizations and retirements at the point where they happened. */
+function stepScript(state: RaceState, script: NonNullable<RaceState['script']>): void {
+  const leader = state.cars.reduce((a, b) => (b.totalProgress > a.totalProgress ? b : a));
+  const flag = script.flags[0];
+  if (flag && leader.totalProgress >= flag.atProgress) {
+    script.flags.shift();
+    state.flag = flag.type;
+    state.scLapsRemaining = flag.laps;
+  }
+  for (const out of script.retirements) {
+    const car = state.cars.find((c) => c.driverId === out.driverId);
+    if (car && !car.dnf && !car.finished && car.totalProgress >= out.atProgress) car.dnf = true;
+  }
 }
 
 /** Applies a pit-wall command to one car. MUTATES `state` in place. */
@@ -1579,6 +1767,9 @@ export function applyDriverCommand(
 ): void {
   const car = state.cars.find((c) => c.driverId === driverId);
   if (!car) return;
+  if (car.isPlayer) {
+    state.chronicle?.commands.push({ driverId, atProgress: car.totalProgress, patch });
+  }
 
   // Smart SWAP: always instruct whichever player car is ahead to yield to the trailing teammate
   if (patch.teamOrder === 'SWAP') {
@@ -1622,6 +1813,7 @@ export function applyDriverCommand(
 export function triggerManualSafetyCar(state: RaceState, type: 'SC' | 'VSC'): void {
   state.flag = type;
   state.scLapsRemaining = type === 'SC' ? 3 : 2;
+  recordFlag(state, type);
   addEvent(state, {
     type: 'RACE_CONTROL',
     severity: 'critical',

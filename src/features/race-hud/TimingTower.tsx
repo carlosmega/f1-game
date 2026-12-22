@@ -38,13 +38,21 @@ export function TimingTower({
               } ${car.dnf ? 'is-dnf' : ''}`}
               onClick={() => onSelectDriver(car.driverId)}
             >
-              <span className="pos-col">{car.dnf ? '—' : car.position}</span>
+              <span className="pos-col">{car.dnf || car.disqualified ? '—' : car.position}</span>
 
               <span className="driver-col">
                 <i className="team-stripe" style={{ backgroundColor: car.teamColor }} />
                 <strong>{car.code}</strong>
                 {car.dnf ? (
                   <em className="dnf-tag">OUT</em>
+                ) : car.disqualified ? (
+                  <em className="dnf-tag" title="No usó dos compuestos de seco">
+                    DSQ
+                  </em>
+                ) : car.penaltySec ? (
+                  <em className="dmg-tag" title="Sanción por no usar dos compuestos de seco">
+                    +{car.penaltySec}s
+                  </em>
                 ) : car.inPitLane ? (
                   <em className="pit-tag">BOX</em>
                 ) : damagePct >= 15 ? (

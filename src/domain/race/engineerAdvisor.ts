@@ -1,4 +1,8 @@
+import { getCircuitById } from '../circuits/circuits';
 import { COMPOUND_SPECS } from '../physics/physics';
+import { findTeam } from '../roster/roster';
+import { justStopped, marginIfPitNow, radioRecord, wallStyleOf } from '../strategy/rivalWall';
+import { needsSecondCompound, TYRE_RULE_PENALTY_SEC } from './tyreRule';
 import type {
   CarState,
   DriverStrategyCommand,
@@ -36,6 +40,87 @@ function chooseOptimalNextCompound(car: CarState, state: RaceState): TyreCompoun
     return preferred === 'HARD' ? 'MEDIUM' : 'HARD';
   }
   return preferred;
+}
+
+/** The answer to a rival's stop, or to a stop called on the radio, near this car. */
+function duelAdvice(car: CarState, state: RaceState): EngineerAdvice | null {
+  const lapsLeft = state.totalLaps - car.lap;
+  if (
+    state.flag !== 'GREEN' ||
+    state.trackWetness > 10 ||
+    car.strategy.pitRequested ||
+    car.tyreAge < 6 ||
+    lapsLeft < 4
+  ) {
+    return null;
+  }
+  const circuit = getCircuitById(state.circuitId);
+  const crew = findTeam(state.roster, car.teamId).pitCrewTime;
+  const base = { driverId: car.driverId, driverCode: car.code };
+  const rec = chooseOptimalNextCompound(car, state);
+  const box = {
+    actionLabel: `Responder: Box (${COMPOUND_SPECS[rec].shortLabel})`,
+    actionPatch: { nextCompound: rec, pitRequested: true },
+  };
+
+  // Someone behind has just stopped: does it get past if I answer now?
+  let threat: { rival: CarState; margin: number } | null = null;
+  for (const rival of state.cars) {
+    if (rival.teamId === car.teamId || rival.dnf || rival.finished) continue;
+    if (!justStopped(rival) || rival.totalProgress >= car.totalProgress) continue;
+    const margin = marginIfPitNow(car, rival, circuit, crew);
+    if (margin < -3 || margin > 4) continue;
+    if (!threat || Math.abs(margin) < Math.abs(threat.margin)) threat = { rival, margin };
+  }
+  if (threat) {
+    const { rival, margin } = threat;
+    const sec = Math.abs(margin).toFixed(1).replace('.', ',');
+    const worn = car.tyreWear > COMPOUND_SPECS[car.compound].cliffWear - 15;
+    return margin >= 0
+      ? {
+          ...base,
+          id: 'undercut-answer',
+          severity: 'warning',
+          title: `${rival.code} ya paró: responde ahora`,
+          reason: `Si respondes en esta vuelta, sales unos ${sec} s por delante. Cada vuelta que esperes le das más ventaja con goma fresca.`,
+          ...box,
+        }
+      : {
+          ...base,
+          id: 'undercut-lost',
+          severity: 'info',
+          title: `${rival.code} te gana la posición en boxes`,
+          reason: worn
+            ? `Si paras ahora sales unos ${sec} s por detrás, pero tus gomas ya están gastadas: esperar te cuesta más.`
+            : `Si paras ahora sales unos ${sec} s por detrás. Mejor alarga la tanda: al final tendrás goma más fresca para atacar.`,
+          ...(worn ? box : {}),
+        };
+  }
+
+  // A stop overheard on the radio this lap. The engineer only knows how that wall behaves.
+  const call = state.chronicle?.calls.findLast((c) => {
+    if (!c.onRadio || c.targetId !== car.driverId || c.fooled !== undefined) return false;
+    const rival = state.cars.find((r) => r.driverId === c.driverId);
+    return rival !== undefined && rival.lap === c.lap && !rival.inPitLane;
+  });
+  if (call) {
+    const rival = state.cars.find((r) => r.driverId === call.driverId)!;
+    const { heard, bluffs } = radioRecord(state, call.teamId);
+    const history =
+      heard === 0
+        ? 'Es la primera vez que los oímos hoy.'
+        : `Hoy ${bluffs} de ${heard} avisos fueron amagos.`;
+    return {
+      ...base,
+      id: 'radio-box',
+      severity: 'warning',
+      title: `Radio de ${rival.code}: «box esta vuelta»`,
+      reason: `Puede ser un amago. Su muro: ${wallStyleOf(call.teamId).hint} ${history}`,
+      ...box,
+      actionLabel: `Adelantarme: Box (${COMPOUND_SPECS[rec].shortLabel})`,
+    };
+  }
+  return null;
 }
 
 /**
@@ -138,6 +223,26 @@ export function evaluateEngineerAdvice(
     };
   }
 
+  // 2b. The two-compound rule, while there is still time to comply
+  if (needsSecondCompound(state, car) && lapsLeft >= 1 && lapsLeft <= 8 && !car.strategy.pitRequested) {
+    const rec = chooseOptimalNextCompound(car, state);
+    const cost =
+      state.difficulty === 'ROOKIE' ? `${TYRE_RULE_PENALTY_SEC} s de sanción` : 'la descalificación';
+    return {
+      id: 'two-compounds',
+      severity: lapsLeft <= 3 ? 'critical' : 'warning',
+      driverId: car.driverId,
+      driverCode: car.code,
+      title:
+        lapsLeft === 1
+          ? '¡Última vuelta para parar!'
+          : `Falta usar otro compuesto (quedan ${lapsLeft} vueltas)`,
+      reason: `En seco es obligatorio usar dos compuestos distintos. Si ${car.code} no para, le cuesta ${cost}.`,
+      actionLabel: `Pedir Box (${COMPOUND_SPECS[rec].shortLabel})`,
+      actionPatch: { nextCompound: rec, pitRequested: true },
+    };
+  }
+
   // 3. CRITICAL: Tyre cliff reached or imminent (main reason cars suddenly plummet!)
   if (car.tyreWear >= spec.cliffWear - 4 && !car.strategy.pitRequested && lapsLeft >= 2) {
     const rec = chooseOptimalNextCompound(car, state);
@@ -193,6 +298,10 @@ export function evaluateEngineerAdvice(
       actionPatch: { nextCompound: rec, pitRequested: true },
     };
   }
+
+  // 5b. The duel with the walls around: it only lasts a lap or two
+  const duel = duelAdvice(car, state);
+  if (duel) return duel;
 
   // 6. WARNING: Aero X-Mode forced manually (hurts corners & overheats tyres!)
   if (car.strategy.aeroMode === 'X_MODE') {

@@ -32,6 +32,7 @@ import type {
   TyreCompound,
 } from '../../domain/types';
 import { MonteCarloPanel } from './MonteCarloPanel';
+import { RivalWatch } from './RivalWatch';
 import { RaceControlFeed } from './RaceControlFeed';
 import { TelemetryPanel } from './TelemetryPanel';
 
@@ -594,6 +595,7 @@ export function CompactPitWallDock({
 
           {popover === 'MONTE_CARLO' && (
             <div className="pop-scroll-body">
+              <RivalWatch race={raceState} car={activeCar} />
               <MonteCarloPanel
                 result={mcResult}
                 loading={mcLoading}

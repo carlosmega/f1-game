@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   BatteryCharging,
   Cpu,
+  Eye,
   Flame,
   FlaskConical,
   Headphones,
@@ -151,6 +152,19 @@ export function RookieGuideModal({
 
               <div className="guide-tool-card">
                 <div className="gtc-head">
+                  <Eye size={15} className="ic-amber" />
+                  <strong>Muros rivales + Análisis de la carrera</strong>
+                </div>
+                <p>
+                  Cada equipo juega distinto: unos responden a tu parada, otros esperan y otros{' '}
+                  <b>cantan paradas falsas por radio</b>. Míralo en <b>Estrategia</b>. Al terminar,{' '}
+                  <b>Analizar carrera</b> te dice qué decisión cambiaba el resultado y te deja
+                  repetirla.
+                </p>
+              </div>
+
+              <div className="guide-tool-card">
+                <div className="gtc-head">
                   <Route size={15} className="ic-green" />
                   <strong>Línea de Carrera + Ingeniería I+D</strong>
                 </div>
@@ -179,8 +193,9 @@ export function RookieGuideModal({
               </li>
               <li>
                 <b>Ventana de Boxes:</b> entra antes de que la goma baje del 35%, o aprovecha de
-                inmediato cualquier <b>Safety Car / lluvia</b>. Recuerda usar al menos 2 compuestos
-                secos distintos en carrera seca.
+                inmediato cualquier <b>Safety Car / lluvia</b>. Usa al menos 2 compuestos
+                secos distintos en carrera seca: si no, recibes 30 s de sanción (Novato) o la
+                descalificación (los demás niveles).
               </li>
               <li>
                 <b>Ataque final:</b> cuando tengas batería &gt;50% y un rival a &lt;1.0s, activa{' '}

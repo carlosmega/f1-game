@@ -206,6 +206,13 @@ export function TracksideStructures({
     [perchGeo, perchRoofGeo]
   );
 
+  const panelGeometry = useMemo(() => {
+    // The screen and the post that holds it up from behind the barrier.
+    const screen = new THREE.BoxGeometry(1.0, 0.72, 0.12);
+    const post = new THREE.BoxGeometry(0.09, 2, 0.09).translate(0, -1.3, 0);
+    return mergeGeometries([screen, post])!;
+  }, []);
+  useEffect(() => () => panelGeometry.dispose(), [panelGeometry]);
   const panelMat = useRef<THREE.MeshStandardMaterial | null>(null);
   useFrame(({ clock }) => {
     const mat = panelMat.current;
@@ -213,7 +220,8 @@ export function TracksideStructures({
     const flag = simClient.latestFrame?.flag;
     const caution = flag !== undefined && flag !== 'GREEN';
     mat.emissive.set(caution ? '#ffb300' : '#16c45a');
-    mat.emissiveIntensity = caution ? (Math.sin(clock.elapsedTime * 9) > 0 ? 3.2 : 0.3) : 0.55;
+    // Dark while the track is clear, as the real ones are.
+    mat.emissiveIntensity = caution ? (Math.sin(clock.elapsedTime * 9) > 0 ? 3.2 : 0.3) : 0.03;
   });
 
   return (
@@ -271,7 +279,7 @@ export function TracksideStructures({
       )}
       {built.panels.length > 0 && (
         <instancedMesh key={`panels${built.panels.length}`} ref={panelRef} args={[undefined, undefined, built.panels.length]}>
-          <boxGeometry args={[1.0, 0.72, 0.12]} />
+          <primitive object={panelGeometry} attach="geometry" />
           <meshStandardMaterial ref={panelMat} color="#0c0f12" emissive="#16c45a" roughness={0.5} />
         </instancedMesh>
       )}

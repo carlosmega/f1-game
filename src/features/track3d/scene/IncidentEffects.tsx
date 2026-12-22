@@ -11,7 +11,7 @@ import * as THREE from 'three';
  * Zero per-frame heap allocations; trims `count` to active particles so idle cost is zero.
  */
 
-const MAX_SPARKS = 220;
+const MAX_SPARKS = 480;
 const MAX_SMOKE = 150;
 
 interface Particle {
@@ -25,6 +25,8 @@ interface Particle {
   age: number;
   life: number;
   size: number;
+  /** Height of the road under it, where sparks bounce. */
+  floor: number;
 }
 
 export interface IncidentEffectsHandle {
@@ -110,6 +112,7 @@ function makePool(size: number): Particle[] {
     age: 0,
     life: 0.5,
     size: 0.1,
+    floor: 0,
   }));
 }
 
@@ -142,14 +145,15 @@ export function IncidentEffects({
         const spd = 2.5 + nextRand() * 7.5;
         p.active = true;
         p.x = x + (nextRand() - 0.5) * 0.6;
-        p.y = y + 0.12 + nextRand() * 0.25;
+        p.y = y + 0.05 + nextRand() * 0.2;
+        p.floor = y - 0.08;
         p.z = z + (nextRand() - 0.5) * 0.6;
         p.vx = Math.cos(ang) * spd + carVx * SPARK_INHERIT;
         p.vy = 1.8 + nextRand() * 4.2;
         p.vz = Math.sin(ang) * spd + carVz * SPARK_INHERIT;
         p.age = 0;
         p.life = 0.25 + nextRand() * 0.4;
-        p.size = 0.08 + nextRand() * 0.08;
+        p.size = 0.008 + nextRand() * 0.009;
       }
     },
     emitPlankSparks(x, y, z, backX, backZ, count, carVx = 0, carVz = 0) {
@@ -160,17 +164,18 @@ export function IncidentEffects({
         const p = pool[sparkCursor.current % MAX_SPARKS];
         sparkCursor.current++;
         const streamSpd = 9.5 + nextRand() * 9.5;
-        const spread = (nextRand() - 0.5) * 2.2;
+        const spread = (nextRand() - 0.5) * 3;
         p.active = true;
         p.x = x + sideX * (nextRand() - 0.5) * 0.48;
-        p.y = y + 0.06 + nextRand() * 0.09;
+        p.y = y + 0.02 + nextRand() * 0.05;
+        p.floor = y + 0.03;
         p.z = z + sideZ * (nextRand() - 0.5) * 0.48;
         p.vx = backX * streamSpd + sideX * spread + carVx * SPARK_INHERIT;
-        p.vy = 0.35 + nextRand() * 1.25;
+        p.vy = 0.3 + nextRand() * nextRand() * 3.4;
         p.vz = backZ * streamSpd + sideZ * spread + carVz * SPARK_INHERIT;
         p.age = 0;
-        p.life = 0.16 + nextRand() * 0.18;
-        p.size = 0.055 + nextRand() * 0.045;
+        p.life = 0.18 + nextRand() * 0.42;
+        p.size = 0.006 + nextRand() * 0.008;
       }
     },
     emitSmoke(x, y, z, count, dark = false, carVx = 0, carVz = 0) {
@@ -220,6 +225,7 @@ export function IncidentEffects({
   const smokeMap = useMemo(() => getSmokeTexture(), []);
   const roll = useMemo(() => new THREE.Quaternion(), []);
   const zAxis = useMemo(() => new THREE.Vector3(0, 0, 1), []);
+  const sparkDir = useMemo(() => new THREE.Vector3(), []);
 
   useFrame(({ camera }, delta) => {
     const dt = Math.min(0.05, delta);
@@ -238,15 +244,22 @@ export function IncidentEffects({
         }
         p.vy -= 12.5 * dt;
         p.x += p.vx * dt;
-        p.y = Math.max(0.05, p.y + p.vy * dt);
+        p.y += p.vy * dt;
+        if (p.y < p.floor) {
+          p.y = p.floor;
+          p.vy = Math.abs(p.vy) * 0.45;
+        }
         p.z += p.vz * dt;
         const fade = 1 - p.age / p.life;
+        // A hot grain is a point; what the eye (and the camera) sees is its streak.
+        const speed = Math.hypot(p.vx, p.vy, p.vz);
         dummy.position.set(p.x, p.y, p.z);
-        dummy.rotation.set(0, Math.atan2(p.vx, p.vz), 0);
-        dummy.scale.set(p.size * fade, p.size * fade * 0.7, p.size * (2.6 + fade * 2.5));
+        dummy.quaternion.setFromUnitVectors(zAxis, sparkDir.set(p.vx, p.vy, p.vz).divideScalar(Math.max(0.01, speed)));
+        dummy.scale.set(p.size, p.size, Math.min(0.75, 0.05 + speed * 0.017) * (0.35 + 0.65 * fade));
         dummy.updateMatrix();
         sparkMesh.setMatrixAt(count, dummy.matrix);
-        colorTmp.setRGB(1.0, 0.52 + fade * 0.42, 0.12 * fade);
+        // Bright orange as it leaves, then a dull red.
+        colorTmp.setRGB(0.5 + 3.1 * fade, 0.03 + 0.36 * fade * fade, 0.07 * fade ** 4);
         sparkMesh.setColorAt(count, colorTmp);
         count++;
       }
@@ -309,7 +322,14 @@ export function IncidentEffects({
         visible={false}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial color="#ffffff" toneMapped={false} />
+        <meshBasicMaterial
+          color="#ffffff"
+          toneMapped={false}
+          transparent
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          fog={false}
+        />
       </instancedMesh>
       <instancedMesh
         ref={smokeMeshRef}

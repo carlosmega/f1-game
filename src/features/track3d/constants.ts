@@ -37,6 +37,8 @@ export interface QualityProfile {
   farLodDistance: number;
   /** Trees planted, relative to the circuit's full forest. */
   treeDensity: number;
+  /** Puffs of water and dust alive at once behind the cars. */
+  sprayPuffs: number;
 }
 
 const PROFILES: Record<GraphicsQuality, QualityProfile> = {
@@ -44,21 +46,23 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     dpr: [1, 2],
     shadows: true,
     shadowMapSize: 2048,
-    shadowExtent: 64,
+    shadowExtent: 44,
     hdriSky: true,
     postFx: 'full',
     farLodDistance: 70,
     treeDensity: 1,
+    sprayPuffs: 420,
   },
   STANDARD: {
     dpr: [1, 2],
     shadows: true,
-    shadowMapSize: 1024,
-    shadowExtent: 44,
+    shadowMapSize: 1536,
+    shadowExtent: 40,
     hdriSky: false,
     postFx: 'off',
     farLodDistance: 40,
     treeDensity: 0.7,
+    sprayPuffs: 240,
   },
   SAVER: {
     dpr: [1, 1.5],
@@ -69,6 +73,7 @@ const PROFILES: Record<GraphicsQuality, QualityProfile> = {
     postFx: 'off',
     farLodDistance: 24,
     treeDensity: 0.35,
+    sprayPuffs: 110,
   },
 };
 

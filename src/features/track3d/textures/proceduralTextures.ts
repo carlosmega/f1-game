@@ -7,8 +7,8 @@ let cachedCarShadowTex: THREE.CanvasTexture | null = null;
 
 export function getCarShadowTexture(): THREE.CanvasTexture {
   if (cachedCarShadowTex) return cachedCarShadowTex;
-  const W = 128;
-  const H = 256;
+  const W = 192;
+  const H = 384;
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
@@ -17,10 +17,10 @@ export function getCarShadowTexture(): THREE.CanvasTexture {
   // Occlusion under an F1 planform, nose towards the top: soft boxes for the floor, nose and
   // wings, plus four tight dark patches where the tyres meet the road. [x0, y0, x1, y1, blur, strength]
   const boxes: Array<[number, number, number, number, number, number]> = [
-    [0.2, 0.12, 0.8, 0.88, 0.17, 0.5],
-    [0.27, 0.42, 0.73, 0.85, 0.07, 0.72],
-    [0.42, 0.14, 0.58, 0.45, 0.06, 0.55],
-    [0.21, 0.12, 0.79, 0.18, 0.05, 0.55],
+    [0.2, 0.12, 0.8, 0.88, 0.17, 0.55],
+    [0.27, 0.4, 0.73, 0.86, 0.06, 0.88],
+    [0.4, 0.14, 0.6, 0.45, 0.06, 0.7],
+    [0.21, 0.12, 0.79, 0.18, 0.05, 0.68],
     [0.17, 0.23, 0.31, 0.35, 0.035, 0.95],
     [0.69, 0.23, 0.83, 0.35, 0.035, 0.95],
     [0.15, 0.74, 0.32, 0.86, 0.035, 0.95],

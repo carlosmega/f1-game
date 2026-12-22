@@ -10,6 +10,9 @@ export interface CarAudioSample {
   /** Drawn velocity, world units per rendered second. */
   vx: number;
   vz: number;
+  /** Rise of the road under the car, per metre forwards and per metre to its +x side. */
+  climb: number;
+  camber: number;
   speedKmh: number;
   /** Real longitudinal acceleration, m/s². */
   longAccel: number;

@@ -2,7 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { findTeam } from '../../../domain/roster/roster';
-import type { CircuitDefinition, Roster, SimSpeed } from '../../../domain/types';
+import type { CircuitDefinition, DriverDefinition, Roster, SimSpeed } from '../../../domain/types';
 import type { SimWorkerClient } from '../../../sim/simClient';
 import { RB22CarModel, useRB22FarGLTF, useRB22LodGLTFWhenReady } from '../../../shared/models/RB22CarModel';
 import {
@@ -38,13 +38,22 @@ import {
 } from '../geometry/carBodyDynamics';
 import { applyCarReflections } from './carReflections';
 import { createCarWheels, measureWheels, type WheelLayout } from './carWheels';
+import { drawNumberSheets, isNumberMaterial, NUMBER_SHEETS, pickSheetPerInstance, sheetTile } from '../../../shared/models/raceNumbers';
 import { createLiveryPaint, createLiveryTable, LIVERY_ATTRIBUTE, type LiveryTable } from '../../../shared/models/teamLivery';
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 import { createSkidMarks } from './skidMarks';
+import { createTyreSpray, sprayStrength } from './tyreSpray';
 import { carAudioFeed, carAudioMeta } from './carAudioFeed';
 
 /** Tyre radius in car-model space (sidewalls span y ≈ 0 to 0.68). */
 const WHEEL_RADIUS_MODEL = 0.34;
+/**
+ * Height of a car's origin (the bottom of its tyres) over the lane's surface line. The asphalt is
+ * laid 0.08 above that line, so the tyres stand on it instead of hovering.
+ */
+const TYRE_CONTACT_Y = 0.082;
+/** Lane (m from the centreline) beyond which a wheel is off the swept line and raises dust. */
+const DUSTY_LANE_M = 4.35;
 /** How quickly the drawn front wheels settle on a new steering angle (1/s). */
 const STEER_EASE_RATE = 5;
 
@@ -63,9 +72,18 @@ interface RB22LodMeshEntry {
   material: THREE.Material;
   instArgs: [THREE.BufferGeometry, THREE.Material, number];
   worldMatrix: THREE.Matrix4;
-  colorRole: 'paint' | 'accent' | 'led' | 'static';
+  colorRole: 'paint' | 'accent' | 'led' | 'number' | 'static';
+  /** Row of the number sheet for each driver (`number` meshes only). */
+  sheetRow?: ReadonlyMap<string, number>;
 }
 
+/** The drivers who share a team's own car model. */
+interface TeamCrew {
+  teamId: string;
+  drivers: ReadonlyArray<DriverDefinition>;
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
 const initializedInstMeshes = new WeakSet<THREE.Object3D>();
 const INIT_WHITE = new THREE.Color('#ffffff');
 const INIT_ZERO_MAT = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -118,7 +136,8 @@ function buildRB22Entries(
   maxAniso: number,
   keyPrefix: string,
   mode: 'tint' | 'livery' = 'tint',
-  liveries: LiveryTable | null = null
+  liveries: LiveryTable | null = null,
+  crew: TeamCrew | null = null
 ): RB22LodMeshEntry[] {
   const tint = mode === 'tint' && liveries !== null;
   scene.updateMatrixWorld(true);
@@ -132,6 +151,7 @@ function buildRB22Entries(
 
     let colorRole: RB22LodMeshEntry['colorRole'] = 'static';
     let material: THREE.Material;
+    let sheetRow: Map<string, number> | undefined;
 
     if (tint && liveries && matName === 'redbull_paint.007') {
       colorRole = 'paint';
@@ -167,10 +187,21 @@ function buildRB22Entries(
         clonedMat.polygonOffsetUnits = -2;
         clonedMat.depthWrite = false;
       }
+      const sheet = crew ? NUMBER_SHEETS[crew.teamId] : undefined;
+      if (crew && sheet && clonedMat.map && isNumberMaterial(matName)) {
+        const sheets = drawNumberSheets(clonedMat.map, sheet, crew.drivers);
+        if (sheets) {
+          sheets.anisotropy = maxAniso;
+          clonedMat.map = sheets;
+          pickSheetPerInstance(clonedMat, LIVERY_ATTRIBUTE, crew.drivers.length, sheetTile(obj.geometry.getAttribute('uv')));
+          colorRole = 'number';
+          sheetRow = new Map(crew.drivers.map((d, i) => [d.id, i]));
+        }
+      }
       material = clonedMat;
     }
 
-    const geometry = colorRole === 'paint' ? withLiverySlots(obj.geometry) : obj.geometry;
+    const geometry = colorRole === 'paint' || colorRole === 'number' ? withLiverySlots(obj.geometry) : obj.geometry;
     entries.push({
       key: `${keyPrefix}${obj.name}_${entries.length}`,
       geometry,
@@ -178,6 +209,7 @@ function buildRB22Entries(
       instArgs: [geometry, material, 20],
       worldMatrix: obj.matrixWorld.clone(),
       colorRole,
+      sheetRow,
     });
   });
 
@@ -193,17 +225,18 @@ function getCachedRB22Entries(
   scene: THREE.Object3D,
   maxAniso: number,
   keyPrefix: string,
-  mode: 'livery'
+  mode: 'livery',
+  crew: TeamCrew | null = null
 ): RB22LodMeshEntry[] {
   let byKey = rb22EntriesCache.get(scene);
   if (!byKey) {
     byKey = new Map();
     rb22EntriesCache.set(scene, byKey);
   }
-  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}`;
+  const cacheKey = `${maxAniso}:${keyPrefix}:${mode}:${crew ? crew.drivers.map((d) => `${d.id}/${d.name}/${d.number}`).join('|') : ''}`;
   let entries = byKey.get(cacheKey);
   if (!entries) {
-    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode);
+    entries = buildRB22Entries(scene, maxAniso, keyPrefix, mode, null, crew);
     byKey.set(cacheKey, entries);
   }
   return entries;
@@ -224,6 +257,7 @@ export function RacingCarsRB22Instanced({
   roster,
   farLodDistance = 45,
   showPointer = false,
+  sprayPuffs = 240,
 }: {
   simClient: SimWorkerClient;
   circuit: CircuitDefinition;
@@ -236,6 +270,8 @@ export function RacingCarsRB22Instanced({
   farLodDistance?: number;
   /** Marks the selected car with a small pointer (the TV cameras, where it can be far away). */
   showPointer?: boolean;
+  /** Puffs of water and dust alive at once. */
+  sprayPuffs?: number;
 }) {
   const { gl } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -292,15 +328,16 @@ export function RacingCarsRB22Instanced({
     for (const teamId of Object.keys(TEAM_CAR_MODELS)) {
       const loaded = teamModels[teamId];
       if (!loaded?.far) continue;
+      const crew: TeamCrew = { teamId, drivers: roster.drivers.filter((d) => d.teamId === teamId) };
       list.push({
         key: teamId,
-        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery') : [],
-        far: getCachedRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery'),
+        near: loaded.near ? getCachedRB22Entries(loaded.near.scene, maxAniso, `${teamId}near_`, 'livery', crew) : [],
+        far: getCachedRB22Entries(loaded.far.scene, maxAniso, `${teamId}far_`, 'livery', crew),
         wheels: measureWheels(loaded.far.scene),
       });
     }
     return list;
-  }, [teamModels, maxAniso]);
+  }, [teamModels, maxAniso, roster]);
 
   const rb22Wheels = useMemo(() => measureWheels(farGltf.scene), [farGltf.scene]);
   const wheels = useMemo(() => createCarWheels(maxAniso, effectiveShadows), [maxAniso, effectiveShadows]);
@@ -472,11 +509,18 @@ export function RacingCarsRB22Instanced({
   useEffect(() => {
     carAudioMeta.worldPerReal = worldPerReal;
   }, [worldPerReal]);
+  const spray = useMemo(() => createTyreSpray(sprayPuffs), [sprayPuffs]);
+  useEffect(() => () => spray.dispose(), [spray]);
+  /** Seconds of spray each car still owes (it leaves puffs at a steady rate, not per frame). */
+  const sprayDebtRef = useRef(new Map<string, number>());
+  /** Brake disc heat per car, 0 (cold) to 1 (glowing). */
+  const brakeHeatRef = useRef(new Map<string, number>());
   const skids = useMemo(() => createSkidMarks(900), []);
   useEffect(() => () => skids.dispose(), [skids]);
   /** A short front-wheel lock under braking (no incident): mark one wheel until `until`. */
   const lockupMarkRef = useRef(new Map<string, { until: number; side: number }>());
   const wheelVec = useMemo(() => new THREE.Vector3(), []);
+  const sprayTurnRef = useRef(0);
   const layTyreMarks = (
     car: (typeof simClient.latestFrame & object)['cars'][number],
     carMat: THREE.Matrix4,
@@ -587,6 +631,9 @@ export function RacingCarsRB22Instanced({
       carAudioFeed.clear();
       lockupMarkRef.current.clear();
       skids.clear();
+      spray.clear();
+      sprayDebtRef.current.clear();
+      brakeHeatRef.current.clear();
       joltSeenRef.current.clear();
       yawMapRef.current.clear();
       relYawMapRef.current.clear();
@@ -705,7 +752,7 @@ export function RacingCarsRB22Instanced({
 
       const surfaceY = pose.y - renderLane * Math.sin(pose.bankAngle);
       const cx = pose.x + pose.rx * renderLane;
-      const cy = surfaceY + 0.082 + 0.032 * CAR_SCALE;
+      const cy = surfaceY + TYRE_CONTACT_Y;
       const cz = pose.z + pose.rz * renderLane;
 
       const drawn = drawnMapRef.current.get(car.driverId);
@@ -779,7 +826,7 @@ export function RacingCarsRB22Instanced({
       wheelSpinMapRef.current.set(car.driverId, spinAngle);
       let audio = carAudioFeed.get(car.driverId);
       if (!audio) {
-        audio = { x: 0, y: 0, z: 0, vx: 0, vz: 0, speedKmh: 0, longAccel: 0, active: true };
+        audio = { x: 0, y: 0, z: 0, vx: 0, vz: 0, climb: 0, camber: 0, speedKmh: 0, longAccel: 0, active: true };
         carAudioFeed.set(car.driverId, audio);
       }
       audio.x = cx;
@@ -787,6 +834,8 @@ export function RacingCarsRB22Instanced({
       audio.z = cz;
       audio.vx = carVx;
       audio.vz = carVz;
+      audio.climb = Math.tan(pose.slopePitch);
+      audio.camber = Math.tan(pose.bankAngle);
       audio.speedKmh = car.speedKmh;
       // After the flag the finishers still drive a cool-down lap: keep them alive.
       const movingPhase =
@@ -894,14 +943,14 @@ export function RacingCarsRB22Instanced({
             car.overrideActive ||
             Boolean(car.passTargetId) ||
             Math.abs(pose.slopePitch) > 0.025;
-          if (car.speedKmh > 255 && highLoad && nowT >= (sparkCooldownRef.current.get(car.driverId) ?? 0)) {
+          if (car.speedKmh > 255 && highLoad && state.trackWetness < 30 && nowT >= (sparkCooldownRef.current.get(car.driverId) ?? 0)) {
             fx.emitPlankSparks(
               cx + backX * 1.65,
               surfaceY + 0.06,
               cz + backZ * 1.65,
               backX,
               backZ,
-              car.overrideActive ? 4 : 2,
+              car.overrideActive ? 9 : 5,
               carVx,
               carVz
             );
@@ -929,6 +978,38 @@ export function RacingCarsRB22Instanced({
           }
         }
       }
+
+      // Water in the rain, dust when a wheel runs off the swept line.
+      if (activeSpeed > 0 && racingNow && !car.inPitLane) {
+        const dCam = Math.hypot(cx - camPos.x, cz - camPos.z);
+        const water = sprayStrength(state.trackWetness / 100, car.speedKmh);
+        const offLine = Math.abs(renderLane) - DUSTY_LANE_M;
+        const dusty = water === 0 && offLine > 0 && car.speedKmh > 90 && !isStreet;
+        if (dCam < 120 && (water > 0 || dusty)) {
+          let owed = (sprayDebtRef.current.get(car.driverId) ?? 0) + clampedDt * (water > 0 ? 52 : 26);
+          for (; owed >= 1; owed--) {
+            // Rear wheels in turn; the third puff rises from the diffuser.
+            const slot = sprayTurnRef.current++ % 3;
+            const lx = dusty ? Math.sign(renderLane) * -0.78 : slot === 0 ? 0.78 : slot === 1 ? -0.78 : 0;
+            wheelVec.set(lx, 0, slot === 2 && !dusty ? -2.5 : -2.1).applyAxisAngle(UP, carHeading);
+            if (water > 0) {
+              spray.emit('WATER', cx + wheelVec.x * CAR_SCALE, surfaceY + 0.2, cz + wheelVec.z * CAR_SCALE, carVx, carVz, water);
+            } else {
+              spray.emit('DUST', cx + wheelVec.x * CAR_SCALE, surfaceY + 0.12, cz + wheelVec.z * CAR_SCALE, carVx, carVz, Math.min(1, 0.35 + offLine * 0.8));
+            }
+          }
+          sprayDebtRef.current.set(car.driverId, owed);
+        }
+      }
+
+      // Carbon discs glow within a moment of hard braking and fade over the next straight.
+      const heatWas = brakeHeatRef.current.get(car.driverId) ?? 0;
+      const biting = racingNow ? Math.max(0, Math.min(1, (-longAccel - 9) / 24)) : 0;
+      const brakeHeat =
+        activeSpeed > 0
+          ? heatWas + (biting - heatWas) * (1 - Math.exp(-clampedDt * activeSpeed * (biting > heatWas ? 4.5 : 0.9)))
+          : heatWas;
+      brakeHeatRef.current.set(car.driverId, brakeHeat);
 
       const carPitch = -pose.slopePitch + body.pitch;
       const carRoll = pose.bankAngle + body.roll;
@@ -999,7 +1080,7 @@ export function RacingCarsRB22Instanced({
       const useHeroMesh = isSelected && heroGroupRef.current !== null;
       if (useHeroMesh && heroGroupRef.current) {
         heroGroupRef.current.visible = true;
-        heroGroupRef.current.position.set(cx, surfaceY + 0.082, cz);
+        heroGroupRef.current.position.set(cx, cy - 0.032 * CAR_SCALE, cz);
         heroGroupRef.current.quaternion.copy(quat);
         heroGroupRef.current.scale.setScalar(visScale);
 
@@ -1029,6 +1110,7 @@ export function RacingCarsRB22Instanced({
           speedKmh: car.speedKmh,
           detail,
           ownRim,
+          brakeHeat,
         });
       };
       if (useHeroMesh) {
@@ -1103,6 +1185,11 @@ export function RacingCarsRB22Instanced({
             liveries.teamIndex(car.teamId),
             liveries.driverIndex(car.driverId)
           );
+        } else if (entry.colorRole === 'number') {
+          (inst.geometry.getAttribute(LIVERY_ATTRIBUTE) as THREE.InstancedBufferAttribute).setX(
+            slot,
+            entry.sheetRow?.get(car.driverId) ?? 0
+          );
         } else if (entry.colorRole === 'accent') {
           colorTmp.set(car.teamAccent);
           inst.setColorAt(slot, colorTmp);
@@ -1114,6 +1201,7 @@ export function RacingCarsRB22Instanced({
     }
 
     flares.commit(flareCount);
+    spray.step(activeSpeed > 0 ? clampedDt : 0, camera);
     wheels.commit();
     shadowsRef.current.instanceMatrix.needsUpdate = true;
     if (helmetsRef.current) {
@@ -1173,7 +1261,7 @@ export function RacingCarsRB22Instanced({
       {/* Grounded AO Contact Shadows under all 20 cars */}
       <instancedMesh frustumCulled={false} ref={shadowsRef} args={[undefined, undefined, 20]}>
         <planeGeometry args={[1, 1]} />
-        <meshBasicMaterial map={shadowTex} transparent depthWrite={false} opacity={0.82} />
+        <meshBasicMaterial map={shadowTex} transparent depthWrite={false} opacity={0.94} />
       </instancedMesh>
 
       {/* Hero Selected Car: 69.8K-tri RB22 with 100% crisp Oracle/Red Bull/Honda/Pirelli sponsors & 16x anisotropy */}
@@ -1271,6 +1359,9 @@ export function RacingCarsRB22Instanced({
 
       {/* Tyre marks from lock-ups, spins and crashes */}
       <primitive object={skids.mesh} />
+
+      {/* Water and dust thrown up behind the cars */}
+      <primitive object={spray.mesh} />
 
       {/* Additive glow on each car's rear LED (rain light, harvest flash) */}
       <primitive object={flares.points} />

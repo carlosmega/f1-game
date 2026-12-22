@@ -131,6 +131,7 @@ export function TrackScene3D({
               showRacingLine={showRacingLine}
               withScenery={withScenery}
               forest={forest}
+              rushingRoad={!withComposer && quality !== 'SAVER'}
             />
             {forest && theme.forest && (
               <Vegetation
@@ -184,6 +185,7 @@ export function TrackScene3D({
               farLodDistance={profile.farLodDistance}
               showPointer={cameraMode === 'BATTLE' || cameraMode === 'TV_HELI' || cameraMode === 'TV_TRACKSIDE'}
               roster={roster}
+              sprayPuffs={profile.sprayPuffs}
             />
             <ShaderWarmup />
           </Suspense>

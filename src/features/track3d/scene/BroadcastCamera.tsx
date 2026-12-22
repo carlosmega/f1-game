@@ -16,7 +16,11 @@ import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometr
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
 import { buildTracksideCameras, selectTracksideCamera } from '../geometry/tracksideCameras';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
+import { framingFov, nextBattleShot, operatorSway, placeBattleCamera, type ShotState } from '../geometry/battleShots';
 import { AtmosphericSkyFallback, GP_SUN_OFFSET } from './AtmosphericSkyFallback';
+import { cameraCuts } from './cameraCuts';
+import { overcastAmount } from './overcast';
+import { OvercastSky } from './OvercastSky';
 
 /**
  * Broadcast Camera, Photographic 360-degree HDRI / Procedural IBL Sky & Dynamic Tracking Sun Shadow Camera Rig.
@@ -85,7 +89,8 @@ export function BroadcastCameraAndAtmosphere({
   const duelMidOffset = useMemo(() => new THREE.Vector3(), []);
   /** Car the camera is on (the battle camera changes it by itself) and the battle shot on air. */
   const subjectRef = useRef<string | null>(null);
-  const battleShotRef = useRef<string | null>(null);
+  const battleShotRef = useRef<ShotState | null>(null);
+  const sway2D = useMemo(() => ({ x: 0, y: 0 }), []);
   const wasInPitRef = useRef(false);
   const theatre = useMemo(() => getTheatreController(), []);
   const isStreet = useMemo(
@@ -166,6 +171,7 @@ export function BroadcastCameraAndAtmosphere({
     const subject = `${selected.driverId}|${mode}`;
     if (subjectRef.current !== subject) {
       subjectRef.current = subject;
+      cameraCuts.current++;
       followingMode.current = null;
       smoothChaseYaw.current = null;
       smoothCamLane.current = null;
@@ -367,16 +373,23 @@ export function BroadcastCameraAndAtmosphere({
         didTracksideCut = activeStationIdxRef.current !== station.index;
         activeStationIdxRef.current = station.index;
         targetPos.set(station.x, station.y, station.z);
+        // Upright screens are narrow: they need a taller frame, and the followed car nearer the middle.
+        const aspect = camera instanceof THREE.PerspectiveCamera ? camera.aspect : 1.78;
+        const shared = duelBlend * Math.min(1, aspect);
         lookAtPos.set(
-          sx + duelMidOffset.x * duelBlend,
-          sy + 0.72 + duelMidOffset.y * duelBlend,
-          sz + duelMidOffset.z * duelBlend
+          sx + duelMidOffset.x * shared,
+          sy + 0.72 + duelMidOffset.y * shared,
+          sz + duelMidOffset.z * shared
         );
         // Gentle broadcast telephoto lens: tight on approach, opens smoothly as car sweeps past or frames a duel
         const distToCar = Math.hypot(station.x - sx, station.y - sy, station.z - sz);
-        const closeOpen = Math.min(11, 240 / Math.max(18, distToCar));
-        const duelOpen = duelBlend * Math.min(4.5, 1.5 + duelSepM * 0.16);
-        tracksideFov = Math.max(22, Math.min(45, station.baseFov + closeOpen + duelOpen));
+        // The operator zooms to keep the car the same size: a long lens far away, a wide one close.
+        const frameM = (6.4 + duelBlend * Math.min(7, 1.5 + duelSepM * 0.38)) * Math.max(1, 0.95 / aspect);
+        tracksideFov = Math.max(3.5, Math.min(58, framingFov(frameM, distToCar)));
+        operatorSway(clock.elapsedTime, sway2D);
+        lookAtPos.x += pose.rx * sway2D.x * frameM * 0.012;
+        lookAtPos.z += pose.rz * sway2D.x * frameM * 0.012;
+        lookAtPos.y += sway2D.y * frameM * 0.01;
         // Subtle tripod vibration when an F1 car blasts past at > 280 km/h within 35 m
         if (selected.speedKmh > 280 && distToCar < 35) {
           const tremor = ((selected.speedKmh - 280) / 80) * (1 - distToCar / 35) * 0.045;
@@ -398,34 +411,65 @@ export function BroadcastCameraAndAtmosphere({
       let leadM = (rivalProg - camProg) * trackLength;
       if (leadM > trackLength / 2) leadM -= trackLength;
       if (leadM < -trackLength / 2) leadM += trackLength;
-      const headOn = battle.phase === 'CHASE' || battle.phase === 'PEEK';
-      const shot = `${battle.defenderId}|${headOn ? 'front' : 'rear'}`;
-      didBattleCut = battleShotRef.current !== shot;
+      const now = performance.now();
+      const prevShot = battleShotRef.current;
+      const pair = [battle.attackerId, battle.defenderId].sort().join('|');
+      const shot = nextBattleShot(prevShot, pair, battle.phase, now);
+      didBattleCut = shot !== prevShot;
       battleShotRef.current = shot;
       // The camera rides over the asphalt, so walls and trees never come between it and the cars.
+      const ahead = shot.shot !== 'PULL_OUT';
       const frontProg = leadM > 0 ? rivalProg : camProg;
       const backProg = leadM > 0 ? camProg : rivalProg;
-      const railProg = headOn ? frontProg + 17 / trackLength : backProg - 11 / trackLength;
-      const rail = sampleHighResPose(samples, (railProg + 1) % 1);
-      const midLane = (camLane + rivalLane) * 0.5;
-      // Off to the emptier side, or the car in front would hide the other.
-      const emptySide = midLane > 0 ? -1 : 1;
-      const railLane = headOn ? midLane + emptySide * 3.4 : midLane + emptySide * 1.5;
+      const gapM = Math.abs(leadM);
+      let clearM = Infinity;
+      for (const c of state.cars) {
+        if (c === selected || c === battleDefender || c.inPitLane || c.dnf || c.inGarage) continue;
+        const prog =
+          (simClient.renderLapProgress(c.driverId) ?? c.lapProgress) -
+          (renderHoldMetres.get(c.driverId) ?? 0) / Math.max(1, trackLength);
+        let d = ahead ? prog - frontProg : backProg - prog;
+        d = (((d % 1) + 1) % 1) * trackLength;
+        if (d < clearM) clearM = d;
+      }
+      const lensPose = sampleHighResPose(samples, (frontProg + 12 / trackLength) % 1);
+      const place = placeBattleCamera({
+        shot: shot.shot,
+        gapM,
+        midLane: (camLane + rivalLane) * 0.5,
+        lateralM: Math.abs(camLane - rivalLane),
+        aspect: camera instanceof THREE.PerspectiveCamera ? camera.aspect : 1.78,
+        curvature: Math.max(Math.abs(pose.signedCurvature), Math.abs(rivalPose.signedCurvature), Math.abs(lensPose.signedCurvature)),
+        clearM,
+        wallL: samples[0].wallOffL,
+        wallR: samples[0].wallOffR,
+      });
+      // Hold the framing for the length of the shot: only a cut may jump, the rest glides.
+      const rail = sampleHighResPose(
+        samples,
+        ((((ahead ? frontProg : backProg) + place.along / trackLength) % 1) + 1) % 1
+      );
       targetPos.set(
-        rail.x + rail.rx * railLane,
-        rail.y - railLane * Math.sin(rail.bankAngle) + (headOn ? 2.9 : 3.1),
-        rail.z + rail.rz * railLane
+        rail.x + rail.rx * place.lane,
+        rail.y - place.lane * Math.sin(rail.bankAngle) + place.height,
+        rail.z + rail.rz * place.lane
       );
-      // Aim under the cars: the race tools cover the bottom of the screen.
-      const w = headOn ? 0.7 : 0.5;
+      // `aim` runs from the trailing to the leading car; sx is the attacker, whoever is in front.
+      const w = leadM > 0 ? place.aim : 1 - place.aim;
+      const aimX = sx + (rx - sx) * w;
+      const aimY = sy + (ry - sy) * w;
+      const aimZ = sz + (rz - sz) * w;
       const portrait = camera instanceof THREE.PerspectiveCamera && camera.aspect < 0.85;
-      const aimBelow = (headOn ? 1.7 : 1.1) + (portrait ? 1.6 : 0);
+      battleFov = place.fov;
+      const reach = Math.hypot(aimX - targetPos.x, aimY - targetPos.y, aimZ - targetPos.z);
+      const frameH = 2 * reach * Math.tan((battleFov * Math.PI) / 360);
+      // Aim under the cars: the race tools cover the bottom of the screen.
+      operatorSway(clock.elapsedTime, sway2D);
       lookAtPos.set(
-        sx + (rx - sx) * w,
-        sy + (ry - sy) * w - aimBelow,
-        sz + (rz - sz) * w
+        aimX + rail.rx * sway2D.x * frameH * 0.011,
+        aimY + 0.45 - frameH * (portrait ? 0.24 : 0.13) + sway2D.y * frameH * 0.009,
+        aimZ + rail.rz * sway2D.x * frameH * 0.011
       );
-      battleFov = headOn ? 30 : 42 - Math.min(8, Math.abs(leadM) * 0.3);
     } else if (mode === 'CHASE') {
       // Keep distance steady so car acceleration and braking feel 100% natural and uniform
       const dist = 7.8 * zoom * (1 + 0.08 * flowNorm - 0.1 * brakeNorm);
@@ -506,12 +550,12 @@ export function BroadcastCameraAndAtmosphere({
       followingMode.current = null;
       // Fixed tripod: instant clean broadcast cut to new gantry, then silky telephoto pan on the car
       camera.position.copy(targetPos);
-      if (didTracksideCut) {
-        smoothLookAt.copy(lookAtPos);
-      } else {
-        const panK = 1 - Math.exp(-Math.min(delta, 0.1) * 16 * Math.min(2.5, speedBoost));
-        smoothLookAt.lerp(lookAtPos, panK);
-      }
+      // Ease the framing around the car, not the pan itself: on a long lens the car would run
+      // out of the picture before a trailing pan caught up.
+      lookAtPos.set(lookAtPos.x - sx, lookAtPos.y - sy, lookAtPos.z - sz);
+      const frameK = 1 - Math.exp(-Math.min(delta, 0.1) * 6 * Math.min(2.5, speedBoost));
+      followLookOffset.lerp(lookAtPos, didTracksideCut ? 1 : frameK);
+      smoothLookAt.set(sx, sy, sz).add(followLookOffset);
     } else {
       if (didBattleCut) {
         followingMode.current = mode;
@@ -531,6 +575,7 @@ export function BroadcastCameraAndAtmosphere({
       smoothLookAt.set(sx, followBaseY.current, sz).add(followLookOffset);
     }
     camera.lookAt(smoothLookAt);
+    if (didTracksideCut || didBattleCut) cameraCuts.current++;
     const rollK = 1 - Math.exp(-Math.min(delta, 0.1) * 5.5);
     smoothCamRoll.current += (targetRoll - smoothCamRoll.current) * rollK;
     camera.rotation.z += (mode === 'TV_TRACKSIDE' ? 0 : pitVal.dutchRoll) + smoothCamRoll.current;
@@ -548,14 +593,14 @@ export function BroadcastCameraAndAtmosphere({
       const portraitBoost = camera.aspect < 0.85 ? Math.min(16, (0.85 - camera.aspect) * 38) : 0;
       const targetFov =
         mode === 'TV_TRACKSIDE' && tracksideFov !== null
-          ? tracksideFov + portraitBoost * 0.72
+          ? tracksideFov
           : (mode === 'ONBOARD'
               ? 56 + flowNorm * 9 - brakeNorm * 2
               : mode === 'CHASE'
                 ? 46 + flowNorm * 7 - brakeNorm * 2
                 : mode === 'BATTLE'
                   ? battleFov
-                : rigVal.fov) + portraitBoost;
+                : rigVal.fov) + (mode === 'BATTLE' ? 0 : portraitBoost);
       if (didTracksideCut || didBattleCut) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
@@ -567,20 +612,20 @@ export function BroadcastCameraAndAtmosphere({
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = (clean ? 2.4 : SUN_INTENSITY) - wetness * (clean ? 1.85 : 4.1);
+      dirLightRef.current.intensity = clean ? 2.4 - wetness * 1.85 : SUN_INTENSITY * (1 - 0.9 * overcastAmount(wetness));
     }
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
       scene.environmentIntensity = clean
         ? 0.95 - wetness * 0.42
-        : (useHdriSky ? SKY_FILL : SKY_FILL_PROCEDURAL) + wetness * 0.14;
+        : (useHdriSky ? SKY_FILL : SKY_FILL_PROCEDURAL) * (1 + 0.55 * overcastAmount(wetness));
     }
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = clean
         ? wetness > 0.5 ? '#b3bfcc' : wetness > 0.16 ? '#c9d5e1' : '#dcedf6'
-        : wetness > 0.5 ? '#425164' : wetness > 0.16 ? '#677c94' : '#c4d7e8';
+        : wetness > 0.5 ? '#939ea6' : wetness > 0.16 ? '#a5b1ba' : '#c4d7e8';
       scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
-      const targetDensity = 0.00036 + wetness * 0.0019;
+      const targetDensity = 0.00036 + wetness * (clean ? 0.0019 : 0.0042);
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }
 
@@ -609,6 +654,7 @@ export function BroadcastCameraAndAtmosphere({
         <AtmosphericSkyFallback simClient={simClient} clean={clean} />
       )}
 
+      {!clean && <OvercastSky simClient={simClient} />}
       <fogExp2 attach="fog" args={['#c4d7e8', 0.0004]} />
       <object3D ref={sunTargetRef} />
 
@@ -626,8 +672,9 @@ export function BroadcastCameraAndAtmosphere({
         shadow-camera-bottom={-shadowExtent}
         shadow-camera-near={10}
         shadow-camera-far={270}
-        shadow-bias={-0.0004}
-        shadow-normalBias={0.04}
+        // Just over one shadow texel: more than that and the shadow lets go of the tyres.
+        shadow-bias={(-0.9 * 2 * shadowExtent) / shadowMapSize / 260}
+        shadow-normalBias={0.015}
       />
       <hemisphereLight
         key={clean ? 'clean' : 'real'}

@@ -10,6 +10,7 @@ import {
   wheelSpinStep,
   type SteerableFrontWheels,
 } from '../../features/track3d/geometry/frontWheelSteer';
+import { drawNumberSheets, isNumberMaterial, NUMBER_SHEETS } from './raceNumbers';
 import { isDecalMaterial, teamCarModel } from './teamCarModels';
 import { createLiveryPaint, createLiveryTable } from './teamLivery';
 import { applyCarReflections } from '../../features/track3d/scene/carReflections';
@@ -421,6 +422,7 @@ function TeamCarModel({
   castShadow = false,
   wheelSpeedKmh = 0,
   steerAnglesRef,
+  driver,
 }: RB22CarInstanceProps) {
   const { gl, invalidate } = useThree();
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
@@ -433,6 +435,7 @@ function TeamCarModel({
   const glossRef = useRef<THREE.Material[]>([]);
 
   useEffect(() => {
+    const disposedPrints: THREE.Texture[] = [];
     const disposedMats: THREE.Material[] = [];
 
     cloned.traverse((obj) => {
@@ -454,6 +457,14 @@ function TeamCarModel({
         mat.polygonOffsetUnits = -2;
         mat.depthWrite = false;
       }
+      const sheet = NUMBER_SHEETS[team.id];
+      if (driver && sheet && mat.map && isNumberMaterial(matName)) {
+        const print = drawNumberSheets(mat.map, sheet, [driver]);
+        if (print) {
+          mat.map = print;
+          disposedPrints.push(print);
+        }
+      }
       applyCrispTextureFiltering(mat, maxAniso);
       obj.material = mat;
       disposedMats.push(mat);
@@ -469,8 +480,9 @@ function TeamCarModel({
       frontWheelsRef.current = null;
       glossRef.current = [];
       disposedMats.forEach((m) => m.dispose());
+      disposedPrints.forEach((t) => t.dispose());
     };
-  }, [cloned, castShadow, maxAniso, invalidate]);
+  }, [cloned, castShadow, maxAniso, invalidate, team.id, driver]);
 
   useFrame(({ scene }) => {
     if (steerAnglesRef) applyCarReflections(glossRef.current, scene.environment, 0);

@@ -64,6 +64,11 @@ export function measureWheels(scene: THREE.Object3D): WheelLayout | null {
   return layout;
 }
 
+/** Tread cut into each compound: slicks have none, inters fine grooves, wets deep wide ones. */
+export function treadPattern(compound: TyreCompound): 0 | 1 | 2 {
+  return compound === 'WET' ? 2 : compound === 'INTER' ? 1 : 0;
+}
+
 /** 0 = crisp lettering, 1 = a smooth ring. A shutter starts to smear a wheel at town speeds. */
 export function wheelBlur(speedKmh: number): number {
   const t = Math.max(0, Math.min(1, (speedKmh - 25) / 115));
@@ -339,8 +344,25 @@ function createTyreMaterial(anisotropy: number): THREE.MeshStandardMaterial {
         '#include <map_fragment>',
         /* glsl */ `
         vec4 tyre = texture2D(map, vMapUv);
-        float mark = vWheel.a < 0.5 ? mix(tyre.r, tyre.g, vWheel.a * 2.0) : mix(tyre.g, tyre.b, vWheel.a * 2.0 - 1.0);
-        diffuseColor.rgb = mix(vec3(0.0155, 0.0155, 0.017) * (0.2 + tyre.a * 1.55), vWheel.rgb, mark * 0.92);`
+        // The attribute packs the tread pattern and the blur: pattern * 2 + blur.
+        float pattern = floor(vWheel.a * 0.5 + 0.001);
+        float blur = clamp(vWheel.a - pattern * 2.0, 0.0, 1.0);
+        float mark = blur < 0.5 ? mix(tyre.r, tyre.g, blur * 2.0) : mix(tyre.g, tyre.b, blur * 2.0 - 1.0);
+        float groove = 0.0;
+        if (pattern > 0.5 && vMapUv.y > 0.5) {
+          // across: 0 mid-tread, 1 at the shoulder. Swept grooves meet in a V at the middle.
+          float across = 1.0 - (vMapUv.y - 0.5) * 2.0;
+          bool deep = pattern > 1.5;
+          float at = vMapUv.x * (deep ? 26.0 : 34.0) + across * (deep ? 1.7 : 1.35);
+          float width = deep ? 0.19 : 0.12;
+          float soft = fwidth(at);
+          float swept = 1.0 - smoothstep(width - soft, width + soft, abs(fract(at) - 0.5));
+          // Turning or far away, the separate grooves average out.
+          swept = mix(swept, width * 2.0, max(blur, smoothstep(0.35, 0.9, soft)));
+          float ring = 1.0 - smoothstep(0.0, 0.02, abs(across - (deep ? 0.0 : 0.42)) - (deep ? 0.05 : 0.018));
+          groove = max(swept * smoothstep(0.04, 0.12, across), ring) * (1.0 - smoothstep(0.93, 1.0, across));
+        }
+        diffuseColor.rgb = mix(vec3(0.0155, 0.0155, 0.017) * (0.2 + tyre.a * 1.55), vWheel.rgb, mark * 0.92) * (1.0 - groove * 0.8);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -362,7 +384,7 @@ function createSpinDiscMaterial(): THREE.MeshStandardMaterial {
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\nattribute vec4 ${WHEEL_ATTRIBUTE};\nvarying float vSpin;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSpin = ${WHEEL_ATTRIBUTE}.a;`);
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSpin = mod(${WHEEL_ATTRIBUTE}.a, 2.0);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vSpin;')
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vSpin * 0.86;');
@@ -457,6 +479,7 @@ export function createCarWheels(anisotropy: number, castShadow: boolean): CarWhe
     add({ ground, layout, spin, flAngle, frAngle, compound, speedKmh, detail, ownRim }) {
       const tint = tints.get(compound) ?? tints.get('MEDIUM')!;
       const blur = wheelBlur(speedKmh);
+      const packed = treadPattern(compound) * 2 + blur;
       for (const k of WHEEL_CORNERS) {
         const fit = layout[k];
         // The outboard face is +x: wheels on the −x side are turned around, so they roll reversed.
@@ -467,9 +490,9 @@ export function createCarWheels(anisotropy: number, castShadow: boolean): CarWhe
         const r = fit.radius / RADIUS;
         scale.set(fit.width / WIDTH, r, r);
         mat.compose(fit.center, quat, scale).premultiply(ground);
-        put(tyres[detail], tint, blur);
-        if (!ownRim) put(rims[detail], tint, blur);
-        if (blur > 0.02) put(discs, tint, blur);
+        put(tyres[detail], tint, packed);
+        if (!ownRim) put(rims[detail], tint, packed);
+        if (blur > 0.02) put(discs, tint, packed);
       }
     },
     commit() {

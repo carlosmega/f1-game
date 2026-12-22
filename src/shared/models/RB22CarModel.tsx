@@ -3,16 +3,17 @@ import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type { DriverDefinition, TeamDefinition, TyreCompound } from '../../domain/types';
 import {
   extractSteerableFrontWheels,
   poseWheels,
+  wheelSpinStep,
   type SteerableFrontWheels,
 } from '../../features/track3d/geometry/frontWheelSteer';
 import { isDecalMaterial, teamCarModel } from './teamCarModels';
 import { createLiveryPaint, createLiveryTable } from './teamLivery';
 import { applyCarReflections } from '../../features/track3d/scene/carReflections';
+import { createCarWheels, measureWheels } from '../../features/track3d/scene/carWheels';
 
 /**
  * Car models the track suspends on, most important first: the light far LOD (shown for every
@@ -113,6 +114,8 @@ export interface RB22CarInstanceProps {
   modelVariant?: 'showroom' | 'hero';
   /** Whose number the car carries (painted liveries only). */
   driver?: DriverDefinition;
+  /** Showrooms only: air or road speed the wheels turn at (km/h). */
+  wheelSpeedKmh?: number;
   /** Live Ackermann front-wheel steering angles (rad) mutated per frame by RacingCars. */
   steerAnglesRef?: React.MutableRefObject<{
     flAngle: number;
@@ -157,6 +160,7 @@ function RB22PaintedCarModel({
   castShadow = false,
   modelVariant = 'showroom',
   driver,
+  wheelSpeedKmh = 0,
   steerAnglesRef,
 }: RB22CarInstanceProps) {
   const { gl, invalidate } = useThree();
@@ -265,7 +269,7 @@ function RB22PaintedCarModel({
       }
     });
 
-    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned, true) : null;
+    const wheels = extractSteerableFrontWheels(cloned, true);
     frontWheelsRef.current = wheels;
     glossRef.current = disposedMats;
 
@@ -277,7 +281,7 @@ function RB22PaintedCarModel({
       liveries?.dispose();
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, team, driver, compound, aeroMode, wetMode, castShadow, maxAniso, invalidate, steerAnglesRef]);
+  }, [cloned, team, driver, aeroMode, wetMode, castShadow, maxAniso, invalidate]);
 
   useFrame(({ clock, scene }) => {
     if (steerAnglesRef) applyCarReflections(glossRef.current, scene.environment, wetMode ? 0.7 : 0);
@@ -299,16 +303,76 @@ function RB22PaintedCarModel({
     }
   });
 
-  // Authentic Pirelli P-Zero sidewalls are built directly into the 280K-tri RB22 GLB;
-  // avoid floating manual rings so tires sit flush with zero visual clipping.
-  void COMPOUND_SPECS[compound];
-
   return (
     <group scale={[scale, scale, scale]} position={[0, 0.032 * scale, 0]}>
       <primitive object={cloned} />
+      {!steerAnglesRef && (
+        <ShowroomWheels
+          model={gltf.scene}
+          root={cloned}
+          rimsRef={frontWheelsRef}
+          compound={compound}
+          speedKmh={wheelSpeedKmh}
+          anisotropy={maxAniso}
+        />
+      )}
       {showDriver && <DriverFigure team={team} castShadow={castShadow} />}
     </group>
   );
+}
+
+/**
+ * The track's round, compound-coloured tyres on a showroom car, turning with the model's own
+ * rims at `speedKmh` (the wind tunnel's rolling road).
+ */
+function ShowroomWheels({
+  model,
+  root,
+  rimsRef,
+  compound,
+  speedKmh,
+  anisotropy,
+}: {
+  model: THREE.Object3D;
+  root: THREE.Object3D;
+  rimsRef: React.RefObject<SteerableFrontWheels | null>;
+  compound: TyreCompound;
+  speedKmh: number;
+  anisotropy: number;
+}) {
+  const layout = useMemo(() => measureWheels(model), [model]);
+  const wheels = useMemo(() => createCarWheels(anisotropy, false), [anisotropy]);
+  useEffect(() => () => wheels.dispose(), [wheels]);
+  // The garage only draws on demand: ask for a frame when the tyres change.
+  const invalidate = useThree((s) => s.invalidate);
+  useEffect(() => invalidate(), [invalidate, layout, wheels, compound, speedKmh]);
+  const ground = useMemo(() => new THREE.Matrix4(), []);
+  const motion = useRef({ spin: 0.35, speed: speedKmh });
+
+  useFrame(({ scene }, delta) => {
+    if (!layout) return;
+    const dt = Math.min(0.05, delta);
+    const m = motion.current;
+    // The fan and belt take a moment to follow the slider, and so do the wheels.
+    m.speed += (speedKmh - m.speed) * Math.min(1, dt * 3);
+    m.spin = (m.spin + wheelSpinStep((m.speed / 3.6) * dt, layout.fl.radius, m.speed / 330)) % (Math.PI * 2);
+    if (rimsRef.current) poseWheels(root, rimsRef.current, 0, 0, m.spin);
+    wheels.begin(scene.environment, 0);
+    wheels.add({
+      ground,
+      layout,
+      spin: m.spin,
+      flAngle: 0,
+      frAngle: 0,
+      compound,
+      speedKmh: m.speed,
+      detail: 'near',
+      ownRim: true,
+    });
+    wheels.commit();
+  });
+
+  return <primitive object={wheels.group} />;
 }
 
 /** Helmet, visor and shoulders placed in the cockpit (the GLBs have no driver). */
@@ -351,9 +415,11 @@ function DriverFigure({ team, castShadow }: { team: TeamDefinition; castShadow: 
  */
 function TeamCarModel({
   team,
+  compound,
   scale = 1,
   showDriver = false,
   castShadow = false,
+  wheelSpeedKmh = 0,
   steerAnglesRef,
 }: RB22CarInstanceProps) {
   const { gl, invalidate } = useThree();
@@ -393,7 +459,7 @@ function TeamCarModel({
       disposedMats.push(mat);
     });
 
-    const wheels = steerAnglesRef ? extractSteerableFrontWheels(cloned, true) : null;
+    const wheels = extractSteerableFrontWheels(cloned, true);
     frontWheelsRef.current = wheels;
     glossRef.current = disposedMats;
 
@@ -404,7 +470,7 @@ function TeamCarModel({
       glossRef.current = [];
       disposedMats.forEach((m) => m.dispose());
     };
-  }, [cloned, castShadow, maxAniso, invalidate, steerAnglesRef]);
+  }, [cloned, castShadow, maxAniso, invalidate]);
 
   useFrame(({ scene }) => {
     if (steerAnglesRef) applyCarReflections(glossRef.current, scene.environment, 0);
@@ -418,6 +484,16 @@ function TeamCarModel({
   return (
     <group scale={[scale, scale, scale]} position={[0, 0.032 * scale, 0]}>
       <primitive object={cloned} />
+      {!steerAnglesRef && (
+        <ShowroomWheels
+          model={gltf.scene}
+          root={cloned}
+          rimsRef={frontWheelsRef}
+          compound={compound}
+          speedKmh={wheelSpeedKmh}
+          anisotropy={maxAniso}
+        />
+      )}
       {showDriver && <DriverFigure team={team} castShadow={castShadow} />}
     </group>
   );

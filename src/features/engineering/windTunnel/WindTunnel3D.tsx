@@ -66,7 +66,7 @@ export default function WindTunnel3D({
       <directionalLight position={[-4, 3, 2]} intensity={0.9} />
 
       <Suspense fallback={null}>
-        <RB22CarModel team={team} compound="MEDIUM" />
+        <RB22CarModel team={team} compound="MEDIUM" wheelSpeedKmh={airSpeedKmh} />
       </Suspense>
 
       <FitCarToView />

@@ -60,6 +60,42 @@ export interface CarIncident {
 
 export type PassStyle = 'STRAIGHT_TOW' | 'DIVEBOMB' | 'OUTSIDE' | 'SWITCHBACK';
 
+/** One set of tyres and the laps it was used on. */
+export interface TyreStint {
+  compound: TyreCompound;
+  /** First full lap on this set (1 for the starting set, pit lap + 1 afterwards). */
+  fromLap: number;
+}
+
+/** What a pit wall did in a strategy duel (see strategy/rivalWall.ts). */
+export type WallCallKind = 'UNDERCUT' | 'COVER' | 'EXTEND' | 'BLUFF';
+
+export interface WallCall {
+  lap: number;
+  kind: WallCallKind;
+  driverId: string;
+  teamId: string;
+  /** The car this decision was aimed at. */
+  targetId: string;
+  /** The call was overheard on the radio (a real stop or a bluff: they sound the same). */
+  onRadio?: boolean;
+  /** Bluffs only: true once the player pitted because of it, false once it came to nothing. */
+  fooled?: boolean;
+}
+
+/** What happened in the race, kept so the debrief can replay it with one decision changed. */
+export interface RaceChronicle {
+  /** Neutralizations, placed by the leader's race distance (laps). */
+  flags: Array<{ type: 'SC' | 'VSC'; atProgress: number; lap: number; laps: number }>;
+  retirements: Array<{ driverId: string; atProgress: number }>;
+  /** Player pit-wall commands, placed by that car's race distance (laps). */
+  commands: Array<{ driverId: string; atProgress: number; patch: Partial<DriverStrategyCommand> }>;
+  calls: WallCall[];
+}
+
+/** Replay constraints: these events happen, and no other random incident does. */
+export type RaceScript = Pick<RaceChronicle, 'flags' | 'retirements'>;
+
 export type CoolDownPhase = 'CRUISE' | 'PIT_IN' | 'PARKED';
 
 export interface CoolDownState {
@@ -170,6 +206,12 @@ export interface CarState {
   pitTimer: number;
   pitStops: number;
   usedDryCompounds: TyreCompound[];
+  /** Tyre sets used so far, in order (absent in races saved by older versions). */
+  stints?: TyreStint[];
+  /** Seconds added to the result by the stewards. */
+  penaltySec?: number;
+  /** Excluded from the results (kept at the back of the classified cars). */
+  disqualified?: boolean;
   finished: boolean;
   /** Order in which the car took the chequered flag (1 = winner). */
   finishRank?: number;
@@ -183,6 +225,8 @@ export interface CarState {
   /** Internal AI planned pit laps */
   aiPlannedPitLaps: number[];
   aiNextCompounds: TyreCompound[];
+  /** Last lap on which this car's pit wall weighed a reaction (once per lap). */
+  wallLap?: number;
 }
 
 export interface WeatherForecastSlot {
@@ -243,6 +287,11 @@ export interface RaceState {
   difficulty?: DifficultyLevel;
   /** Full GP or 10-lap Sprint format (defaults to GP when absent). */
   raceFormat?: RaceFormat;
+  chronicle?: RaceChronicle;
+  /** Set only while the debrief replays a race. */
+  script?: RaceScript;
+  /** Replayed from an earlier lap: does not count for the season. */
+  exhibition?: boolean;
   /** Teams & drivers of this race. Stored with the state so saved races keep their own roster. */
   roster: Roster;
 }

@@ -10,6 +10,7 @@ import {
   developCarUpgrade,
   loadRace,
   refreshFromStorage,
+  replayFrom,
   resetSeason,
   saveLeagueConfig,
   startNewRace,
@@ -17,6 +18,7 @@ import {
   updateCircuitCarSetup,
   updateSettings,
 } from '../actions';
+import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { ui, useUiStore } from '../stores/uiStore';
@@ -24,6 +26,11 @@ import { ui, useUiStore } from '../stores/uiStore';
 const CarPrototypeModal = lazy(() =>
   import('../../features/garage/CarPrototypeModal').then((m) => ({ default: m.CarPrototypeModal }))
 );
+
+const DebriefModal = lazy(() =>
+  import('../../features/debrief/DebriefModal').then((m) => ({ default: m.DebriefModal }))
+);
+const closeDebrief = () => ui.set({ showDebrief: false });
 
 function SetupModal() {
   const raceState = useRaceStore((s) => s.raceState!);
@@ -108,8 +115,24 @@ function RookieGuideOverlay() {
   );
 }
 
+function DebriefOverlay() {
+  const race = useRaceStore((s) => s.raceState!);
+  if (race.status !== 'FINISHED') return null;
+  return (
+    <Suspense fallback={null}>
+      <DebriefModal
+        race={race}
+        simClient={getSimClient()}
+        onReplayFrom={replayFrom}
+        onClose={closeDebrief}
+      />
+    </Suspense>
+  );
+}
+
 export function Modals() {
-  const { showSetup, showSeason, showPrototype, showEngineering, showRookieGuide } = useUiStore();
+  const { showSetup, showSeason, showPrototype, showEngineering, showRookieGuide, showDebrief } =
+    useUiStore();
   return (
     <>
       {showSetup && <SetupModal />}
@@ -117,6 +140,7 @@ export function Modals() {
       {showPrototype && <PrototypeModal />}
       {showEngineering && <EngineeringOverlay />}
       {showRookieGuide && <RookieGuideOverlay />}
+      {showDebrief && <DebriefOverlay />}
     </>
   );
 }

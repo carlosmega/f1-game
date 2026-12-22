@@ -1,4 +1,5 @@
 import type { CreateRaceOptions } from '../domain/race/raceSimulator';
+import type { PlannedStop } from '../domain/strategy/debrief';
 import type {
   CarState,
   DriverStrategyCommand,
@@ -8,7 +9,7 @@ import type {
 } from '../domain/types';
 
 /** Bump when message shapes change so stale workers (old PWA cache) can be detected. */
-export const SIM_PROTOCOL_VERSION = 2;
+export const SIM_PROTOCOL_VERSION = 3;
 
 /** Simulation tick: 20 Hz. */
 export const TICK_MS = 50;
@@ -20,16 +21,29 @@ export const SNAPSHOT_EVERY_TICKS = 4;
  * Excludes the heavy, slowly-changing parts (per-lap telemetry, event log, roster, forecast).
  * A full RaceState is structurally a valid RaceFrame.
  */
-export type CarFrame = Omit<CarState, 'telemetry' | 'aiPlannedPitLaps' | 'aiNextCompounds' | 'usedDryCompounds'>;
-export interface RaceFrame extends Omit<RaceState, 'cars' | 'events' | 'roster' | 'forecast'> {
+export type CarFrame = Omit<
+  CarState,
+  'telemetry' | 'aiPlannedPitLaps' | 'aiNextCompounds' | 'usedDryCompounds' | 'stints'
+>;
+export interface RaceFrame
+  extends Omit<RaceState, 'cars' | 'events' | 'roster' | 'forecast' | 'chronicle'> {
   cars: CarFrame[];
 }
 
 export function toRaceFrame(state: RaceState): RaceFrame {
-  const { events: _e, roster: _r, forecast: _f, cars, ...rest } = state;
+  const { events: _e, roster: _r, forecast: _f, chronicle: _c, cars, ...rest } = state;
   return {
     ...rest,
-    cars: cars.map(({ telemetry: _t, aiPlannedPitLaps: _p, aiNextCompounds: _n, usedDryCompounds: _u, ...car }) => car),
+    cars: cars.map(
+      ({
+        telemetry: _t,
+        aiPlannedPitLaps: _p,
+        aiNextCompounds: _n,
+        usedDryCompounds: _u,
+        stints: _s,
+        ...car
+      }) => car
+    ),
   };
 }
 
@@ -42,14 +56,17 @@ export type SimInbound =
   | { type: 'SET_SPEED'; payload: SimSpeed }
   | { type: 'UPDATE_COMMAND'; payload: { driverId: string; patch: Partial<DriverStrategyCommand> } }
   | { type: 'SELECT_DRIVER'; payload: string }
-  | { type: 'TRIGGER_SC'; payload: 'SC' | 'VSC' };
+  | { type: 'TRIGGER_SC'; payload: 'SC' | 'VSC' }
+  | { type: 'GET_CHECKPOINTS' };
 
 export type SimOutbound =
   | { type: 'HELLO'; version: number }
   /** 20 Hz: positions/speeds for renderers. */
   | { type: 'FRAME'; payload: RaceFrame }
   /** ~5 Hz and on discrete changes: full state for the React UI. */
-  | { type: 'SNAPSHOT'; payload: RaceState };
+  | { type: 'SNAPSHOT'; payload: RaceState }
+  /** One copy of the race per lap, for the post-race debrief. */
+  | { type: 'CHECKPOINTS'; payload: { raceId: string; checkpoints: RaceState[] } };
 
 // ---- Monte Carlo worker ------------------------------------------------------------------
 
@@ -61,3 +78,13 @@ export type McInbound = {
 export type McOutbound =
   | { type: 'RESULT'; payload: { requestId: number; result: MonteCarloResult } }
   | { type: 'ERROR'; payload: { requestId: number; message: string } };
+
+// ---- Debrief workers ---------------------------------------------------------------------
+
+export type DebriefInbound =
+  | { type: 'INIT'; payload: { checkpoint: RaceState; final: RaceState; driverId: string } }
+  | { type: 'RUN'; payload: { jobId: number; stops: PlannedStop[]; seed: number } };
+
+export type DebriefOutbound =
+  | { type: 'RESULT'; payload: { jobId: number; position: number } }
+  | { type: 'ERROR'; payload: { jobId: number; message: string } };

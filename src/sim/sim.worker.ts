@@ -6,6 +6,7 @@ import {
 } from '../domain/race/raceSimulator';
 import { getCircuitById } from '../domain/circuits/circuits';
 import { isCoolDownRunning, stepCoolDown } from '../domain/race/coolDownLap';
+import { captureCheckpoint, checkpointDue } from '../domain/strategy/debrief';
 import { SeededRNG } from '../domain/rng';
 import type { RaceState, SimSpeed } from '../domain/types';
 import {
@@ -18,6 +19,8 @@ import {
 } from './protocol';
 
 let raceState: RaceState | null = null;
+/** One copy of the race per lap, for the post-race debrief. */
+let checkpoints: RaceState[] = [];
 let rng = new SeededRNG(2026);
 let simSpeed: SimSpeed = 1;
 let tickHandle: ReturnType<typeof setInterval> | null = null;
@@ -92,6 +95,7 @@ function ensureLoop(): void {
 
     for (let i = 0; i < subSteps; i++) {
       stepRaceSimulation(raceState, subDt, rng);
+      if (checkpointDue(raceState, checkpoints.at(-1))) checkpoints.push(captureCheckpoint(raceState));
       if (isFinished(raceState)) {
         coolDownSpeed = simSpeed;
         coolDownSec = 0;
@@ -110,6 +114,7 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
   switch (msg.type) {
     case 'INIT_RACE': {
       raceState = createInitialRaceState(msg.payload);
+      checkpoints = [];
       coolDownSec = 0;
       rng = new SeededRNG(raceState.seed ^ 0x9e3779b9);
       simSpeed = 1;
@@ -119,6 +124,7 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
     }
     case 'LOAD_RACE': {
       raceState = msg.payload;
+      checkpoints = [];
       coolDownSec = 0;
       rng = new SeededRNG((raceState.seed ^ Math.floor(raceState.elapsedTime * 100)) >>> 0);
       simSpeed = 0;
@@ -158,6 +164,10 @@ self.onmessage = (event: MessageEvent<SimInbound>) => {
       if (!raceState) return;
       triggerManualSafetyCar(raceState, msg.payload);
       postSnapshot();
+      break;
+    }
+    case 'GET_CHECKPOINTS': {
+      post({ type: 'CHECKPOINTS', payload: { raceId: raceState?.raceId ?? '', checkpoints } });
       break;
     }
   }

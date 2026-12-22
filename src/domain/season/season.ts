@@ -54,12 +54,12 @@ export function applyRaceResultToSeason(
   const playerResults: Array<{ code: string; position: number; points: number }> = [];
 
   ordered.forEach((car, idx) => {
-    const pts = F1_POINTS_TABLE[idx] ?? 0;
+    const pts = car.disqualified ? 0 : (F1_POINTS_TABLE[idx] ?? 0);
     const entry = standingsMap.get(car.driverId);
     if (entry) {
       entry.points += pts;
-      if (idx === 0) entry.wins += 1;
-      if (idx < 3) entry.podiums += 1;
+      if (idx === 0 && !car.disqualified) entry.wins += 1;
+      if (idx < 3 && !car.disqualified) entry.podiums += 1;
     }
     if (car.isPlayer) {
       playerResults.push({ code: car.code, position: idx + 1, points: pts });

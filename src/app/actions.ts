@@ -7,6 +7,7 @@ import {
 } from '../domain/engineering/engineering';
 import { leagueRoster } from '../domain/league/league';
 import { migrateRaceState } from '../domain/race/migrations';
+import { exhibitionFrom } from '../domain/strategy/debrief';
 import { createDefaultSeason } from '../domain/season/season';
 import type {
   AppSettings,
@@ -258,6 +259,14 @@ export async function quickSave(): Promise<void> {
 export function loadRace(saved: RaceState): void {
   setSimSpeed(0);
   sim().loadRace(migrateRaceState(saved, leagueRoster(campaign().league)));
+}
+
+/** Plays the race again from a lap of the debrief, paused so the player can prepare the call. */
+export function replayFrom(checkpoint: RaceState, driverId: string): void {
+  ui.set({ showDebrief: false });
+  useRaceStore.setState({ mcResult: null });
+  setSimSpeed(0);
+  sim().loadRace(exhibitionFrom(checkpoint, driverId));
 }
 
 export async function deleteRace(id: string): Promise<void> {

@@ -155,35 +155,30 @@ export function runMonteCarloAnalysis(
   const trialsPerOption = Math.max(30, Math.floor(iterations / Math.max(1, candidateLaps.length)));
   const rng = new SeededRNG(state.seed ^ (currentLap * 7919) ^ (iterations * 31));
 
-  // Pre-estimate baseline finish times for the rest of the field
-  const fieldBaselineGap = (other: CarState): number => {
-    const otherTeam = findTeam(state.roster, other.teamId);
-    const otherDriver = findDriver(state.roster, other.driverId);
-    const pacePerLap =
-      otherTeam.carPaceDelta +
-      (95 - otherDriver.pace) * 0.055 +
-      COMPOUND_SPECS[other.compound].basePaceDelta * 0.35;
-    // Account for whether rival still needs a pit stop
-    const needsStop = other.pitStops === 0 && remainingLaps > 4 ? circuit.pitLaneLossSec * 0.85 : 0;
-    return (
-      (other.gapToLeader - car.gapToLeader) +
-      pacePerLap * remainingLaps +
-      needsStop
+  // The field is measured against this car's best plan: rivals are assumed to run their own race
+  // equally well, so only the gap, the pace difference and the stops still owed set them apart.
+  const paceOf = (c: CarState) =>
+    findTeam(state.roster, c.teamId).carPaceDelta +
+    (95 - findDriver(state.roster, c.driverId).pace) * 0.055;
+  const stopsOwedSec = (c: CarState) =>
+    c.pitStops === 0 && remainingLaps > 4 ? circuit.pitLaneLossSec : 0;
+  const rivalDeltas = state.cars
+    .filter((c) => c.driverId !== car.driverId && !c.dnf)
+    .map(
+      (other) =>
+        other.gapToLeader -
+        car.gapToLeader +
+        (paceOf(other) - paceOf(car)) * remainingLaps +
+        stopsOwedSec(other) -
+        stopsOwedSec(car)
     );
-  };
-
-  const otherCars = state.cars.filter((c) => c.driverId !== car.driverId);
-  const carBaselinePace =
-    findTeam(state.roster, car.teamId).carPaceDelta + (95 - findDriver(state.roster, car.driverId).pace) * 0.055;
 
   const lapScores: MonteCarloLapScore[] = [];
   const compoundTotals = new Map<TyreCompound, { sumTime: number; sumPos: number; count: number }>();
 
+  // First pass: this car's race time with every option
+  const options: Array<{ pitLap: number; compound: TyreCompound; times: number[]; avgTime: number }> = [];
   for (const pitLap of candidateLaps) {
-    let bestCompoundForLap: TyreCompound = candidateCompounds[0];
-    let bestLapAvgTime = Number.POSITIVE_INFINITY;
-    let bestLapScore: MonteCarloLapScore | null = null;
-
     for (const compound of candidateCompounds) {
       // Avoid suggesting same dry compound if driver hasn't fulfilled 2-compound rule in dry race
       const dryRulePenalty =
@@ -193,22 +188,14 @@ export function runMonteCarloAnalysis(
         pitLap <= state.totalLaps
           ? 20
           : 0;
-
-      let sumTime = 0;
-      let sumPos = 0;
-      let bestPos = 20;
-      let worstPos = 1;
-      let podiumCount = 0;
-      let pointsCount = 0;
-
+      const times: number[] = [];
       for (let t = 0; t < trialsPerOption; t++) {
         const scOccurs = rng.next() < 0.18 + (maxUpcomingWetness > 25 ? 0.14 : 0);
         const scLap = scOccurs
           ? Math.floor(rng.range(currentLap + 1, Math.max(currentLap + 2, state.totalLaps - 1)))
           : null;
         const weatherNoise = rng.gaussian() * (maxUpcomingWetness > 15 ? 8 : 2.5);
-
-        const simTime =
+        times.push(
           simulateStintTotalTime({
             car,
             circuit,
@@ -218,25 +205,35 @@ export function runMonteCarloAnalysis(
             rng,
             scLap,
             weatherNoise,
-          }) + dryRulePenalty;
+          }) + dryRulePenalty
+        );
+      }
+      options.push({
+        pitLap,
+        compound,
+        times,
+        avgTime: times.reduce((a, b) => a + b, 0) / trialsPerOption,
+      });
+    }
+  }
+  const bestAvgTime = Math.min(...options.map((o) => o.avgTime));
 
-        // Reference time for an average neutral remaining run of our car
-        const refRemaining =
-          remainingLaps * (circuit.baseLapTimeSec + carBaselinePace + 0.9) +
-          (car.pitStops === 0 ? circuit.pitLaneLossSec : 0);
-        const ourDeltaVsRef = simTime - refRemaining;
+  // Second pass: finishing position of every option against the field
+  for (const pitLap of candidateLaps) {
+    let bestCompoundForLap: TyreCompound = candidateCompounds[0];
+    let bestLapAvgTime = Number.POSITIVE_INFINITY;
+    let bestLapScore: MonteCarloLapScore | null = null;
 
-        // Estimate finishing position against the 19 other cars with stochastic variance
-        let pos = 1;
-        for (const other of otherCars) {
-          const otherExpectedDelta = fieldBaselineGap(other) + rng.gaussian() * 2.6;
-          if (otherExpectedDelta < ourDeltaVsRef) {
-            pos++;
-          }
-        }
-        pos = Math.max(1, Math.min(20, pos));
+    for (const { compound, times, avgTime } of options.filter((o) => o.pitLap === pitLap)) {
+      let sumPos = 0;
+      let bestPos = 20;
+      let worstPos = 1;
+      let podiumCount = 0;
+      let pointsCount = 0;
 
-        sumTime += simTime;
+      for (const time of times) {
+        const delta = time - bestAvgTime;
+        const pos = 1 + rivalDeltas.filter((r) => r + rng.gaussian() * 2.6 < delta).length;
         sumPos += pos;
         if (pos < bestPos) bestPos = pos;
         if (pos > worstPos) worstPos = pos;
@@ -244,7 +241,6 @@ export function runMonteCarloAnalysis(
         if (pos <= 10) pointsCount++;
       }
 
-      const avgTime = sumTime / trialsPerOption;
       const avgPos = sumPos / trialsPerOption;
 
       const prev = compoundTotals.get(compound) ?? { sumTime: 0, sumPos: 0, count: 0 };

@@ -58,6 +58,7 @@ export function TrackStatusBanner({ raceState }: TrackStatusBannerProps) {
     hint = 'Sin adelantamientos en sector';
     Icon = AlertTriangle;
   }
+  if (raceState.exhibition) hint = 'Repetición · no suma puntos';
 
   const showLaps = !isFinished && !isPreRace && (flag === 'SC' || flag === 'VSC');
   const isWet = raceState.weather !== 'DRY';

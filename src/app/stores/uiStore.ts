@@ -9,6 +9,7 @@ interface UiStoreState {
   showPrototype: boolean;
   showEngineering: boolean;
   showRookieGuide: boolean;
+  showDebrief: boolean;
   saveFlash: boolean;
   /**
    * Race tools dock: 'auto' folds it while a start/finish banner is on screen and opens it
@@ -27,6 +28,7 @@ export const useUiStore = create<UiStoreState>()(() => ({
     new URLSearchParams(window.location.search).get('prototype') === '1',
   showEngineering: false,
   showRookieGuide: false,
+  showDebrief: false,
   saveFlash: false,
   dockPref: 'auto',
 }));

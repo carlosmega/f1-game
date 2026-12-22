@@ -42,7 +42,7 @@ export default defineConfig({
             urlPattern: /\.(?:glb|webp|jpg|jpeg|hdr)$/i,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'apex26-3d-assets-v3',
+              cacheName: 'apex26-3d-assets-v4',
               expiration: {
                 maxEntries: 40,
                 maxAgeSeconds: 60 * 60 * 24 * 90,

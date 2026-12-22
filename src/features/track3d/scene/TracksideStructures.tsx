@@ -116,7 +116,10 @@ export function TracksideStructures({
     for (const side of [-1, 1] as const) {
       const include = wantsFence(side);
       let nextPost = 0;
-      let nextBlock = 0;
+      // TecPro stands as one unbroken row: blocks follow each other along the barrier itself, which
+      // is longer than the track on the outside of a corner.
+      let from: { x: number; y: number; z: number } | null = null;
+      let left = 0;
       for (const s of mesh) {
         const wall = side > 0 ? s.wallOffR : s.wallOffL;
         if (s.arcDist >= nextPost && include(s)) {
@@ -124,11 +127,29 @@ export function TracksideStructures({
           nextPost = s.arcDist + POST_EVERY;
         }
         const heavy = (side < 0 ? s.outsideWeightL : s.outsideWeightR) > 0.62;
-        if (!isStreet && heavy && s.arcDist >= nextBlock) {
-          tecpro.push(place(s, side * (wall - 0.36), 0.56));
-          tecproColors.push(tecpro.length % 4 === 0 ? accent : white);
-          nextBlock = s.arcDist + TECPRO_LENGTH;
+        if (isStreet || !heavy) {
+          from = null;
+          continue;
         }
+        const off = clampLateralOffset(s, side * (wall - 0.36));
+        const to = { x: s.x + s.rx * off, y: s.y + 0.56 - off * Math.sin(s.bankAngle), z: s.z + s.rz * off };
+        if (from) {
+          const span = Math.hypot(to.x - from.x, to.z - from.z);
+          e.set(0, Math.atan2(to.x - from.x, to.z - from.z), 0, 'YXZ');
+          for (; left <= span; left += TECPRO_LENGTH) {
+            const t = left / span;
+            tecpro.push(
+              m.clone().compose(
+                new THREE.Vector3(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z + (to.z - from.z) * t),
+                q.setFromEuler(e),
+                new THREE.Vector3(1, 1, 1)
+              )
+            );
+            tecproColors.push(tecpro.length % 4 === 0 ? accent : white);
+          }
+          left -= span;
+        } else left = 0;
+        from = to;
       }
     }
 

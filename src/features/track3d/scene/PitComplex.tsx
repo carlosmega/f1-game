@@ -119,8 +119,8 @@ export function PitComplex({
     const podiumZ = 12;
     return {
       white: merge([
-        // Body, over-hanging roof with a thin leading edge, floor slab and podium balcony.
-        box(8.7, HEIGHT + 2, LENGTH - 0.1, front + 4.38, HEIGHT / 2 - 1, mid),
+        // Body (its footings reach down any slope), over-hanging roof with a thin leading edge, floor slab and podium balcony.
+        box(8.7, HEIGHT + 9, LENGTH - 0.1, front + 4.38, HEIGHT / 2 - 4.5, mid),
         box(12.6, 0.28, LENGTH + 2.4, front + 2.7, HEIGHT + 0.55, mid),
         box(10.4, 0.3, LENGTH + 1, front + 3.6, HEIGHT + 0.28, mid),
         box(1.5, 0.14, LENGTH, front - 0.75, 4.2, mid),

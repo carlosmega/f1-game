@@ -101,48 +101,30 @@ export function getRacingGrooveTexture(anisotropy: number): THREE.CanvasTexture 
   return tex;
 }
 
-/** Crisp F1 dynamic racing line ribbon with feathered glow + forward-pointing directional chevrons (tinted by vertex colors) */
+/** Soft continuous ribbon for the racing line (tinted by vertex colors). */
 let cachedRacingLineTex: THREE.CanvasTexture | null = null;
 
-export function getRacingLineChevronTexture(anisotropy: number): THREE.CanvasTexture {
+export function getRacingLineTexture(anisotropy: number): THREE.CanvasTexture {
   if (cachedRacingLineTex) return cachedRacingLineTex;
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 512;
+  c.width = 128;
+  c.height = 8;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, 256, 512);
-
-  // 1. Soft translucent base ribbon across the width (feathered edges so it blends seamlessly on asphalt)
-  const baseGrad = ctx.createLinearGradient(0, 0, 256, 0);
-  baseGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
-  baseGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.24)');
-  baseGrad.addColorStop(0.38, 'rgba(255, 255, 255, 0.56)');
-  baseGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.72)');
-  baseGrad.addColorStop(0.62, 'rgba(255, 255, 255, 0.56)');
-  baseGrad.addColorStop(0.82, 'rgba(255, 255, 255, 0.24)');
-  baseGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-  ctx.fillStyle = baseGrad;
-  ctx.fillRect(0, 0, 256, 512);
-
-  // 2. Crisp bright center racing spine
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-  ctx.fillRect(114, 0, 28, 512);
-
-  // 3. Two crisp aerodynamic forward-pointing chevrons per tile (canvas top = +V = forward direction)
-  const drawChevron = (tipY: number) => {
-    ctx.beginPath();
-    ctx.moveTo(128, tipY);
-    ctx.lineTo(222, tipY + 86);
-    ctx.lineTo(222, tipY + 132);
-    ctx.lineTo(128, tipY + 48);
-    ctx.lineTo(34, tipY + 132);
-    ctx.lineTo(34, tipY + 86);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
-    ctx.fill();
-  };
-  drawChevron(44);
-  drawChevron(300);
+  // Painted band with a glow that dies before the border, so the edge never shows a step.
+  const g = ctx.createLinearGradient(0, 0, c.width, 0);
+  const stops = [
+    [0.04, 0],
+    [0.22, 0.12],
+    [0.355, 0.28],
+    [0.395, 0.7],
+    [0.5, 0.78],
+  ];
+  for (const [at, alpha] of stops) {
+    g.addColorStop(at, `rgba(255, 255, 255, ${alpha})`);
+    g.addColorStop(1 - at, `rgba(255, 255, 255, ${alpha})`);
+  }
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, c.width, c.height);
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -243,6 +225,30 @@ export function getInstantGravelTexture(anisotropy: number): THREE.CanvasTexture
   return tex;
 }
 
+/** Long streaks along the texture that fade out at both ends and wrap round without a seam. */
+function paintRubberSmears(ctx: CanvasRenderingContext2D, count: number, alpha: number): void {
+  const { width: W, height: H } = ctx.canvas;
+  const rnd = seededRandom(count * 31 + 5);
+  for (let i = 0; i < count; i++) {
+    const x = (0.08 + rnd() * 0.8) * W;
+    const w = (0.02 + rnd() * 0.05) * W;
+    const len = (0.35 + rnd() * 0.5) * H;
+    const y = rnd() * H;
+    const g = ctx.createLinearGradient(0, y, 0, y + len);
+    g.addColorStop(0, 'rgba(12, 14, 18, 0)');
+    g.addColorStop(0.45, `rgba(12, 14, 18, ${(alpha * (0.4 + rnd() * 0.6)).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(12, 14, 18, 0)');
+    ctx.fillStyle = g;
+    for (const dx of [0, w * 0.35]) {
+      ctx.fillRect(x + dx, y, w - dx * 1.4, len);
+      ctx.save();
+      ctx.translate(0, -H);
+      ctx.fillRect(x + dx, y, w - dx * 1.4, len);
+      ctx.restore();
+    }
+  }
+}
+
 /** Realistic fine-grain FIA green synthetic astroturf corner-exit texture with tire scuff wear */
 let cachedAstroturfTex: THREE.CanvasTexture | null = null;
 
@@ -262,11 +268,8 @@ export function getAstroturfTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.fillStyle = i % 3 === 0 ? 'rgba(62, 136, 76, 0.35)' : 'rgba(12, 42, 22, 0.32)';
     ctx.fillRect(x, y, 2, 3);
   }
-  // Subtle dark rubber tire scrub marks from cars running wide over exit kerbs
-  ctx.fillStyle = 'rgba(14, 18, 22, 0.16)';
-  for (let i = 0; i < 10; i++) {
-    ctx.fillRect(14 + ((i * 29) % 190), (i * 47) % 210, 18, 56);
-  }
+  // Rubber from cars running wide: long soft smears, not blocks.
+  paintRubberSmears(ctx, 7, 0.2);
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
@@ -449,11 +452,8 @@ export function getCircuitKerbTexture(
   ctx.fillStyle = bevel;
   ctx.fillRect(0, 0, 512, 1024);
 
-  // Authentic rubber tire scrub marks across apex blocks
-  ctx.fillStyle = 'rgba(12, 14, 18, 0.18)';
-  for (let i = 0; i < 24; i++) {
-    ctx.fillRect(40 + ((i * 71) % 420), (i * 151) % 900, 22, 130);
-  }
+  // Rubber rubbed off along the blocks.
+  paintRubberSmears(ctx, 14, 0.24);
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
@@ -751,11 +751,15 @@ export function getCatchFenceTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/** Weathered cast concrete with formwork joints and rain streaks (pit wall, old banking). */
-let cachedConcreteTex: THREE.CanvasTexture | null = null;
+const cachedConcrete = new Map<'wall' | 'floor', THREE.CanvasTexture>();
 
-export function getConcreteTexture(anisotropy: number): THREE.CanvasTexture {
-  if (cachedConcreteTex) return cachedConcreteTex;
+/**
+ * Weathered cast concrete with formwork joints. Walls (pit wall, old banking) carry the
+ * streaks rain leaves as it runs down; floors, such as the pit lane, do not.
+ */
+export function getConcreteTexture(anisotropy: number, use: 'wall' | 'floor' = 'wall'): THREE.CanvasTexture {
+  const cached = cachedConcrete.get(use);
+  if (cached) return cached;
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
@@ -774,7 +778,7 @@ export function getConcreteTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 512, 512);
   }
-  for (let i = 0; i < 70; i++) {
+  for (let i = 0; use === 'wall' && i < 70; i++) {
     const x = rnd() * 512;
     const len = 60 + rnd() * 340;
     const g = ctx.createLinearGradient(0, 0, 0, len);
@@ -795,7 +799,7 @@ export function getConcreteTexture(anisotropy: number): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = anisotropy;
   tex.colorSpace = THREE.SRGBColorSpace;
-  cachedConcreteTex = tex;
+  cachedConcrete.set(use, tex);
   return tex;
 }
 

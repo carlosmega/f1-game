@@ -11,11 +11,11 @@ import {
   clampLateralOffset,
   densifyTrackSamples,
 } from '../geometry/trackSamples';
-import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildDynamicRacingLineGeometry, buildOrganicEmbankmentGeometry,
+import { buildTrackStripGeometry, buildDynamicBandGeometry, build3DBeveledKerbGeometry, buildApexRacingGrooveGeometry, buildDynamicRacingLineGeometry,
   buildWallSkirtGeometry, build3DProfiledWallGeometry, buildCurvedArchBannerGeometry } from '../geometry/trackGeometry';
 import {
   getRacingGrooveTexture,
-  getRacingLineChevronTexture,
+  getRacingLineTexture,
   getInstantAsphaltTexture,
   getInstantGrassTexture,
   getInstantGravelTexture,
@@ -35,6 +35,7 @@ import {
   setAsphaltWetness,
   type CanopyMap,
 } from '../materials/surfaceMaterials';
+import { createGroundProbe, buildTerrainGeometry, buildTerrainLipGeometry } from '../geometry/terrain';
 import { wrapAround } from '../geometry/wrapAround';
 import { rasterizeCanopy, type ForestLayout } from '../geometry/vegetation';
 import { inPitStraight } from '../geometry/tracksideLayout';
@@ -101,7 +102,7 @@ function loadPbrPackAsync(maxAniso: number): Promise<StreamedPbrPack> {
  * - Dynamic outside-corner painted runoff & photographic gravel traps (no rigid slot-car bands!)
  * - True 3D Beveled Stepped FIA Kerbs in country colors (Mexico tricolor, Spa red/yellow, etc.)
  * - True 3D Solid Profiled Tecpro / Armco Barriers following the organic track envelope
- * - 4-ring undulating photographic grass hillside embankments with vertex-color AO shading
+ * - one continuous grass terrain around the whole lap, with vertex-color AO shading
  * - Sculpted curved F1 steel arch gantries with circular LED FIA start pods
  */
 export function CircuitEnvironment({
@@ -137,6 +138,7 @@ export function CircuitEnvironment({
     if (samples.length < 4) return null;
     // Meshes use a corner-densified copy (≤2° turn per segment) so edges, kerbs and walls stay round.
     const meshSamples = densifyTrackSamples(samples);
+    const ground = createGroundProbe(samples, isStreet);
     const lastSample = samples[samples.length - 1];
     const lapLength = lastSample.arcDist + Math.hypot(samples[0].x - lastSample.x, samples[0].z - lastSample.z);
 
@@ -154,9 +156,9 @@ export function CircuitEnvironment({
 
     if (isStreet) {
       return {
-        asphalt: buildTrackStripGeometry(meshSamples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, false, true, true),
-        groove: buildApexRacingGrooveGeometry(meshSamples, 1.75, 2.85, 0.088, 12.0),
-        racingLine: buildDynamicRacingLineGeometry(meshSamples, 0.54, 0.096, 8.5),
+        asphalt: buildTrackStripGeometry(meshSamples, -4.2, 4.2, 0.08, 0.08, 9.0, 2, true, true),
+        groove: buildApexRacingGrooveGeometry(meshSamples, 4.2, 1.75, 2.85, 0.088, 12.0),
+        racingLine: buildDynamicRacingLineGeometry(meshSamples, 4.2, 0.54, 0.096, 8.5),
         whiteLineL: buildTrackStripGeometry(meshSamples, -4.16, -3.94, 0.095, 0.095, 10.0, 1),
         whiteLineR: buildTrackStripGeometry(meshSamples, 3.94, 4.16, 0.095, 0.095, 10.0, 1),
         shoulderL: buildDynamicBandGeometry(
@@ -194,25 +196,46 @@ export function CircuitEnvironment({
         wallR: build3DProfiledWallGeometry(meshSamples, 1, -0.06, 1.24, 0.56, 34.0),
         skirtL: buildWallSkirtGeometry(meshSamples, -1),
         skirtR: buildWallSkirtGeometry(meshSamples, 1),
-        embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, true, -0.34),
-        embankR: buildOrganicEmbankmentGeometry(meshSamples, 1, true, -0.34),
+        terrain: withScenery ? null : buildTerrainGeometry(samples, ground, isStreet),
+        lipL: withScenery ? null : buildTerrainLipGeometry(meshSamples, ground, -1, isStreet),
+        lipR: withScenery ? null : buildTerrainLipGeometry(meshSamples, ground, 1, isStreet),
         archTube,
         archBanner,
       };
     }
 
     return {
-      asphalt: buildTrackStripGeometry(meshSamples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, false, true, true),
-      groove: buildApexRacingGrooveGeometry(meshSamples, 2.05, 3.65, 0.088, 12.0),
-      racingLine: buildDynamicRacingLineGeometry(meshSamples, 0.66, 0.096, 9.0),
+      asphalt: buildTrackStripGeometry(meshSamples, -5.0, 5.0, 0.08, 0.08, 9.0, 2, true, true),
+      groove: buildApexRacingGrooveGeometry(meshSamples, 5.0, 2.05, 3.65, 0.088, 12.0),
+      racingLine: buildDynamicRacingLineGeometry(meshSamples, 5.0, 0.66, 0.096, 9.0),
       whiteLineL: buildTrackStripGeometry(meshSamples, -4.96, -4.72, 0.095, 0.095, 10.0, 1),
       whiteLineR: buildTrackStripGeometry(meshSamples, 4.72, 4.96, 0.095, 0.095, 10.0, 1),
       shoulderL: buildTrackStripGeometry(meshSamples, -6.12, -5.0, 0.044, 0.072, 8.0, 1),
       shoulderR: buildTrackStripGeometry(meshSamples, 5.0, 6.12, 0.072, 0.044, 8.0, 1),
       kerbL: build3DBeveledKerbGeometry(meshSamples, -1, 5.0, 6.16, 2.8),
       kerbR: build3DBeveledKerbGeometry(meshSamples, 1, 5.0, 6.16, 2.8),
-      astroturfL: buildTrackStripGeometry(meshSamples, -7.18, -6.14, 0.048, 0.056, 6.0, 1, true),
-      astroturfR: buildTrackStripGeometry(meshSamples, 6.14, 7.18, 0.056, 0.048, 6.0, 1, true),
+      astroturfL: buildDynamicBandGeometry(
+        meshSamples,
+        -1,
+        () => 6.14,
+        (s) => 6.14 + 1.04 * Math.min(1, s.kerbWeightL / 0.4),
+        0.06,
+        0.056,
+        6.0,
+        1.04,
+        0.02
+      ),
+      astroturfR: buildDynamicBandGeometry(
+        meshSamples,
+        1,
+        () => 6.14,
+        (s) => 6.14 + 1.04 * Math.min(1, s.kerbWeightR / 0.4),
+        0.06,
+        0.056,
+        6.0,
+        1.04,
+        0.02
+      ),
       // Dynamic FIA painted tarmac runoff: narrow on straights, sweeping wide on outside of corners
       runoffL: buildDynamicBandGeometry(
         meshSamples,
@@ -296,12 +319,13 @@ export function CircuitEnvironment({
       ),
       skirtL: buildWallSkirtGeometry(meshSamples, -1),
       skirtR: buildWallSkirtGeometry(meshSamples, 1),
-      embankL: buildOrganicEmbankmentGeometry(meshSamples, -1, false, -0.34),
-      embankR: buildOrganicEmbankmentGeometry(meshSamples, 1, false, -0.34),
+      terrain: withScenery ? null : buildTerrainGeometry(samples, ground, isStreet),
+      lipL: withScenery ? null : buildTerrainLipGeometry(meshSamples, ground, -1, isStreet),
+      lipR: withScenery ? null : buildTerrainLipGeometry(meshSamples, ground, 1, isStreet),
       archTube,
       archBanner,
     };
-  }, [samples, isStreet, gantryHalfSpan]);
+  }, [samples, isStreet, gantryHalfSpan, withScenery]);
 
   useEffect(() => {
     return () => {
@@ -379,6 +403,7 @@ export function CircuitEnvironment({
   useEffect(() => () => asphaltMat.dispose(), [asphaltMat]);
 
   const apronTex = useMemo(() => getConcreteTexture(maxAniso), [maxAniso]);
+  const pitTex = useMemo(() => getConcreteTexture(maxAniso, 'floor'), [maxAniso]);
   const kerbTex = useMemo(
     () => getCircuitKerbTexture(circuit.id, maxAniso),
     [circuit.id, maxAniso]
@@ -388,7 +413,7 @@ export function CircuitEnvironment({
     [circuit.id, maxAniso]
   );
   const grooveTex = useMemo(() => getRacingGrooveTexture(maxAniso), [maxAniso]);
-  const racingLineTex = useMemo(() => getRacingLineChevronTexture(maxAniso), [maxAniso]);
+  const racingLineTex = useMemo(() => getRacingLineTexture(maxAniso), [maxAniso]);
   const astroturfTex = useMemo(() => getAstroturfTexture(maxAniso), [maxAniso]);
   const checkeredTex = useMemo(() => getCheckeredLineTexture(maxAniso), [maxAniso]);
   const barrierWallTex = useMemo(() => getBarrierWallTexture(maxAniso), [maxAniso]);
@@ -606,20 +631,16 @@ export function CircuitEnvironment({
             <planeGeometry args={[6400, 6400]} />
           </mesh>
 
-          {/* 4-Ring Sculpted Undulating Photographic Grass Hillsides (or Mediterranean Limestone Cliffs for Monaco) */}
-          {isStreet ? (
-            <mesh geometry={geometries.embankL} receiveShadow>
-              <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
-            </mesh>
-          ) : (
-            <mesh geometry={geometries.embankL} material={bankGrass} receiveShadow />
-          )}
-          {isStreet ? (
-            <mesh geometry={geometries.embankR} receiveShadow>
-              <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} userData={{ clean: '#dccfb3' }} />
-            </mesh>
-          ) : (
-            <mesh geometry={geometries.embankR} material={bankGrass} receiveShadow />
+          {/* One continuous terrain from the barriers down to the plain, with a grass lip or a pavement behind each wall. */}
+          {geometries.terrain && <mesh geometry={geometries.terrain} material={bankGrass} receiveShadow />}
+          {[geometries.lipL, geometries.lipR].map((geometry, i) =>
+            !geometry ? null : isStreet ? (
+              <mesh key={i} geometry={geometry} receiveShadow>
+                <meshStandardMaterial map={apronTex} color="#b9b6ae" vertexColors roughness={0.92} userData={{ clean: '#dccfb3' }} />
+              </mesh>
+            ) : (
+              <mesh key={i} geometry={geometry} material={bankGrass} receiveShadow />
+            )
           )}
         </>
       )}
@@ -708,7 +729,7 @@ export function CircuitEnvironment({
       {/* Pit lane and garage apron */}
       {geometries.pitApron && (
         <mesh geometry={geometries.pitApron} receiveShadow>
-          <meshStandardMaterial map={apronTex} color="#b9b9b6" roughness={0.9} userData={{ clean: '#a5abb8' }} />
+          <meshStandardMaterial map={pitTex} color="#b9b9b6" roughness={0.9} userData={{ clean: '#a5abb8' }} />
         </mesh>
       )}
 

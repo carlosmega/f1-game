@@ -23,6 +23,7 @@ import { TracksideStructures } from './scene/TracksideStructures';
 import { Vegetation } from './scene/Vegetation';
 import { buildFootprints, buildStandPlacements } from './geometry/tracksideLayout';
 import { buildTracksideCameras } from './geometry/tracksideCameras';
+import { createGroundProbe } from './geometry/terrain';
 import { buildForestLayout } from './geometry/vegetation';
 import { getCircuitVisualTheme } from './themes/circuitThemes';
 import { CircuitScenery, hasCircuitScenery } from './scene/CircuitScenery';
@@ -79,6 +80,7 @@ export function TrackScene3D({
       densityScale: profile.treeDensity,
       obstacles: buildFootprints(samples, stands, circuit.id, isStreet),
       cameras: buildTracksideCameras(samples, isStreet),
+      ground: createGroundProbe(samples, isStreet),
     });
   }, [samples, circuit, theme, withScenery, stands, profile.treeDensity]);
   const withComposer = profile.postFx !== 'off';

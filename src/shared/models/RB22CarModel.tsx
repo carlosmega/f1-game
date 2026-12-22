@@ -10,6 +10,7 @@ import {
   wheelSpinStep,
   type SteerableFrontWheels,
 } from '../../features/track3d/geometry/frontWheelSteer';
+import { cockpitFit, commitDrivers, createDriverFigures, createDriverFigureTable, seatDriver } from './driverFigure';
 import { drawNumberSheets, isNumberMaterial, NUMBER_SHEETS } from './raceNumbers';
 import { isDecalMaterial, teamCarModel } from './teamCarModels';
 import { createLiveryPaint, createLiveryTable } from './teamLivery';
@@ -115,6 +116,8 @@ export interface RB22CarInstanceProps {
   modelVariant?: 'showroom' | 'hero';
   /** Whose number the car carries (painted liveries only). */
   driver?: DriverDefinition;
+  /** Colour of the camera over the airbox (RB22 bodywork only); the team's accent if not given. */
+  roofCamera?: string;
   /** Showrooms only: air or road speed the wheels turn at (km/h). */
   wheelSpeedKmh?: number;
   /** Live Ackermann front-wheel steering angles (rad) mutated per frame by RacingCars. */
@@ -161,6 +164,7 @@ function RB22PaintedCarModel({
   castShadow = false,
   modelVariant = 'showroom',
   driver,
+  roofCamera,
   wheelSpeedKmh = 0,
   steerAnglesRef,
 }: RB22CarInstanceProps) {
@@ -182,18 +186,19 @@ function RB22PaintedCarModel({
   useEffect(() => {
     const isRedBull = team.id === 'redbull';
     const disposedMats: THREE.Material[] = [];
+    const disposedPrints: THREE.Texture[] = [];
 
     const liveries = isRedBull ? null : createLiveryTable([team], driver ? [driver] : []);
     cloned.updateWorldMatrix(true, true);
     const carFromWorld = cloned.matrixWorld.clone().invert();
 
-    const teamAccentMat = new THREE.MeshPhysicalMaterial({
-      color: team.accentColor,
+    const roofCameraMat = new THREE.MeshPhysicalMaterial({
+      color: roofCamera ?? team.accentColor,
       roughness: 0.16,
       metalness: 0.5,
       clearcoat: 1.0,
     });
-    disposedMats.push(teamAccentMat);
+    disposedMats.push(roofCameraMat);
 
     const ledMat = new THREE.MeshStandardMaterial({
       color: aeroMode === 'X' ? '#38bdf8' : '#ff1e1e',
@@ -233,13 +238,13 @@ function RB22PaintedCarModel({
           disposedMats.push(repainted);
         }
       } else if (matName === 'redbull_color.005') {
-        if (isRedBull && origMat) {
+        if (isRedBull && !roofCamera && origMat) {
           const mat = (origMat as THREE.MeshStandardMaterial).clone();
           applyCrispTextureFiltering(mat, maxAniso);
           obj.material = mat;
           disposedMats.push(mat);
         } else {
-          obj.material = teamAccentMat;
+          obj.material = roofCameraMat;
         }
       } else if (matName === 'redbull_decals.005' || matName === 'redbull_number_3.005') {
         // Keep ALL authentic Red Bull sponsor decals razor-sharp (16x anisotropy, zero polygon z-fighting)
@@ -250,6 +255,13 @@ function RB22PaintedCarModel({
           mat.polygonOffsetFactor = -2;
           mat.polygonOffsetUnits = -2;
           mat.depthWrite = false;
+          if (driver && mat.map && isNumberMaterial(matName)) {
+            const print = drawNumberSheets(mat.map, NUMBER_SHEETS.redbull, [driver]);
+            if (print) {
+              mat.map = print;
+              disposedPrints.push(print);
+            }
+          }
           applyCrispTextureFiltering(mat, maxAniso);
           obj.material = mat;
           disposedMats.push(mat);
@@ -281,8 +293,9 @@ function RB22PaintedCarModel({
       glossRef.current = [];
       liveries?.dispose();
       disposedMats.forEach((m) => m.dispose());
+      disposedPrints.forEach((t) => t.dispose());
     };
-  }, [cloned, team, driver, aeroMode, wetMode, castShadow, maxAniso, invalidate]);
+  }, [cloned, team, driver, roofCamera, aeroMode, wetMode, castShadow, maxAniso, invalidate]);
 
   useFrame(({ clock, scene }) => {
     if (steerAnglesRef) applyCarReflections(glossRef.current, scene.environment, wetMode ? 0.7 : 0);
@@ -317,7 +330,7 @@ function RB22PaintedCarModel({
           anisotropy={maxAniso}
         />
       )}
-      {showDriver && <DriverFigure team={team} castShadow={castShadow} />}
+      {showDriver && <DriverFigure team={team} driver={driver} castShadow={castShadow} />}
     </group>
   );
 }
@@ -376,38 +389,25 @@ function ShowroomWheels({
   return <primitive object={wheels.group} />;
 }
 
-/** Helmet, visor and shoulders placed in the cockpit (the GLBs have no driver). */
-function DriverFigure({ team, castShadow }: { team: TeamDefinition; castShadow: boolean }) {
-  return (
-    <group position={[0, 0.68, 0.08]}>
-      {/* Glossy F1 Driver Helmet */}
-      <mesh scale={[0.92, 0.96, 1.1]} castShadow={castShadow}>
-        <sphereGeometry args={[0.155, 20, 16]} />
-        <meshPhysicalMaterial
-          color={team.accentColor}
-          roughness={0.14}
-          metalness={0.35}
-          clearcoat={1}
-          clearcoatRoughness={0.05}
-        />
-      </mesh>
-      {/* Mirrored Dark Iridescent Visor */}
-      <mesh position={[0, 0.015, 0.075]} scale={[0.94, 0.42, 0.85]}>
-        <sphereGeometry args={[0.145, 16, 12, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.45]} />
-        <meshPhysicalMaterial
-          color="#0b1220"
-          roughness={0.06}
-          metalness={0.92}
-          clearcoat={1}
-        />
-      </mesh>
-      {/* Fireproof Racing Suit Shoulders & HANS Collar */}
-      <mesh position={[0, -0.17, 0.03]} scale={[1.3, 0.7, 0.85]}>
-        <sphereGeometry args={[0.16, 12, 10]} />
-        <meshStandardMaterial color={team.secondaryColor} roughness={0.85} />
-      </mesh>
-    </group>
+/** The driver at the wheel, wearing their own helmet (the GLBs have no driver). */
+function DriverFigure({ team, driver, castShadow }: { team: TeamDefinition; driver?: DriverDefinition; castShadow: boolean }) {
+  const figure = useMemo(() => {
+    const table = createDriverFigureTable([driver ?? { id: '', teamId: team.id }], [team]);
+    const mesh = createDriverFigures(table, 1);
+    mesh.castShadow = castShadow;
+    seatDriver(mesh, 0, new THREE.Matrix4(), table, driver?.id ?? '', cockpitFit(team.id));
+    commitDrivers(mesh, 1);
+    return { mesh, materials: [table.material] };
+  }, [team, driver, castShadow]);
+  useEffect(
+    () => () => {
+      figure.mesh.dispose();
+      figure.materials.forEach((m) => m.dispose());
+    },
+    [figure]
   );
+  useFrame(({ scene }) => applyCarReflections(figure.materials, scene.environment, 0));
+  return <primitive object={figure.mesh} />;
 }
 
 /**
@@ -506,7 +506,7 @@ function TeamCarModel({
           anisotropy={maxAniso}
         />
       )}
-      {showDriver && <DriverFigure team={team} castShadow={castShadow} />}
+      {showDriver && <DriverFigure team={team} driver={driver} castShadow={castShadow} />}
     </group>
   );
 }

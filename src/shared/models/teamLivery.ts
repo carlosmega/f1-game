@@ -71,7 +71,10 @@ const NUM_H = 96;
 const NAME_ROWS = MAX_TEAMS / 2;
 const NUM_COLS = ATLAS_W / NUM_W;
 const NUM_ROWS = 3;
-const ATLAS_H = NAME_ROWS * NAME_H + NUM_ROWS * NUM_H;
+const NUMBERS_H = NAME_ROWS * NAME_H + NUM_ROWS * NUM_H;
+/** The championship's own lettering, carried by every car. */
+const SERIES = ['APEX 26', 'PIRELLI'];
+const ATLAS_H = NUMBERS_H + NAME_H;
 export const MAX_NUMBERS = NUM_COLS * NUM_ROWS;
 
 function drawAtlas(names: string[], numbers: Array<number | null>): THREE.CanvasTexture {
@@ -93,6 +96,7 @@ function drawAtlas(names: string[], numbers: Array<number | null>): THREE.Canvas
     if (n === null) return;
     put(String(n), ((i % NUM_COLS) + 0.5) * NUM_W, NAME_ROWS * NAME_H + (Math.floor(i / NUM_COLS) + 0.54) * NUM_H, 82, NUM_W - 14);
   });
+  SERIES.forEach((name, i) => put(name, (i + 0.5) * NAME_W, NUMBERS_H + 0.54 * NAME_H, 50, NAME_W - 28));
   const tex = new THREE.CanvasTexture(canvas);
   tex.anisotropy = 8;
   return tex;
@@ -143,6 +147,12 @@ export function createLiveryTable(teams: ReadonlyArray<LiveryTeam>, drivers: Rea
     driverIndex: (id) => driverIdx.get(id) ?? -1,
     dispose: () => atlas.dispose(),
   };
+}
+
+/** Colour of the roof camera, as the rules have it: black on a team's first car, yellow on its second. */
+export function roofCameraColor(driverId: string, drivers: ReadonlyArray<Pick<DriverDefinition, 'id' | 'teamId'>>): string {
+  const teamId = drivers.find((d) => d.id === driverId)?.teamId;
+  return drivers.find((d) => d.teamId === teamId)?.id === driverId ? '#16181c' : '#dcf01e';
 }
 
 /** Per-instance attribute on instanced paint meshes: (team index, driver index). */
@@ -266,6 +276,21 @@ export function createLiveryPaint(
               paint = mix(paint, letter, g);
             }
           }
+          vec2 nameSize = vec2(${NAME_W.toFixed(1)}, ${NAME_H.toFixed(1)});
+          vec2 nameCell = vec2(mod(vLivery.x, 2.0), floor(vLivery.x / 2.0));
+          vec2 seriesCell = vec2(0.0, ${(NUMBERS_H / NAME_H).toFixed(4)});
+          // Team name along the cockpit side; the series' name on the nose, ahead of the number.
+          if (p.z > 0.95 && p.z < 1.75 && abs(n.x) > 0.45) {
+            float g = livGlyph(vec2((p.z - 1.34) * side / 0.46 + 0.5, (p.y - 0.568 + 0.08 * (p.z - 1.34)) / 0.058), nameCell, nameSize);
+            paint = mix(paint, letter, g);
+          }
+          if (p.z > 2.1 && p.z < 2.5 && n.y > 0.35) {
+            float g = livGlyph(vec2(p.x / 0.17 + 0.5, (2.25 - p.z) / 0.045), seriesCell, nameSize);
+            paint = mix(paint, letter, g);
+          }
+          // Shut lines between body panels.
+          float seam = min(min(abs(p.z - 1.78), abs(p.z - 0.98)), min(abs(p.z + 0.42 + 0.25 * (p.y - 0.5)), abs(p.z + 1.3 - 0.3 * (p.y - 0.5))));
+          paint *= 1.0 - 0.75 * livEdge(0.0016 - seam) * step(-1.9, p.z);
           if (vStyleB.y > 0.0) paint = mix(paint, vAccent, livEdge(p.z - (2.94 - vStyleB.y)) * step(ax, 0.3));
 
           // Wing endplates.
@@ -274,6 +299,14 @@ export function createLiveryPaint(
             vec3 trim = vStyleB.z > 1.5 ? vSecond : vAccent;
             float low = p.z < 0.0 ? 0.74 : 0.24;
             paint = mix(plate, trim, livEdge(low - p.y));
+            // Lettering on the outer faces: the team behind, the tyre maker in front.
+            if (n.x * p.x > 0.0 && abs(n.x) > 0.5) {
+              float g = p.z < 0.0
+                ? livGlyph(vec2((p.z + 2.19) * side / 0.4 + 0.5, (p.y - 0.8) / 0.05), nameCell, nameSize)
+                : livGlyph(vec2((p.z - 2.3) * side / 0.36 + 0.5, (p.y - 0.255) / 0.045), seriesCell + vec2(1.0, 0.0), nameSize);
+              float dark = step(0.42, dot(plate, vec3(0.3, 0.59, 0.11)));
+              paint = mix(paint, mix(vec3(0.94), vec3(0.02), dark), g);
+            }
           }
           // Halo hoop in bare carbon.
           float halo = step(0.04, p.z) * step(p.z, 1.2) * livEdge(p.y - 0.77);
@@ -282,6 +315,6 @@ export function createLiveryPaint(
         }`
       );
   };
-  mat.customProgramCacheKey = () => (slot ? 'livery-single-v1' : 'livery-instanced-v1');
+  mat.customProgramCacheKey = () => (slot ? 'livery-single-v2' : 'livery-instanced-v2');
   return mat;
 }

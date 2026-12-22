@@ -62,6 +62,42 @@ const SPARK_INHERIT = 0.7;
 /** Smoke is light and is stopped by the air almost at once. */
 const SMOKE_INHERIT = 0.25;
 
+let smokeTexture: THREE.CanvasTexture | null = null;
+/** One soft, slightly lumpy puff: overlapping blobs that fade to nothing at the edge. */
+function getSmokeTexture(): THREE.CanvasTexture {
+  if (smokeTexture) return smokeTexture;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  for (let i = 0; i < 11; i++) {
+    const angle = i * 2.4;
+    const off = i === 0 ? 0 : size * (0.1 + (i % 3) * 0.055);
+    const r = i === 0 ? size * 0.44 : size * (0.16 + (i % 4) * 0.025);
+    const x = size / 2 + Math.cos(angle) * off;
+    const y = size / 2 + Math.sin(angle) * off;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(255,255,255,${i === 0 ? 0.5 : 0.24})`);
+    g.addColorStop(0.5, `rgba(255,255,255,${i === 0 ? 0.22 : 0.1})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  smokeTexture = new THREE.CanvasTexture(canvas);
+  smokeTexture.colorSpace = THREE.SRGBColorSpace;
+  return smokeTexture;
+}
+
+/** Per-puff opacity: the instance colour has no alpha of its own. */
+function addInstanceFade(shader: THREE.WebGLProgramParametersWithUniforms): void {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float aFade;\nvarying float vFade;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = aFade;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vFade;')
+    .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vFade;');
+}
+
 function makePool(size: number): Particle[] {
   return Array.from({ length: size }, () => ({
     active: false,
@@ -160,7 +196,7 @@ export function IncidentEffects({
       const pool = smokeRef.current;
       const sideX = -backZ;
       const sideZ = backX;
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 7; i++) {
         const p = pool[smokeCursor.current % MAX_SMOKE];
         smokeCursor.current++;
         const driftSpd = 2.6 + nextRand() * 3.2;
@@ -181,8 +217,11 @@ export function IncidentEffects({
 
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const colorTmp = useMemo(() => new THREE.Color(), []);
+  const smokeMap = useMemo(() => getSmokeTexture(), []);
+  const roll = useMemo(() => new THREE.Quaternion(), []);
+  const zAxis = useMemo(() => new THREE.Vector3(0, 0, 1), []);
 
-  useFrame((_, delta) => {
+  useFrame(({ camera }, delta) => {
     const dt = Math.min(0.05, delta);
 
     const sparkMesh = sparkMeshRef.current;
@@ -222,6 +261,7 @@ export function IncidentEffects({
     const smokeMesh = smokeMeshRef.current;
     if (smokeMesh) {
       const pool = smokeRef.current;
+      const fadeAttr = smokeMesh.geometry.getAttribute('aFade') as THREE.InstancedBufferAttribute;
       let count = 0;
       for (let i = 0; i < MAX_SMOKE; i++) {
         const p = pool[i];
@@ -237,13 +277,15 @@ export function IncidentEffects({
         p.y += p.vy * dt;
         p.z += p.vz * dt;
         const t = p.age / p.life;
-        const scale = p.size * (0.65 + t * 2.1) * (1 - t * 0.35);
+        const scale = p.size * (1.7 + t * 4.4);
         dummy.position.set(p.x, p.y, p.z);
-        dummy.rotation.set(t * 1.5, t * 2.1, 0);
-        dummy.scale.set(scale, scale * 0.78, scale);
+        // Always faces the camera, each puff turned its own way and rolling slowly.
+        dummy.quaternion.copy(camera.quaternion).multiply(roll.setFromAxisAngle(zAxis, i * 1.9 + t * 0.7));
+        dummy.scale.set(scale, scale, 1);
         dummy.updateMatrix();
         smokeMesh.setMatrixAt(count, dummy.matrix);
-        const shade = 0.88 - t * 0.36;
+        fadeAttr.setX(count, Math.min(1, t * 9) * (1 - t) ** 1.3);
+        const shade = 0.86 - t * 0.2;
         colorTmp.setRGB(shade, shade, shade);
         smokeMesh.setColorAt(count, colorTmp);
         count++;
@@ -252,6 +294,7 @@ export function IncidentEffects({
       smokeMesh.visible = count > 0;
       if (count > 0) {
         smokeMesh.instanceMatrix.needsUpdate = true;
+        fadeAttr.needsUpdate = true;
         if (smokeMesh.instanceColor) smokeMesh.instanceColor.needsUpdate = true;
       }
     }
@@ -274,14 +317,16 @@ export function IncidentEffects({
         frustumCulled={false}
         visible={false}
       >
-        <dodecahedronGeometry args={[1, 0]} />
-        <meshStandardMaterial
+        <planeGeometry args={[1, 1]}>
+          <instancedBufferAttribute attach="attributes-aFade" args={[new Float32Array(MAX_SMOKE), 1]} />
+        </planeGeometry>
+        <meshBasicMaterial
+          map={smokeMap}
           color="#e2e8f0"
-          roughness={0.96}
-          metalness={0}
           transparent
-          opacity={0.46}
+          opacity={0.9}
           depthWrite={false}
+          onBeforeCompile={addInstanceFade}
         />
       </instancedMesh>
     </group>

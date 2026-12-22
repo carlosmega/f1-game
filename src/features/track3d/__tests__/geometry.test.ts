@@ -8,7 +8,6 @@ import {
   buildApexRacingGrooveGeometry,
   buildDynamicBandGeometry,
   buildDynamicRacingLineGeometry,
-  buildOrganicEmbankmentGeometry,
   buildTrackStripGeometry,
 } from '../geometry/trackGeometry';
 import {
@@ -122,16 +121,15 @@ describe.each(CIRCUITS.map((c) => [c.id, c] as const))('track geometry: %s', (_i
     expect(clampLateralOffset(s, 0)).toBe(0);
   });
 
-  it('builds finite track, kerb, groove, racing line, band, embankment and wall meshes with colors', () => {
-    assertFiniteGeometry(buildTrackStripGeometry(samples, -5, 5, 0, 0, 12, 2, false, true, true), true);
+  it('builds finite track, kerb, groove, racing line, band and wall meshes with colors', () => {
+    assertFiniteGeometry(buildTrackStripGeometry(samples, -5, 5, 0, 0, 12, 2, true, true), true);
     assertFiniteGeometry(build3DBeveledKerbGeometry(samples, 1, 5, 6.2, 4), true);
-    assertFiniteGeometry(buildApexRacingGrooveGeometry(samples, 1.6, 3.65, 0.01, 10));
-    assertFiniteGeometry(buildDynamicRacingLineGeometry(samples, 0.66, 0.096, 9.0), true);
+    assertFiniteGeometry(buildApexRacingGrooveGeometry(samples, 5, 1.6, 3.65, 0.01, 10));
+    assertFiniteGeometry(buildDynamicRacingLineGeometry(samples, 5, 0.66, 0.096, 9.0), true);
     assertFiniteGeometry(
       buildDynamicBandGeometry(samples, 1, () => 6.1, (s) => s.wallOffR, 0.04, 0.02, 10, 5),
       true
     );
-    assertFiniteGeometry(buildOrganicEmbankmentGeometry(samples, -1, circuit.id === 'monaco'), true);
     assertFiniteGeometry(build3DProfiledWallGeometry(samples, 1, 0, 1.2, 0.4, 4), true);
   });
 });

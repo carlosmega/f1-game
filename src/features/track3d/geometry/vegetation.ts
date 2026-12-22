@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ForestSpec, TreeSpecies } from '../themes/circuitThemes';
+import type { GroundProbe } from './terrain';
 import type { HighResTrackSample } from './trackSamples';
 
 /** Small, fast, seedable PRNG (mulberry32): the same circuit always grows the same forest. */
@@ -90,9 +91,9 @@ const SHAPES: Record<TreeSpecies, SpeciesShape> = {
     card: 1.25,
     cells: ['leafA', 'leafB'],
     blobs: [
-      { c: [0, 0.75, 0], r: [1.1, 0.8, 1.1], cards: 12 },
-      { c: [1.1, 0.55, 0.4], r: [0.8, 0.6, 0.8], cards: 7 },
-      { c: [-0.9, 0.5, -0.5], r: [0.8, 0.55, 0.8], cards: 7 },
+      { c: [0, 0.75, 0], r: [1.1, 0.8, 1.1], cards: 20 },
+      { c: [1.1, 0.55, 0.4], r: [0.8, 0.6, 0.8], cards: 11 },
+      { c: [-0.9, 0.5, -0.5], r: [0.8, 0.55, 0.8], cards: 11 },
     ],
   },
 };
@@ -284,6 +285,7 @@ export function buildForestLayout(
     cameras = [],
     margin = 230,
     groundY = -0.34,
+    ground,
   }: {
     seed: number;
     densityScale?: number;
@@ -291,6 +293,8 @@ export function buildForestLayout(
     cameras?: ReadonlyArray<{ x: number; z: number }>;
     margin?: number;
     groundY?: number;
+    /** Terrain the trees stand on; without it, an estimate from the nearest stretch of track. */
+    ground?: GroundProbe;
   }
 ): ForestLayout {
   let minX = Infinity;
@@ -392,7 +396,7 @@ export function buildForestLayout(
       trees.push({
         species,
         x,
-        y: near ? groundAt(near.s, d, Math.max(near.s.wallOffL, near.s.wallOffR)) : groundY - 0.25,
+        y: ground ? ground(x, z).y - 0.2 : near ? groundAt(near.s, d, Math.max(near.s.wallOffL, near.s.wallOffR)) : groundY - 0.25,
         z,
         scale,
         rotY: rnd() * Math.PI * 2,
@@ -416,7 +420,7 @@ export function buildForestLayout(
       trees.push({
         species: 'shrub',
         x,
-        y: groundAt(s, Math.abs(off), Math.abs(off) - 2) - 0.1,
+        y: ground ? ground(x, z).y - 0.12 : groundAt(s, Math.abs(off), Math.abs(off) - 2) - 0.1,
         z,
         scale: 0.75 + rnd() * 0.7,
         rotY: rnd() * Math.PI * 2,

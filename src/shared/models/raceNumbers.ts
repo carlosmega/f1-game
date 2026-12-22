@@ -11,7 +11,7 @@ type NumberedDriver = Pick<DriverDefinition, 'id' | 'name' | 'number'>;
 type Box = readonly [number, number, number, number];
 
 interface Lettering {
-  text: 'number' | 'first' | 'last';
+  text: 'number' | 'first' | 'last' | 'full';
   /** Area wiped before printing. */
   wipe: Box;
   /** Area the new text fills. */
@@ -21,6 +21,8 @@ interface Lettering {
   color: string;
   /** Outlined digits: width of the line, as a share of the text's height. */
   outline?: number;
+  /** Colour of a contour around the text. */
+  contour?: string;
   /** Paint left behind the text, instead of bare bodywork. */
   ground?: string;
   upper?: boolean;
@@ -39,6 +41,15 @@ const WHITE = '#dfe3e0';
 const INK = '#0f1411';
 
 export const NUMBER_SHEETS: Readonly<Record<string, NumberSheet>> = {
+  redbull: {
+    number: 3,
+    name: 'Verstappen',
+    letterings: [
+      { text: 'last', wipe: [0.1, 0.07, 0.8, 0.12], box: [0.14, 0.095, 0.72, 0.072], align: 'center', font: ROUND, color: '#b9bcbf', upper: true },
+      { text: 'full', wipe: [0.1, 0.23, 0.8, 0.13], box: [0.13, 0.262, 0.74, 0.075], align: 'center', font: ROUND, color: '#e6e4e4', upper: true },
+      { text: 'number', wipe: [0.3, 0.5, 0.4, 0.46], box: [0.31, 0.56, 0.38, 0.34], align: 'center', font: SLANTED, color: '#dd2027', contour: '#eceaec' },
+    ],
+  },
   ferrari: {
     number: 44,
     name: 'Hamilton',
@@ -74,6 +85,7 @@ export function carriesOwnPrint(sheet: NumberSheet, driver: NumberedDriver): boo
 /** What to print in place of one of the sheet's texts. */
 export function letteringText(kind: Lettering['text'], driver: NumberedDriver): string {
   if (kind === 'number') return String(driver.number);
+  if (kind === 'full') return driver.name.trim();
   const words = driver.name.trim().split(/\s+/);
   if (kind === 'first') return words.length > 1 ? words[0] : '';
   return words.length > 1 ? words.slice(1).join(' ') : words[0];
@@ -89,7 +101,7 @@ function printText(ctx: CanvasRenderingContext2D, l: Lettering, text: string, w:
   const cap = ctx.measureText(l.text === 'number' ? text : 'H').actualBoundingBoxAscent || 72;
   const left = m.actualBoundingBoxLeft || 0;
   const width = Math.max(1, left + (m.actualBoundingBoxRight || m.width));
-  const line = (l.outline ?? 0) * cap;
+  const line = (l.outline ?? (l.contour ? 0.16 : 0)) * cap;
   const scale = Math.min(bh / (cap + line), bw / (width + line));
   ctx.save();
   const spare = bw - (width + line) * scale;
@@ -102,6 +114,12 @@ function printText(ctx: CanvasRenderingContext2D, l: Lettering, text: string, w:
     ctx.strokeStyle = l.color;
     ctx.strokeText(text, 0, 0);
   } else {
+    if (l.contour) {
+      ctx.lineWidth = line;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = l.contour;
+      ctx.strokeText(text, 0, 0);
+    }
     ctx.fillStyle = l.color;
     ctx.fillText(text, 0, 0);
   }

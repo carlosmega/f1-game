@@ -219,15 +219,15 @@ export function createAsphaltMaterial({
           float jx = abs(mod(across + uHalfWidth + laneW * 0.5, laneW) - laneW * 0.5);
           float wob = (sfNoise(vec2(along * 0.6, lane)) - 0.5) * 0.05;
           float inner = step(0.8, uHalfWidth - abs(across));
-          tar *= 1.0 - 0.42 * inner * fade * (1.0 - smoothstep(0.018, 0.018 + w * 1.5, abs(jx + wob)));
+          tar *= 1.0 - 0.26 * inner * fade * (1.0 - smoothstep(0.018, 0.018 + w * 1.5, abs(jx + wob)));
           float jz = abs(fract(along / 74.0 + lane * 0.37) - 0.5) * 74.0;
-          tar *= 1.0 - 0.3 * fade * (1.0 - smoothstep(0.03, 0.03 + fwidth(along) * 1.5, 37.0 - jz));
+          tar *= 1.0 - 0.1 * fade * (1.0 - smoothstep(0.03, 0.03 + fwidth(along) * 1.5, 37.0 - jz));
 
           // A few resurfaced patches: newer, darker and smoother.
           vec2 cell = vec2(lane, floor(along / 19.0));
           float patchOn = step(0.92, sfHash(cell + 3.7));
           vec2 inCell = vec2(fract((across + uHalfWidth) / laneW), fract(along / 19.0));
-          float box = step(0.1, inCell.x) * step(inCell.x, 0.9) * step(0.12, inCell.y) * step(inCell.y, 0.78);
+          float box = smoothstep(0.06, 0.16, inCell.x) * smoothstep(0.94, 0.84, inCell.x) * smoothstep(0.06, 0.2, inCell.y) * smoothstep(0.86, 0.7, inCell.y);
           sfWear = patchOn * box;
           tar *= 1.0 - 0.11 * sfWear;
 
@@ -257,7 +257,7 @@ export function createAsphaltMaterial({
         '#include <lights_physical_fragment>\nfloat sfSheen = mix(0.35, 1.0, smoothstep(0.1, 0.6, uWet));\nmaterial.specularColor *= sfSheen;\nmaterial.specularColorBlended *= sfSheen;\nmaterial.specularF90 *= sfSheen;'
       );
   };
-  mat.customProgramCacheKey = () => 'asphalt-v5';
+  mat.customProgramCacheKey = () => 'asphalt-v6';
   return mat;
 }
 

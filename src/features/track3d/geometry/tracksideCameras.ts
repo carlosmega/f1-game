@@ -37,7 +37,7 @@ const MAX_EXTRA_HEIGHT = 14;
 const SIGHT_CLEARANCE = 0.9;
 const BARRIER_TOP = 1.3;
 
-/** Height of the grass bank `d` metres outside a barrier (see `buildOrganicEmbankmentGeometry`). */
+/** Rough height of the ground `d` metres outside a barrier, on the high side (`terrain.ts` has the real one). */
 function bankHeight(roadY: number, d: number): number {
   if (d < 9) return roadY * (1 - (0.3 * d) / 9) + 0.8;
   if (d < 24) return roadY * (0.7 - (0.46 * (d - 9)) / 15) + 0.8;

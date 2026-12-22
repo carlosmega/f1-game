@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { type HighResTrackSample, clampLateralOffset } from './trackSamples';
 
+/** Quads across the road. The rubbered groove and the racing line share these very vertices. */
+const ROAD_COLUMNS = 8;
+
 /**
  * Builds a non-overlapping, zero-fold banked track surface strip with upward (+Y) winding & true arc-length UVs.
  */
@@ -12,7 +15,6 @@ export function buildTrackStripGeometry(
   yB: number,
   metersPerTileV: number,
   uTilesAcross = 1,
-  onlyOnCorners = false,
   applyBanking = true,
   applyBrakingTint = false
 ): THREE.BufferGeometry {
@@ -22,9 +24,9 @@ export function buildTrackStripGeometry(
   const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-  // When vertex coloring is active on the main asphalt strip, use 3 columns (edge -> crown -> edge)
-  // to bake subtle PhobosLab-style edge ambient occlusion along both kerbs + braking-zone rubber darkening.
-  const cols = applyBrakingTint ? 3 : 2;
+  // The asphalt has several columns: they carry the edge occlusion and the braking-zone darkening,
+  // and keep each quad close to flat where the banking changes (two 5 m wide halves bent by 3 cm).
+  const cols = applyBrakingTint ? ROAD_COLUMNS + 1 : 2;
 
   const totalLoopDist =
     n > 1
@@ -47,26 +49,16 @@ export function buildTrackStripGeometry(
     const bankYB = -effB * bankSin;
 
     if (applyBrakingTint) {
-      const effM = (effA + effB) * 0.5;
-      const yM = (yA + yB) * 0.5;
-      const bankYM = -effM * bankSin;
-      positions.push(
-        s.x + s.rx * effA,
-        s.y + yA + bankYA,
-        s.z + s.rz * effA,
-        s.x + s.rx * effM,
-        s.y + yM + bankYM,
-        s.z + s.rz * effM,
-        s.x + s.rx * effB,
-        s.y + yB + bankYB,
-        s.z + s.rz * effB
-      );
-      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-      uvs.push(0, v, uTilesAcross * 0.5, v, uTilesAcross, v);
       const brakeShade = 1.0 - s.brakingWeight * 0.1;
-      const edgeAO = 0.91 * brakeShade;
-      const crownAO = 1.0 * brakeShade;
-      colors.push(edgeAO, edgeAO, edgeAO, crownAO, crownAO, crownAO, edgeAO, edgeAO, edgeAO);
+      for (let c = 0; c < cols; c++) {
+        const t = c / (cols - 1);
+        const off = effA + (effB - effA) * t;
+        positions.push(s.x + s.rx * off, s.y + yA + (yB - yA) * t - off * bankSin, s.z + s.rz * off);
+        normals.push(0, 1, 0);
+        uvs.push(uTilesAcross * t, v);
+        const shade = (1.0 - 0.09 * Math.abs(t * 2 - 1)) * brakeShade;
+        colors.push(shade, shade, shade);
+      }
     } else {
       positions.push(
         s.x + s.rx * effA,
@@ -81,19 +73,12 @@ export function buildTrackStripGeometry(
     }
 
     if (i < n) {
-      const next = samples[(i + 1) % n];
-      const include =
-        !onlyOnCorners ||
-        Math.abs(s.signedCurvature) > 0.0034 ||
-        Math.abs(next.signedCurvature) > 0.0034;
-      if (include) {
-        for (let c = 0; c < cols - 1; c++) {
-          const a = i * cols + c;
-          const b = a + 1;
-          const d = (i + 1) * cols + c;
-          const e = d + 1;
-          indices.push(a, b, d, b, e, d);
-        }
+      for (let c = 0; c < cols - 1; c++) {
+        const a = i * cols + c;
+        const b = a + 1;
+        const d = (i + 1) * cols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
       }
     }
   }
@@ -230,9 +215,10 @@ export function build3DBeveledKerbGeometry(
     const ordered = sideSign > 0 ? profile : [...profile].reverse();
     for (let c = 0; c < cols; c++) {
       const [mag, pyFull, pu, aoFull] = ordered[c];
-      const eff = clampLateralOffset(s, sideSign * mag);
-      // Smoothly ramp kerb crown height & seam AO up from flush asphalt -> full 3D bevel -> flush taper
-      const py = 0.074 + (pyFull - 0.074) * kw;
+      // The kerb grows out of the road's edge and tapers back into it: no square-cut ends.
+      const taper = Math.min(1, kw / 0.35);
+      const eff = clampLateralOffset(s, sideSign * (innerMag + (mag - innerMag) * taper * (2 - taper)));
+      const py = 0.086 + (pyFull - 0.086) * kw;
       const ao = 0.94 + (aoFull - 0.94) * kw;
       positions.push(
         s.x + s.rx * eff,
@@ -268,60 +254,76 @@ export function build3DBeveledKerbGeometry(
 }
 
 /**
- * Builds an authentic Outside -> Inside Apex -> Outside Exit rubberized F1 racing groove
- * aligned 1:1 with the precomputed C3 `racingLineLane` that the 20 cars follow.
+ * A band painted on the asphalt. It reuses the road's own vertices, lifted a few millimetres, and
+ * only slides its texture sideways: a separate, narrower strip bends differently wherever the
+ * banking changes, sinks under the road and comes out cut into triangles.
  */
-export function buildApexRacingGrooveGeometry(
+function buildRoadDecal(
   samples: HighResTrackSample[],
+  roadHalf: number,
   halfWidth: number,
-  maxShift: number,
   yOff: number,
-  metersPerTileV: number
+  metersPerTileV: number,
+  centerOf: (s: HighResTrackSample) => number,
+  colorOf?: (s: HighResTrackSample) => THREE.Color
 ): THREE.BufferGeometry {
   const n = samples.length;
+  const cols = ROAD_COLUMNS + 1;
   const positions: number[] = [];
   const uvs: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
-
-  const totalLoopDist =
-    n > 1
-      ? samples[n - 1].arcDist +
-        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
-      : 1;
+  const lapLen =
+    samples[n - 1].arcDist + Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z);
 
   for (let i = 0; i <= n; i++) {
-    const idx = i % n;
-    const s = samples[idx];
-    const dist = i === n ? totalLoopDist : s.arcDist;
-    const v = dist / metersPerTileV;
-
-    const center = Math.max(-maxShift, Math.min(maxShift, s.racingLineLane));
-    const effA = clampLateralOffset(s, center - halfWidth);
-    const effB = clampLateralOffset(s, center + halfWidth);
+    const s = samples[i % n];
+    const v = (i === n ? lapLen : s.arcDist) / metersPerTileV;
+    const effB = clampLateralOffset(s, roadHalf);
+    const effA = Math.min(clampLateralOffset(s, -roadHalf), effB - 0.04);
+    const center = centerOf(s);
     const bankSin = Math.sin(s.bankAngle);
-
-    positions.push(
-      s.x + s.rx * effA,
-      s.y + yOff - effA * bankSin,
-      s.z + s.rz * effA,
-      s.x + s.rx * effB,
-      s.y + yOff - effB * bankSin,
-      s.z + s.rz * effB
-    );
-    uvs.push(0, v, 1, v);
-
-    if (i < n) {
-      const base = i * 2;
-      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    const col = colorOf?.(s);
+    for (let c = 0; c < cols; c++) {
+      const off = effA + ((effB - effA) * c) / ROAD_COLUMNS;
+      positions.push(s.x + s.rx * off, s.y + yOff - off * bankSin, s.z + s.rz * off);
+      uvs.push((off - center + halfWidth) / (2 * halfWidth), v);
+      if (col) colors.push(col.r, col.g, col.b);
+    }
+    if (i === n) break;
+    const next = centerOf(samples[(i + 1) % n]);
+    const from = Math.min(center, next) - halfWidth;
+    const to = Math.max(center, next) + halfWidth;
+    for (let c = 0; c < ROAD_COLUMNS; c++) {
+      const left = -roadHalf + (2 * roadHalf * c) / ROAD_COLUMNS;
+      if (left > to || left + (2 * roadHalf) / ROAD_COLUMNS < from) continue;
+      const a = i * cols + c;
+      const d = a + cols;
+      indices.push(a, a + 1, d, a + 1, d + 1, d);
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (colorOf) geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
+}
+
+/** Rubber laid down along the racing line that the cars follow. */
+export function buildApexRacingGrooveGeometry(
+  samples: HighResTrackSample[],
+  roadHalf: number,
+  halfWidth: number,
+  maxShift: number,
+  yOff: number,
+  metersPerTileV: number
+): THREE.BufferGeometry {
+  return buildRoadDecal(samples, roadHalf, halfWidth, yOff, metersPerTileV, (s) =>
+    Math.max(-maxShift, Math.min(maxShift, s.racingLineLane))
+  );
 }
 
 const RACING_LINE_RED = new THREE.Color('#ff2b2b');
@@ -340,181 +342,24 @@ export function sampleRacingLineColor(signal: number, out = new THREE.Color()): 
   return out.copy(RACING_LINE_YELLOW).lerp(RACING_LINE_GREEN, t);
 }
 
-/**
- * Builds the color-coded 3D F1 Dynamic Racing Line ribbon (Green: full throttle, Yellow: turn-in/apex,
- * Red: heavy braking) lying flush on the banked track surface 1:1 with `racingLineLane`.
- */
+/** Driving aid along the ideal line: green on the throttle, yellow at the apex, red on the brakes. */
 export function buildDynamicRacingLineGeometry(
   samples: HighResTrackSample[],
+  roadHalf: number,
   halfWidth: number,
   yOff: number,
   metersPerTileV: number
 ): THREE.BufferGeometry {
-  const n = samples.length;
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
   const col = new THREE.Color();
-
-  // Measure true cumulative distance along the racing line so chevrons never stretch in wide outside sweeps
-  let accumDist = 0;
-  for (let i = 0; i <= n; i++) {
-    const idx = i % n;
-    const s = samples[idx];
-    if (i > 0) {
-      const prev = samples[(i - 1) % n];
-      const px = prev.x + prev.rx * prev.racingLineLane;
-      const pz = prev.z + prev.rz * prev.racingLineLane;
-      const cx = s.x + s.rx * s.racingLineLane;
-      const cz = s.z + s.rz * s.racingLineLane;
-      accumDist += Math.hypot(cx - px, cz - pz);
-    }
-    const v = accumDist / metersPerTileV;
-
-    const center = s.racingLineLane;
-    const effA = clampLateralOffset(s, center - halfWidth);
-    const effB = clampLateralOffset(s, center + halfWidth);
-    const bankSin = Math.sin(s.bankAngle);
-
-    positions.push(
-      s.x + s.rx * effA,
-      s.y + yOff - effA * bankSin,
-      s.z + s.rz * effA,
-      s.x + s.rx * effB,
-      s.y + yOff - effB * bankSin,
-      s.z + s.rz * effB
-    );
-    uvs.push(0, v, 1, v);
-
-    sampleRacingLineColor(s.racingLineSignal, col);
-    colors.push(col.r, col.g, col.b, col.r, col.g, col.b);
-
-    if (i < n) {
-      const base = i * 2;
-      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a continuous 4-ring sculpted organic hillside terrain mesh textured with real Poly Haven grass
- * + natural vertex-color AO shading and gentle multi-octave undulations so elevated tracks blend naturally,
- * with a non-adjacent track-clearance guard so embankments NEVER clip onto nearby hairpin/chicane asphalt!
- */
-export function buildOrganicEmbankmentGeometry(
-  samples: HighResTrackSample[],
-  sideSign: -1 | 1,
-  isStreet: boolean,
-  groundY = -0.34
-): THREE.BufferGeometry {
-  const n = samples.length;
-  const cols = 4;
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  const totalLoopDist =
-    n > 1
-      ? samples[n - 1].arcDist +
-        Math.hypot(samples[0].x - samples[n - 1].x, samples[0].z - samples[n - 1].z)
-      : 1;
-
-  const minClearSq = 13.5 * 13.5;
-
-  // Natural ambient occlusion & sunlit hillside tinting (multiplies with Poly Haven grass texture)
-  const colWallAO = new THREE.Color(isStreet ? '#8c9096' : '#c4c4c4');
-  const colMidHill = new THREE.Color(isStreet ? '#b8b2a6' : '#f2f2f2');
-  const colMeadow = new THREE.Color(isStreet ? '#9e9c96' : '#ffffff');
-  const tmpCol = new THREE.Color();
-
-  for (let i = 0; i <= n; i++) {
-    const idx = i % n;
-    const s = samples[idx];
-    const dist = i === n ? totalLoopDist : s.arcDist;
-    const v = dist / 18.0;
-    const wallMag = sideSign > 0 ? s.wallOffR : s.wallOffL;
-    const effEdge = clampLateralOffset(s, wallMag * sideSign);
-    const isTightInner =
-      Math.abs(s.signedCurvature) > 0.0092 && Math.sign(s.signedCurvature) === sideSign;
-
-    const spanScale = isTightInner ? 0.38 : isStreet ? 0.6 : 1.0;
-    const d1 = 9.0 * spanScale;
-    const d2 = 24.0 * spanScale;
-    const d3 = 48.0 * spanScale;
-
-    const topY = s.y - 0.04 - effEdge * Math.sin(s.bankAngle);
-    const hillUndulation =
-      (isStreet ? 0.45 : 1.65) *
-      (0.5 * Math.sin(dist * 0.032 + sideSign) + 0.35 * Math.cos(dist * 0.068));
-
-    const y1 = Math.max(groundY + 0.05, topY * 0.7 + groundY * 0.3 + hillUndulation * 0.55);
-    const y2 = Math.max(groundY + 0.02, topY * 0.24 + groundY * 0.76 + hillUndulation * 0.3);
-
-    const ringSpecs: Array<{ off: number; y: number; u: number; col: THREE.Color; isInnerEdge: boolean }> = [
-      { off: effEdge, y: topY, u: 0, col: colWallAO, isInnerEdge: true },
-      { off: effEdge + sideSign * d1, y: y1, u: d1 / 14, col: colMidHill, isInnerEdge: false },
-      { off: effEdge + sideSign * d2, y: y2, u: d2 / 14, col: colMidHill, isInnerEdge: false },
-      { off: effEdge + sideSign * d3, y: groundY, u: d3 / 14, col: colMeadow, isInnerEdge: false },
-    ];
-
-    const ordered = sideSign > 0 ? ringSpecs : [...ringSpecs].reverse();
-    for (let c = 0; c < cols; c++) {
-      const r = ordered[c];
-      const vx = s.x + s.rx * r.off;
-      const vz = s.z + s.rz * r.off;
-      let vy = r.y;
-
-      // Guard outer embankment rings so they NEVER rise above any non-adjacent hairpin/chicane asphalt
-      if (!r.isInnerEdge) {
-        for (let j = 0; j < n; j += 4) {
-          const wrapDiff = Math.min(Math.abs(j - idx), n - Math.abs(j - idx));
-          if (wrapDiff < 22) continue;
-          const other = samples[j];
-          const dx = vx - other.x;
-          const dz = vz - other.z;
-          if (dx * dx + dz * dz < minClearSq) {
-            vy = Math.min(vy, other.y - 0.38);
-          }
-        }
-      }
-
-      positions.push(vx, vy, vz);
-      uvs.push(r.u, v);
-      // Subtle organic patchiness across the hillside
-      // (not on the outer ring, which must match the plain it meets).
-      const patch = r.col === colMeadow ? 1 : 0.94 + 0.08 * Math.sin(dist * 0.07 + c * 1.9);
-      tmpCol.copy(r.col).multiplyScalar(patch);
-      colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
-    }
-
-    if (i < n) {
-      for (let c = 0; c < cols - 1; c++) {
-        const a = i * cols + c;
-        const b = a + 1;
-        const d = (i + 1) * cols + c;
-        const e = d + 1;
-        indices.push(a, b, d, b, e, d);
-      }
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+  return buildRoadDecal(
+    samples,
+    roadHalf,
+    halfWidth,
+    yOff,
+    metersPerTileV,
+    (s) => s.racingLineLane,
+    (s) => sampleRacingLineColor(s.racingLineSignal, col)
+  );
 }
 
 export interface BarrierOptions {

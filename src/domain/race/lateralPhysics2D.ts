@@ -1,5 +1,5 @@
 import type { CarState, CircuitDefinition, PassStyle } from '../types';
-import { DUEL_ROOM_M, duelGeometry, duelLanes } from './duels';
+import { DUEL_CROSS_M, DUEL_ROOM_M, duelGeometry, duelLanes } from './duels';
 import { getSpeedProfile, type SpeedProfile } from './speedProfile';
 import { getSimTrack2D, sampleSimTrack2D, type SimTrack2D } from './simTrack2D';
 
@@ -91,7 +91,9 @@ export function findNearestAheadInCorridor(
   ordered: CarState[],
   car: CarState,
   worldLenM: number,
-  corridorWidthM: number
+  corridorWidthM: number,
+  /** A car to look past, as if it were not there. */
+  skipId?: string
 ): { ahead: CarState; gapM: number } | null {
   const half = worldLenM / 2;
   const myLane = car.simLane ?? 0;
@@ -102,7 +104,7 @@ export function findNearestAheadInCorridor(
 
   for (let i = 0; i < ordered.length; i++) {
     const cand = ordered[i];
-    if (cand.inPitLane || cand.dnf || cand.finished || cand.driverId === myId) continue;
+    if (cand.inPitLane || cand.dnf || cand.finished || cand.driverId === myId || cand.driverId === skipId) continue;
     let ds = (cand.lapProgress - myProg) * worldLenM;
     if (ds > half) ds -= worldLenM;
     else if (ds < -half) ds += worldLenM;
@@ -280,7 +282,7 @@ function stepLateralSubstep(
     const geo = zone ? duelGeometry(zone, progs[i], L) : null;
     const line = sampleSimTrack2D(track, progs[i]).racingLineLane;
     const gapM = (cars[j].totalProgress - cars[i].totalProgress) * L;
-    const want = duelLanes(duel, zone, geo, gapM, line, lanes[j], track);
+    const want = duelLanes(duel, zone, geo, gapM, line, lanes[j], track, lanes[i]);
     duelLane[i] = want.attacker;
     if (want.defender !== null) duelLane[j] = want.defender;
     mates[i] = j;
@@ -400,9 +402,10 @@ function stepLateralSubstep(
     let committingPass = false;
     if (mate >= 0) {
       if (!Number.isNaN(duelLane[i])) want = duelLane[i];
-      // Side by side: always leave the other car its width of track.
+      // Side by side: always leave the other car its width of track. Nose to tail the lines
+      // may cross: that is how a car falls in behind, or cuts back under one that ran wide.
       const aheadM = (cars[mate].totalProgress - car.totalProgress) * L;
-      if (Math.abs(aheadM) < 7.5) {
+      if (Math.abs(aheadM) < DUEL_CROSS_M) {
         const other = lanes[mate];
         const away = prevLanes[i] >= other ? 1 : -1;
         if ((want - other) * away < DUEL_ROOM_M) {
@@ -599,13 +602,19 @@ function stepLateralSubstep(
       continue;
     }
 
-    const baseLine = bases[i];
+    const line = bases[i];
+    // A car in a move steers to a lane of the track. Measured as an offset from the racing
+    // line it would be swept along with that line at every turn-in, where the line crosses the
+    // road faster than a car can correct, and the move would never be the one that was planned.
+    const ownLane = mates[i] >= 0 && !Number.isNaN(duelLane[i]);
+    const baseLine = ownLane ? 0 : line;
     const prevWritten = lastWrittenLane.get(car);
-    const curDev =
-      car.simDev !== undefined &&
-      Number.isFinite(car.simDev) &&
-      prevWritten !== undefined &&
-      Math.abs(prevWritten - prevLanes[i]) <= 1e-4
+    const curDev = ownLane
+      ? prevLanes[i]
+      : car.simDev !== undefined &&
+          Number.isFinite(car.simDev) &&
+          prevWritten !== undefined &&
+          Math.abs(prevWritten - prevLanes[i]) <= 1e-4
         ? car.simDev
         : prevLanes[i] - baseLine;
 
@@ -615,12 +624,21 @@ function stepLateralSubstep(
     const fwdMps = Math.max(0.1, speeds[i]);
     const maxLatVel = Math.min(3.0 * urg, Math.max(0.16, fwdMps * (0.24 + 0.08 * (urg - 1))));
     const err = curDev - desiredDev;
-    const v0 = car.simLatVel!;
+    let v0 = car.simLatVel!;
+    // Changing what the speed is measured against must not change the speed itself.
+    const switched = ownLane !== Boolean(car.simOwnLane) && car.simLineBase !== undefined && dt > 0;
+    if (switched) {
+      const lineVel = clamp((line - car.simLineBase!) / dt, -8, 8);
+      v0 += ownLane ? lineVel : -lineVel;
+    }
     const e = Math.exp(-omega * dt);
     const nextErr = (err + (v0 + omega * err) * dt) * e;
     let vel = (v0 - omega * (v0 + omega * err) * dt) * e;
-    vel = clamp(vel, -maxLatVel, maxLatVel);
-    const maxStep = maxLatVel * dt;
+    // A car that was carried across the road by its racing line keeps that speed when it starts
+    // steering to a lane of its own (and the other way round): it is braked, never cut.
+    const latCap = ownLane || switched ? Math.max(maxLatVel, Math.abs(v0)) : maxLatVel;
+    vel = clamp(vel, -latCap, latCap);
+    const maxStep = latCap * dt;
     const rawDelta = desiredDev + nextErr - curDev;
     let nextDev = curDev + clamp(rawDelta, -maxStep, maxStep);
     if (Math.abs(desiredDev - nextDev) < 0.002 && Math.abs(vel) < 0.02) {
@@ -629,8 +647,10 @@ function stepLateralSubstep(
     }
     const lane = clamp(baseLine + nextDev, -maxTrackBound, maxTrackBound);
     car.simLane = lane;
-    car.simDev = lane - baseLine;
+    car.simDev = lane - line;
     car.simLatVel = vel;
+    car.simOwnLane = ownLane || undefined;
+    car.simLineBase = line;
     nextLanes[i] = lane;
     lastWrittenLane.set(car, lane);
   }

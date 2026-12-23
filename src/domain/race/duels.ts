@@ -20,7 +20,7 @@ const MAX_DUEL_SEC = 16;
 /** Pace advantage (s/lap) above which a car goes by on any straight, where passing is easy and where it is impossible. */
 const EASY_PASS_SEC = [3.4, 6] as const;
 /** Lateral room between two cars side by side, centre to centre (world m). */
-export const DUEL_ROOM_M = 2.67;
+export const DUEL_ROOM_M = 2.3;
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
@@ -42,11 +42,12 @@ export function duelGeometry(zone: PassingZone, lapProgress: number, worldLenM: 
 }
 
 /** Gap to the target (world m, negative once ahead) at the braking point, apex, exit and after. */
-const SCRIPT: Record<PassStyle, { win: number[]; lose: number[]; tail: number }> = {
+const SCRIPT: Record<PassStyle, { win: number[]; lose: number[]; deep?: number[]; tail: number }> = {
   // Passes in the slipstream before the brakes, or only gets to show the nose.
   STRAIGHT_TOW: { win: [-2.5, -6.5, -9, -10], lose: [4.6, 8, 11, 13], tail: 60 },
   // Brakes later on the inside; when it fails, the outside car holds on and drives away.
-  DIVEBOMB: { win: [2.2, -2.8, -6.5, -10], lose: [2.4, 2, 7, 13], tail: 90 },
+  // The lunge that goes in too deep arrives a car's length ahead, runs wide and loses it again.
+  DIVEBOMB: { win: [2.2, -2.8, -6.5, -10], lose: [2.4, 2, 7, 13], deep: [0.4, -6.9, 1.8, 12], tail: 90 },
   // Side by side all the way round the outside.
   OUTSIDE: { win: [1.2, -1.2, -5, -10], lose: [1.8, 2.8, 8, 13], tail: 110 },
   // Lets the defender run deep, crosses behind and gets a better exit.
@@ -61,7 +62,7 @@ export function duelTargetGap(duel: DuelState, geo: DuelGeometry | null): { gap:
     return { gap, slope: 0 };
   }
   const script = SCRIPT[duel.style];
-  const gaps = duel.win ? script.win : script.lose;
+  const gaps = duel.win ? script.win : ((duel.deep && script.deep) || script.lose);
   const pull = Math.max(duel.startAtM + 1, -PULL_OUT_M);
   const xs = [duel.startAtM, pull, 0, geo.apex, geo.exit, geo.exit + script.tail];
   const ys = [duel.startGapM, Math.min(duel.startGapM, PULL_OUT_GAP_M), ...gaps];
@@ -75,15 +76,24 @@ export function duelTargetGap(duel: DuelState, geo: DuelGeometry | null): { gap:
 }
 
 /** Speed (world m/s) that keeps the attacker on the script. */
-export function duelSpeed(target: { gap: number; slope: number }, gapM: number, leadV: number, ownV: number): number {
+export function duelSpeed(
+  target: { gap: number; slope: number },
+  gapM: number,
+  leadV: number,
+  ownV: number,
+  /** Braking too late: the car carries more speed into the corner than it can use. */
+  late = false
+): number {
   const v = leadV / (1 + clamp(target.slope, -0.2, 0.2)) + 1.5 * (gapM - target.gap);
-  return clamp(v, ownV * 0.55, ownV * 1.13);
+  return clamp(v, ownV * 0.55, ownV * (late ? 1.24 : 1.13));
 }
 
 export type DuelOutcome = 'RUNNING' | 'WON' | 'LOST';
 
 export function duelOutcome(duel: DuelState, geo: DuelGeometry | null, gapM: number): DuelOutcome {
-  if (gapM < -CLEAR_GAP_M) return 'WON';
+  // A lunge that overshoots is ahead for a moment at the apex: that is not the place yet.
+  const overshooting = duel.deep && !duel.win && geo !== null && geo.at < geo.exit + 110;
+  if (gapM < -CLEAR_GAP_M && !overshooting) return 'WON';
   if (gapM > 48) return 'LOST';
   if (!duel.win && geo && geo.at > geo.exit && gapM > 5) return 'LOST';
   if (duel.sec > MAX_DUEL_SEC) return gapM < -4.5 ? 'WON' : 'LOST';
@@ -154,6 +164,8 @@ export function planAttack(o: AttackInput, zoneIndex: number): DuelState | 'PEEK
     zone: zoneIndex,
     style,
     win,
+    // One failed lunge in three is simply too late on the brakes. No draw: the gap decides.
+    deep: !win && style === 'DIVEBOMB' && Math.floor(o.gapM * 10) % 3 === 0 ? true : undefined,
     covers,
     side: style === 'OUTSIDE' || style === 'SWITCHBACK' ? outside : zone.inside,
     sec: 0,
@@ -186,9 +198,19 @@ export function planEasyPass(
   };
 }
 
+/** Clear of each other nose to tail (world m, centre to centre): one may cross behind the other. */
+export const DUEL_CROSS_M = 5.1;
+
+const smooth01 = (t: number) => {
+  const u = clamp(t, 0, 1);
+  return u * u * (3 - 2 * u);
+};
+
 /**
  * Lanes (world m, + right) both cars want during a move. `defender` is null while the car ahead
- * keeps to its own line.
+ * keeps to its own line. Through the corner the two lines are the ones drivers really take: the
+ * car that owns the apex runs out to the exit kerb, and whoever is behind gives way to the
+ * outside or crosses over behind it. Two cars never go round side by side in fixed lanes.
  */
 export function duelLanes(
   duel: DuelState,
@@ -197,7 +219,9 @@ export function duelLanes(
   gapM: number,
   attackerLine: number,
   defenderLane: number,
-  track: SimTrack2D
+  track: SimTrack2D,
+  /** Where the attacker is now; its racing line when not given. */
+  attackerLane = attackerLine
 ): { attacker: number; defender: number | null } {
   const max = track.maxPassLane;
   const alongside = Math.abs(gapM) < 9;
@@ -205,10 +229,17 @@ export function duelLanes(
     const lane = clamp(defenderLane + duel.side * DUEL_ROOM_M, -max, max);
     return { attacker: gapM < -CLEAR_GAP_M + 1 ? attackerLine : lane, defender: null };
   }
-  const inLane = zone.inside * (max - 0.5);
-  const beside = inLane - zone.inside * (DUEL_ROOM_M + 0.25);
-  const wide = -zone.inside * (max - 0.9);
+  const inSide = zone.inside;
+  // Tight on the inside, with the wheels at the foot of the kerb and not over it.
+  const inLane = inSide * (max - 0.85);
+  const beside = inLane - inSide * (DUEL_ROOM_M + 0.1);
+  const wide = -inSide * (max - 0.9);
   const covering = duel.covers && geo.at > -PULL_OUT_M - 25 && geo.at < geo.apex ? inLane : null;
+  /** 0 at the apex, 1 where the corner lets go of the cars. */
+  const out = smooth01((geo.at - geo.apex) / Math.max(12, geo.exit - geo.apex));
+  /** The lane a car's width to the outside of `lane`, as far as the track goes. */
+  const outsideOf = (lane: number) => (inSide > 0 ? Math.max(wide, lane - DUEL_ROOM_M) : Math.min(wide, lane + DUEL_ROOM_M));
+  const insideOf = (lane: number) => (inSide > 0 ? Math.min(inLane, lane + DUEL_ROOM_M) : Math.max(inLane, lane - DUEL_ROOM_M));
 
   // In the slipstream, right behind the gearbox.
   if (geo.at < -PULL_OUT_M && gapM > 6) return { attacker: defenderLane, defender: covering };
@@ -223,16 +254,48 @@ export function duelLanes(
     return { attacker: duel.win ? inLane : attackerLine, defender: duel.win ? wide : null };
   }
   if (duel.style === 'OUTSIDE') {
-    return {
-      attacker: geo.at < -20 ? defenderLane - zone.inside * DUEL_ROOM_M : beside,
-      defender: covering ?? (alongside ? inLane : null),
-    };
+    if (geo.at <= geo.apex) {
+      return {
+        attacker: geo.at < -20 ? defenderLane - inSide * DUEL_ROOM_M : beside,
+        defender: covering ?? (alongside ? inLane : null),
+      };
+    }
+    if (duel.win) {
+      // Round the outside and ahead: both run out to the exit kerb, the inside car a width in.
+      const attacker = beside + (wide - beside) * out;
+      return { attacker, defender: gapM > -DUEL_CROSS_M ? insideOf(attacker) : null };
+    }
+    // Hung out to dry: the inside car takes its exit and the outside one runs out of road.
+    return { attacker: wide, defender: null };
   }
+
   // Inside line: next to the target first, then down to the apex.
   const dive = clamp((geo.at + PULL_OUT_M) / PULL_OUT_M, 0, 1);
-  const next = clamp(defenderLane + zone.inside * DUEL_ROOM_M, -max, max);
-  return {
-    attacker: next + (inLane - next) * dive,
-    defender: alongside ? (geo.at < -20 ? wide : beside) : null,
-  };
+  const next = clamp(defenderLane + inSide * DUEL_ROOM_M, -max, max);
+  // Too late on the brakes. Once the lunge has carried the attacker a length clear it cannot
+  // hold the inside: it slides out towards the exit kerb and the other car turns in underneath.
+  // Until then it is an ordinary fight for the apex.
+  const overshot =
+    duel.deep === true &&
+    !duel.win &&
+    geo.at > 0 &&
+    (gapM < -DUEL_CROSS_M || (gapM < 1.5 && (defenderLane - attackerLane) * inSide > 0.4));
+  if (overshot) {
+    const slide = geo.at <= geo.apex ? smooth01(geo.at / Math.max(12, geo.apex)) * 0.45 : 0.45 + 0.55 * out;
+    return { attacker: inLane + (wide - inLane) * slide, defender: inLane };
+  }
+  if (geo.at <= geo.apex) {
+    return {
+      attacker: next + (inLane - next) * dive,
+      defender: alongside ? (geo.at < -20 ? wide : beside) : null,
+    };
+  }
+  if (duel.win) {
+    // The apex is won: out to the exit kerb on the racing line. The car on the outside has to
+    // give that room up, and falls in behind as soon as it is clear.
+    const attacker = inLane + (attackerLine - inLane) * out;
+    return { attacker, defender: gapM > -DUEL_CROSS_M ? outsideOf(attacker) : null };
+  }
+  // Alongside but never ahead: held tight on the inside while the other car takes its exit.
+  return { attacker: inLane, defender: null };
 }

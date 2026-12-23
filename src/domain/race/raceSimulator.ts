@@ -173,8 +173,14 @@ function applyLongitudinalInertia(
     }
   }
 
-  // A rival that has poked its nose in front of a move that will fail is not worth braking for.
-  if (ahead?.duel?.targetId === car.driverId && !ahead.duel.win) ahead = null;
+  // A rival that has poked its nose in front of a move that will fail is not worth braking for,
+  // but whoever is up the road beyond it still is.
+  if (ahead?.duel?.targetId === car.driverId && !ahead.duel.win) {
+    const past = findNearestAheadInCorridor(ordered, car, worldLenM, SIM_CAR_WIDTH_M + 0.22, ahead.driverId);
+    ahead = past?.ahead ?? null;
+    gapM = past?.gapM ?? Infinity;
+    beside = false;
+  }
   // The car ahead has usually moved this tick already: measure from where it was.
   if (ahead) gapM -= (o.aheadDelta.get(ahead.driverId) ?? 0) * worldLenM;
 
@@ -661,9 +667,11 @@ function reportDuel(
       type: 'OVERTAKE',
       severity: 'info',
       title: `${target.code} aguanta el ataque de ${car.code}`,
-      message: duel.covers
-        ? `${target.code} cubre el interior y conserva P${place}.`
-        : `${car.code} se pone en paralelo, pero ${target.code} sale mejor de la curva y conserva P${place}.`,
+      message: duel.deep
+        ? `${car.code} llega pasado de frenada y se abre; ${target.code} cruza por dentro y conserva P${place}.`
+        : duel.covers
+          ? `${target.code} cubre el interior y conserva P${place}.`
+          : `${car.code} se pone en paralelo, pero ${target.code} sale mejor de la curva y conserva P${place}.`,
       driverCode: car.code,
     });
   }
@@ -1200,7 +1208,12 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
       (other.totalProgress - (tickProgressDelta.get(other.driverId) ?? 0) - car.totalProgress) * worldLenM;
     car.defendingAgainstId = undefined;
 
-    const carAhead = car.position > 1 ? ordered[car.position - 2] : null;
+    let carAhead = car.position > 1 ? ordered[car.position - 2] : null;
+    // The attacker of a move that will fail may be a nose ahead for a moment: the car to follow
+    // is still the one beyond it, or the pair would drive through a queue as if it were not there.
+    if (carAhead?.duel?.targetId === car.driverId && !carAhead.duel.win) {
+      carAhead = car.position > 2 ? ordered[car.position - 3] : null;
+    }
     const rival =
       carAhead && !carAhead.inPitLane && !carAhead.finished && !carAhead.dnf && !outOfControl(carAhead)
         ? carAhead
@@ -1292,7 +1305,7 @@ export function stepRaceSimulation(state: RaceState, dtSec: number, rng: SeededR
           const ownV = (progressDelta * worldLenM) / dtSec;
           const leadDelta = tickProgressDelta.get(other.driverId);
           const leadV = leadDelta === undefined ? (other.longSpeed ?? ownV) : (leadDelta * worldLenM) / dtSec;
-          duelV = duelSpeed(duelTargetGap(duel, geo), gapM, leadV, ownV);
+          duelV = duelSpeed(duelTargetGap(duel, geo), gapM, leadV, ownV, duel.deep === true && geo !== null && geo.at < geo.apex);
         } else {
           reportDuel(state, car, other, duel, outcome);
           clearDuel(car);

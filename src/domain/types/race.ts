@@ -120,6 +120,11 @@ export interface DuelState {
   style: PassStyle;
   /** Whether the move will work. */
   win: boolean;
+  /**
+   * A lunge that fails by going in too deep: the attacker gets ahead on the brakes, misses the
+   * apex and is passed back on the inside at the exit.
+   */
+  deep?: boolean;
   /** The car ahead takes the inside line. */
   covers: boolean;
   /** Side the attacker pulls out to (+1 right). */
@@ -162,6 +167,13 @@ export interface CarState {
   simDev?: number;
   /** Simulated lateral velocity (world m/s, +right). */
   simLatVel?: number;
+  /**
+   * The car steered to a lane of its own on the last tick (a move in progress) instead of to
+   * an offset from the racing line, and where that line was: `simLatVel` is measured against
+   * the track in the first case and against the line in the second.
+   */
+  simOwnLane?: boolean;
+  simLineBase?: number;
   /** Committed avoidance/passing side in the 2D simulator (-1 left, +1 right). */
   simSide?: -1 | 1;
   /** Standing start: seconds from lights out until this car moves. */

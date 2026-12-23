@@ -27,6 +27,7 @@ import { CarLayout, START_MERGE_M, smoothTotalProgress } from '../geometry/carLa
 import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
+import { createRoadGlints, mirrorOffset } from './roadGlints';
 import { getCircuitVisualTheme } from '../themes/circuitThemes';
 import {
   type BodySpringState,
@@ -502,6 +503,19 @@ export function RacingCarsRB22Instanced({
   }, [worldPerReal]);
   const spray = useMemo(() => createTyreSpray(sprayPuffs), [sprayPuffs]);
   useEffect(() => () => spray.dispose(), [spray]);
+  /** Mirror images on a wet road: the rain lights and the cars themselves. */
+  const glints = useMemo(() => ({ light: createRoadGlints(22, 'light'), shade: createRoadGlints(22, 'shade') }), []);
+  useEffect(
+    () => () => {
+      glints.light.dispose();
+      glints.shade.dispose();
+    },
+    [glints]
+  );
+  const glintQuat = useMemo(() => new THREE.Quaternion(), []);
+  const glintYaw = useMemo(() => new THREE.Quaternion(), []);
+  const glintScale = useMemo(() => new THREE.Vector3(), []);
+  const glintShade = useMemo(() => new THREE.Color('#05070a'), []);
   /** Seconds of spray each car still owes (it leaves puffs at a steady rate, not per frame). */
   const sprayDebtRef = useRef(new Map<string, number>());
   /** Brake disc heat per car, 0 (cold) to 1 (glowing). */
@@ -660,6 +674,10 @@ export function RacingCarsRB22Instanced({
     farCounts.fill(0);
     let riderCount = 0;
     let flareCount = 0;
+    let shadeCount = 0;
+    let lightCount = 0;
+    /** 0 on a dry or merely damp road, 1 once water stands on it. */
+    const roadWet = THREE.MathUtils.smoothstep(state.trackWetness / 100, 0.25, 0.8);
 
     const cars = state.cars;
     const clampedDt = Math.min(0.05, delta);
@@ -1060,6 +1078,36 @@ export function RacingCarsRB22Instanced({
       // 1. Grounded Dark AO Contact Shadow lying 100% flush with 3D hills & banked corners
       roadEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
       roadQuat.setFromEuler(roadEuler);
+
+      // On a wet road the car and its rain light show again, upside down, between it and the
+      // camera. The image of a point slides towards the viewer the lower the camera sits.
+      if (roadWet > 0 && visScale > 0.5 && !car.inPitLane) {
+        const toCamX = camPos.x - cx;
+        const toCamZ = camPos.z - cz;
+        const ground = Math.hypot(toCamX, toCamZ);
+        const camHeight = camPos.y - surfaceY;
+        if (ground > 4 && ground < 220 && camHeight > 0.4) {
+          const ux = toCamX / ground;
+          const uz = toCamZ / ground;
+          glintYaw.setFromAxisAngle(UP, Math.atan2(ux, uz) - carHeading);
+          glintQuat.copy(roadQuat).multiply(glintYaw).multiply(flatPlaneQuat);
+          // The body: as wide as the car looks from there, as long as its roll hoop reaches.
+          const side = Math.abs(ux * Math.cos(carHeading) - uz * Math.sin(carHeading));
+          const reach = Math.min(9, mirrorOffset(0.95 * CAR_SCALE, camHeight, ground));
+          const width = (1.9 + 3.4 * side) * CAR_SCALE;
+          subPos.set(cx + ux * reach * 0.5, surfaceY + 0.1, cz + uz * reach * 0.5);
+          finalMat.compose(subPos, glintQuat, glintScale.set(width * 1.25, (reach + 2.2 * CAR_SCALE) * 1.3, 1));
+          glints.shade.set(shadeCount++, finalMat, glintShade, 0.5 * roadWet);
+          if (ledI > 0.3) {
+            const drop = flareVec.y - surfaceY;
+            const slide = mirrorOffset(drop, camHeight, ground);
+            const streak = THREE.MathUtils.clamp(slide * 3 + 0.8, 1.2, 7);
+            subPos.set(flareVec.x + ux * (slide + streak * 0.18), surfaceY + 0.102, flareVec.z + uz * (slide + streak * 0.18));
+            finalMat.compose(subPos, glintQuat, glintScale.set(0.6, streak, 1));
+            glints.light.set(lightCount++, finalMat, car.overrideActive ? flareBlue : flareRed, 0.17 * roadWet * ledI);
+          }
+        }
+      }
       subQuat.copy(roadQuat).multiply(flatPlaneQuat);
       subPos.set(cx, surfaceY + 0.098, cz);
       finalMat.compose(subPos, subQuat, dynShadowScaleVec);
@@ -1190,6 +1238,8 @@ export function RacingCarsRB22Instanced({
     }
 
     flares.commit(flareCount);
+    glints.shade.commit(shadeCount);
+    glints.light.commit(lightCount);
     spray.step(activeSpeed > 0 ? clampedDt : 0, camera);
     wheels.commit();
     shadowsRef.current.instanceMatrix.needsUpdate = true;
@@ -1333,6 +1383,8 @@ export function RacingCarsRB22Instanced({
 
       {/* Additive glow on each car's rear LED (rain light, harvest flash) */}
       <primitive object={flares.points} />
+      <primitive object={glints.shade.mesh} />
+      <primitive object={glints.light.mesh} />
 
       {/* GPU-Instanced Titanium Sparks & Tyre/Engine Smoke for Contacts, Lockups, Spins & Crashes */}
       <IncidentEffects handleRef={fxHandleRef} />

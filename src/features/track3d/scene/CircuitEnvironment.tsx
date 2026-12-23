@@ -129,6 +129,7 @@ export function CircuitEnvironment({
   const maxAniso = useMemo(() => Math.min(16, gl.capabilities.getMaxAnisotropy()), [gl]);
   const theme = useMemo(() => getCircuitVisualTheme(circuit.id), [circuit.id]);
   const isStreet = Boolean(theme.isStreetCircuit);
+  const night = Boolean(theme.night);
 
   const gantryHalfSpan = isStreet ? 6.0 : 7.4;
   const checkeredWidth = isStreet ? 8.35 : 9.95;
@@ -529,7 +530,7 @@ export function CircuitEnvironment({
       if (m) m.emissiveIntensity = i < lit ? 6 : 0;
     }
 
-    asphaltMat.roughness = 0.92 - wetness * 0.34;
+    asphaltMat.roughness = 0.92 - wetness * 0.2;
     setAsphaltWetness(asphaltMat, wetness);
     if (rushingRoad) {
       const last = roadCam.current;
@@ -545,7 +546,9 @@ export function CircuitEnvironment({
     }
     // Its own reference to the sky: `envMapIntensity` has no effect on `scene.environment`.
     if (asphaltMat.envMap !== scene.environment) asphaltMat.envMap = scene.environment;
-    asphaltMat.envMapIntensity = 0.72 + wetness * 0.75;
+    // The map is the clear sky: under the grey lid of a shower it has to give back less light.
+    // At night the map holds the lamp banks instead, and a wet road throws them back.
+    asphaltMat.envMapIntensity = night ? 0.8 + wetness * 1.5 : 0.72 - wetness * 0.2;
 
     if (rainInstRef.current) {
       const visible = wetness > 0.14;

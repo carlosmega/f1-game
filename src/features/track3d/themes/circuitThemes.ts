@@ -33,6 +33,8 @@ export interface CircuitVisualTheme {
   hasSea?: boolean;
   hasCitySkyline?: boolean;
   hasHangars?: boolean;
+  /** Raced after dark under floodlights. */
+  night?: boolean;
 }
 
 const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
@@ -161,9 +163,15 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
     hillHeight: 20,
     hasSea: true,
     hasCitySkyline: true,
+    night: true,
   },
 };
 
 export function getCircuitVisualTheme(circuitId: string): CircuitVisualTheme {
   return CIRCUIT_THEMES[circuitId] ?? CIRCUIT_THEMES.mexico;
+}
+
+/** Whether the race is drawn at night. The flat "Limpio" style is always a daylight diorama. */
+export function isNightRace(circuitId: string, clean = false): boolean {
+  return !clean && Boolean(CIRCUIT_THEMES[circuitId]?.night);
 }

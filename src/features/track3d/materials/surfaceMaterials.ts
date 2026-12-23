@@ -121,12 +121,20 @@ export function createGrassMaterial({
           float away = length(max(abs(vGround - uCanopyBox.xy) - uCanopyBox.z * 0.92, 0.0));
           float woods = uCanopyBox.z > 2.0 ? smoothstep(0.0, 70.0, away) * smoothstep(0.3, 0.5, broad * 0.6 + mid * 0.55) : 0.0;
           grass = mix(grass, uShade * (0.34 + 0.4 * fine), woods);
+          // Circuit lawns are mown in bands: the roller lays the blades towards the light one way
+          // and away from it on the way back. Scruffier patches break the stripes up.
+          float mowAxis = dot(vGround, vec2(0.819, 0.574));
+          float mowSoft = 1.0 - smoothstep(0.2, 0.75, fwidth(mowAxis) / 3.6);
+          float mow = smoothstep(-0.35, 0.35, sin(mowAxis * 0.8727)) * 2.0 - 1.0;
+          float lawn = (1.0 - woods) * smoothstep(0.5, 0.95, open);
+          grass *= 1.0 + 0.085 * mow * mowSoft * lawn * (0.4 + 0.6 * broad);
+          grass *= 1.0 + 0.16 * (sfNoise(vGround * 0.75 + 40.0) - 0.5) * lawn;
           grass = mix(grass, vec3(dot(grass, vec3(0.3, 0.59, 0.11))), 0.16);
           diffuseColor.rgb *= grass * detail * 0.66;
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'grass-v6';
+  mat.customProgramCacheKey = () => 'grass-v7';
   if (blank) mat.addEventListener('dispose', () => blank.dispose());
   return mat;
 }
@@ -177,6 +185,7 @@ export function createAsphaltMaterial({
         uniform float uRush;
         float sfWear = 0.0;
         float sfPool = 0.0;
+        float sfFilm = 0.0;
         ${NOISE_GLSL}`
       )
       .replace(
@@ -234,22 +243,23 @@ export function createAsphaltMaterial({
           // Dust and marbles off line.
           float edge = smoothstep(uHalfWidth * 0.6, uHalfWidth * 1.0, abs(across) + (drift - 0.5) * 1.2);
           tar = mix(tar, vec3(0.112, 0.104, 0.092), edge * 0.42);
-          // Rain: soaked tar turns dark, and water stands where the surface dips and in the tracks
-          // worn by the tyres.
-          float dip = sfNoise(vec2(across * 0.55, along * 0.09)) * 0.65 + sfNoise(vec2(across * 2.3, along * 0.31)) * 0.35;
-          sfPool = smoothstep(0.62, 0.3, dip) * smoothstep(0.2, 0.75, uWet);
-          tar *= 1.0 - 0.48 * smoothstep(0.02, 0.4, uWet) - 0.14 * sfPool;
+          // Rain: soaked tar turns dark under a film of water, and the water stands in the long
+          // ruts the tyres wear along the road, never in round blots.
+          float rut = sfNoise(vec2(across * 0.85, along * 0.026)) * 0.62 + sfNoise(vec2(across * 2.7, along * 0.1 + 31.0)) * 0.38;
+          sfPool = smoothstep(0.5, 0.24, rut) * smoothstep(0.3, 0.85, uWet);
+          sfFilm = smoothstep(0.05, 0.55, uWet);
+          tar *= 1.0 - 0.5 * smoothstep(0.02, 0.4, uWet) - 0.08 * sfPool;
           diffuseColor.rgb *= tar;
         }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\nroughnessFactor = clamp(mix(roughnessFactor - sfWear * 0.12, 0.1, sfPool * 0.88), 0.04, 1.0);'
+        '#include <roughnessmap_fragment>\nroughnessFactor = clamp(mix(mix(roughnessFactor - sfWear * 0.12, 0.34, sfFilm * 0.85), 0.09, sfPool * 0.9), 0.04, 1.0);'
       )
       .replace(
         '#include <normal_fragment_maps>',
         // Standing water is flat: it hides the grain and mirrors the sky.
-        '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, max(sfPool * 0.9, min(0.75, uRush * 14.0))));'
+        '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, nonPerturbedNormal, max(max(sfPool * 0.92, sfFilm * 0.45), min(0.75, uRush * 14.0))));'
       )
       .replace(
         '#include <lights_physical_fragment>',
@@ -257,7 +267,7 @@ export function createAsphaltMaterial({
         '#include <lights_physical_fragment>\nfloat sfSheen = mix(0.35, 1.0, smoothstep(0.1, 0.6, uWet));\nmaterial.specularColor *= sfSheen;\nmaterial.specularColorBlended *= sfSheen;\nmaterial.specularF90 *= sfSheen;'
       );
   };
-  mat.customProgramCacheKey = () => 'asphalt-v6';
+  mat.customProgramCacheKey = () => 'asphalt-v7';
   return mat;
 }
 

@@ -590,19 +590,45 @@ export function getBuildingFacadeTexture(mode: 'monaco' | 'city' | 'hangar'): TH
     ctx.fillStyle = '#334155';
     ctx.fillRect(0, 320, 256, 192);
   } else {
-    // Apartment and office blocks (CDMX / São Paulo): pale floor slabs with ribbons of glass.
-    // Tones stay close together, so from far away a tower reads as one hazy volume.
-    ctx.fillStyle = '#e4e2dc';
+    // Apartment and office blocks (CDMX / São Paulo): a concrete frame with dark glazing between
+    // the slabs. Each pane catches some sky, a few have the blinds down, and the frame weathers
+    // under every sill, so a tower reads as a building and not as a white box with a grid.
+    const rnd = seededRandom(1907);
+    ctx.fillStyle = '#c4bfb4';
     ctx.fillRect(0, 0, 256, 512);
-    for (let y = 6; y < 508; y += 20) {
-      for (let x = 6; x < 250; x += 25) {
-        const shade = (x * 7 + y * 13) % 5;
-        ctx.fillStyle = ['#8b9cab', '#95a5b2', '#8294a4', '#9dabb6', '#8798a7'][shade];
-        ctx.fillRect(x, y, 20, 12);
+    const glass = ['#3d4e60', '#465a6e', '#374757', '#50647a', '#41546a'];
+    for (let y = 8; y < 500; y += 20) {
+      for (let x = 4; x < 252; x += 25) {
+        const blind = rnd() > 0.82;
+        ctx.fillStyle = blind ? '#a9a59a' : glass[Math.floor(rnd() * glass.length)];
+        ctx.fillRect(x, y, 21, 13);
+        if (!blind) {
+          // Sky caught in the upper part of the pane.
+          const g = ctx.createLinearGradient(0, y, 0, y + 13);
+          g.addColorStop(0, `rgba(168, 196, 222, ${(0.2 + rnd() * 0.3).toFixed(2)})`);
+          g.addColorStop(1, 'rgba(168, 196, 222, 0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(x, y, 21, 13);
+        }
+        ctx.fillStyle = 'rgba(20, 26, 34, 0.55)';
+        ctx.fillRect(x + 10, y, 1, 13);
       }
-      ctx.fillStyle = 'rgba(40, 50, 62, 0.16)';
-      ctx.fillRect(0, y + 12, 256, 3);
+      // Shadow under the slab and the streaks rain leaves below each sill.
+      ctx.fillStyle = 'rgba(30, 36, 46, 0.3)';
+      ctx.fillRect(0, y + 13, 256, 2);
+      ctx.fillStyle = 'rgba(70, 64, 54, 0.1)';
+      ctx.fillRect(0, y + 15, 256, 3);
     }
+    // Solid piers and a blank service core break the grid across the face.
+    ctx.fillStyle = '#b3aea3';
+    for (const x of [0, 100, 203]) ctx.fillRect(x, 0, 5, 512);
+    ctx.fillStyle = '#aaa59b';
+    ctx.fillRect(126, 0, 26, 512);
+    // Parapet at the roof, shop fronts at street level.
+    ctx.fillStyle = '#d6d1c7';
+    ctx.fillRect(0, 0, 256, 7);
+    ctx.fillStyle = '#2f3944';
+    ctx.fillRect(0, 492, 256, 20);
   }
 
   const tex = new THREE.CanvasTexture(c);

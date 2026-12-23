@@ -29,6 +29,10 @@ export interface Battle {
   gapM: number;
   style?: DuelState['style'];
   covers: boolean;
+  /** The attacker braked too late: it gets in front at the apex and cannot stay there. */
+  deep?: boolean;
+  /** The attacker is in front right now. */
+  ahead?: boolean;
   /** When this battle came on screen and, once decided, when it was (ms). */
   since: number;
   endedAt?: number;
@@ -65,6 +69,8 @@ export function listBattles(frame: RaceFrame, lapKm: number, now: number): Battl
       gapM: Math.max(0, metres),
       style: attacker.duel?.style,
       covers: attacker.duel?.covers ?? false,
+      deep: attacker.duel?.deep,
+      ahead: metres < 0,
       since: now,
     });
     busy.add(attacker.driverId).add(defender.driverId);
@@ -165,10 +171,10 @@ export function describeBattle(battle: Battle, attacker: string, defender: strin
           return `${attacker} sale del rebufo`;
       }
     case 'SIDE':
-      return '¡Rueda a rueda!';
+      return battle.deep && battle.ahead ? `¡${attacker} llega pasado de frenada!` : '¡Rueda a rueda!';
     case 'PASSED':
       return `¡${attacker} pasa a ${defender}!`;
     case 'HELD':
-      return `${defender} aguanta el ataque`;
+      return battle.deep ? `${defender} le devuelve el rebase por dentro` : `${defender} aguanta el ataque`;
   }
 }

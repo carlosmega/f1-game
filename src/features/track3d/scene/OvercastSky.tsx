@@ -8,11 +8,11 @@ import { overcastAmount } from './overcast';
  * Low grey cloud drawn over whichever sky the scene uses, fading in as the track gets wet. Its
  * horizon matches the rain mist, so the far end of the straight dissolves instead of ending.
  */
-export function OvercastSky({ simClient }: { simClient: SimWorkerClient }) {
+export function OvercastSky({ simClient, night = false }: { simClient: SimWorkerClient; night?: boolean }) {
   const meshRef = useRef<THREE.Mesh | null>(null);
   const matRef = useRef<THREE.ShaderMaterial | null>(null);
   const amountRef = useRef(-1);
-  const uniforms = useMemo(() => ({ uAmount: { value: 0 }, uTime: { value: 0 } }), []);
+  const uniforms = useMemo(() => ({ uAmount: { value: 0 }, uTime: { value: 0 }, uLight: { value: 1 } }), []);
 
   useFrame(({ camera }, delta) => {
     const mesh = meshRef.current;
@@ -24,6 +24,8 @@ export function OvercastSky({ simClient }: { simClient: SimWorkerClient }) {
     // The material holds its own copy of the uniforms, so write to that one.
     mat.uniforms.uAmount.value = amountRef.current;
     mat.uniforms.uTime.value += delta;
+    // After dark the cloud is only what the city lights reach.
+    mat.uniforms.uLight.value = night ? 0.09 : 1;
     mesh.visible = amountRef.current > 0.01;
     mesh.position.copy(camera.position);
   });
@@ -47,6 +49,7 @@ export function OvercastSky({ simClient }: { simClient: SimWorkerClient }) {
         fragmentShader={`
           uniform float uAmount;
           uniform float uTime;
+          uniform float uLight;
           varying vec3 vDir;
           float hash(vec2 p) {
             vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -67,7 +70,7 @@ export function OvercastSky({ simClient }: { simClient: SimWorkerClient }) {
             // sRGB greys turned linear: #939ea6 at the horizon (the mist), darker folds above.
             vec3 mist = vec3(0.292, 0.342, 0.381);
             vec3 lid = mix(vec3(0.115, 0.135, 0.158), vec3(0.36, 0.40, 0.44), n);
-            gl_FragColor = vec4(mix(mist, lid, smoothstep(0.02, 0.32, h)), uAmount);
+            gl_FragColor = vec4(mix(mist, lid, smoothstep(0.02, 0.32, h)) * uLight, uAmount);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }

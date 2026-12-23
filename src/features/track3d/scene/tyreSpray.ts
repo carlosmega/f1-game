@@ -21,6 +21,9 @@ interface Puff {
   size: number;
   grow: number;
   alpha: number;
+  /** Unit direction of travel of the car that threw it. */
+  dx: number;
+  dz: number;
 }
 
 export interface TyreSpray {
@@ -70,7 +73,7 @@ function mistTexture(): THREE.CanvasTexture {
   return texture;
 }
 
-const WATER = new THREE.Color('#c3ccd4');
+const WATER = new THREE.Color('#d3dae0');
 const DUST = new THREE.Color('#a8957a');
 
 export function createTyreSpray(capacity: number): TyreSpray {
@@ -88,6 +91,8 @@ export function createTyreSpray(capacity: number): TyreSpray {
     size: 1,
     grow: 1,
     alpha: 1,
+    dx: 0,
+    dz: 1,
   }));
   let cursor = 0;
   let liveCount = 0;
@@ -123,6 +128,8 @@ export function createTyreSpray(capacity: number): TyreSpray {
   const quat = new THREE.Quaternion();
   const roll = new THREE.Quaternion();
   const axis = new THREE.Vector3(0, 0, 1);
+  const inverseCam = new THREE.Quaternion();
+  const travel = new THREE.Vector3();
   const scale = new THREE.Vector3();
   const mat = new THREE.Matrix4();
 
@@ -147,7 +154,10 @@ export function createTyreSpray(capacity: number): TyreSpray {
       p.life = dust ? 0.6 + rnd() * 0.6 : 0.9 + rnd() * 0.9;
       p.size = dust ? 0.4 + rnd() * 0.3 : 0.9 + rnd() * 0.6;
       p.grow = dust ? 2.2 : 3.6;
-      p.alpha = strength * (dust ? 0.55 : 0.62);
+      p.alpha = strength * (dust ? 0.55 : 0.46);
+      const speed = Math.hypot(vx, vz);
+      p.dx = speed > 1 ? vx / speed : 0;
+      p.dz = speed > 1 ? vz / speed : 0;
     },
     step(dt, camera) {
       if (liveCount === 0) {
@@ -155,6 +165,7 @@ export function createTyreSpray(capacity: number): TyreSpray {
         return;
       }
       let n = 0;
+      inverseCam.copy(camera.quaternion).invert();
       for (let i = 0; i < capacity; i++) {
         const p = puffs[i];
         if (!p.live) continue;
@@ -176,8 +187,18 @@ export function createTyreSpray(capacity: number): TyreSpray {
         pos.set(p.x, p.y + s * 0.36, p.z);
         // A puff right on the lens would white out the picture.
         const near = Math.min(1, Math.max(0, (pos.distanceTo(camera.position) - 2.5) / 9));
-        quat.copy(camera.quaternion).multiply(roll.setFromAxisAngle(axis, i * 2.4 + t * 0.5));
-        mesh.setMatrixAt(n, mat.compose(pos, quat, scale.set(s, s, 1)));
+        // Water hangs as one long plume behind the car, not as separate balls: each puff is drawn
+        // out along the car's path as far as that path runs across the picture.
+        let long = 1;
+        let angle = i * 2.4 + t * 0.5;
+        if (!p.dust) {
+          travel.set(p.dx, 0, p.dz).applyQuaternion(inverseCam);
+          const across = Math.hypot(travel.x, travel.y);
+          long = 1 + 1.9 * across;
+          if (across > 0.2) angle = Math.atan2(travel.y, travel.x);
+        }
+        quat.copy(camera.quaternion).multiply(roll.setFromAxisAngle(axis, angle));
+        mesh.setMatrixAt(n, mat.compose(pos, quat, scale.set(s * long, s, 1)));
         mesh.setColorAt(n, p.dust ? DUST : WATER);
         fade.setX(n, p.alpha * Math.min(1, t * 12) * (1 - t) ** 1.4 * near);
         n++;

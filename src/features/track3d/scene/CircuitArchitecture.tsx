@@ -157,7 +157,10 @@ export function CircuitModularArchitectureGLB({
   teams,
   stands,
   withScenery = false,
+  night = false,
 }: {
+  /** Floodlit race: the masts are the light of the scene. */
+  night?: boolean;
   circuit: CircuitDefinition;
   samples: HighResTrackSample[];
   batterySaver: boolean;
@@ -187,7 +190,9 @@ export function CircuitModularArchitectureGLB({
   const lightPoles = useMemo(() => {
     // Only the street races run under masts; the parkland circuits race in daylight without them.
     if (!isStreet || samples.length < 10) return [];
-    const count = batterySaver ? 14 : 24;
+    // By day a few masts mark the street circuit; at night they are what lights it, one every
+    // 40 m or so on alternate sides, as the real rigs stand.
+    const count = night ? (batterySaver ? 60 : 130) : batterySaver ? 14 : 24;
     return Array.from({ length: count }, (_, i) => {
       const s = samples[Math.floor((i / count) * samples.length) % samples.length];
       const side = i % 2 === 0 ? 1 : -1;
@@ -196,7 +201,7 @@ export function CircuitModularArchitectureGLB({
     }).filter((p) =>
       samples.every((s) => (s.x - p.x) ** 2 + (s.z - p.z) ** 2 > 7.6 * 7.6)
     );
-  }, [samples, isStreet, batterySaver]);
+  }, [samples, isStreet, batterySaver, night]);
 
   const poleInstRef = useRef<THREE.InstancedMesh | null>(null);
   const headInstRef = useRef<THREE.InstancedMesh | null>(null);
@@ -232,7 +237,7 @@ export function CircuitModularArchitectureGLB({
           </instancedMesh>
           <instancedMesh frustumCulled={false} ref={headInstRef} args={[undefined, undefined, lightPoles.length]}>
             <boxGeometry args={[2.6, 1.0, 0.18]} />
-            <meshStandardMaterial color="#cfd6dc" emissive="#fff3d6" emissiveIntensity={0.7} metalness={0.3} roughness={0.35} />
+            <meshStandardMaterial color="#cfd6dc" emissive={night ? '#f3f6ff' : '#fff3d6'} emissiveIntensity={night ? 9 : 0.7} metalness={0.3} roughness={0.35} />
           </instancedMesh>
         </group>
       )}

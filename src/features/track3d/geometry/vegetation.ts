@@ -406,27 +406,35 @@ export function buildForestLayout(
     }
   }
 
-  // Hedges and bushes hugging the outside of the barriers.
-  const shrubStride = Math.max(2, Math.round(5 / Math.max(0.2, densityScale * spec.shrubs)));
+  // Hedges hugging the outside of the barriers: bushes grow in clumps of two or three, close to
+  // the wall. One alone in the middle of a lawn reads as a fallen treetop.
+  const shrubStride = Math.max(4, Math.round(11 / Math.max(0.2, densityScale * spec.shrubs)));
   for (let i = 0; i < samples.length; i += shrubStride) {
     for (const side of [-1, 1] as const) {
       if (rnd() > 0.72) continue;
       const s = samples[i];
-      const off = side * ((side > 0 ? s.wallOffR : s.wallOffL) + SHRUB_WALL_GAP + rnd() * 5.5);
-      const x = s.x + s.rx * off;
-      const z = s.z + s.rz * off;
-      const near = nearest(x, z);
-      if (!near || near.d < Math.abs(off) - 1.2 || blocked(x, z, 1.5)) continue;
-      trees.push({
-        species: 'shrub',
-        x,
-        y: ground ? ground(x, z).y - 0.12 : groundAt(s, Math.abs(off), Math.abs(off) - 2) - 0.1,
-        z,
-        scale: 0.75 + rnd() * 0.7,
-        rotY: rnd() * Math.PI * 2,
-        tint: rnd(),
-        trackDist: near.d,
-      });
+      const off = side * ((side > 0 ? s.wallOffR : s.wallOffL) + SHRUB_WALL_GAP + rnd() * 2.2);
+      const clump = 2 + (rnd() > 0.5 ? 1 : 0);
+      const scale = 0.8 + rnd() * 0.6;
+      for (let k = 0; k < clump; k++) {
+        // Along the wall: the track's right vector turned a quarter.
+        const along = (k - (clump - 1) / 2) * 1.7 * scale + (rnd() - 0.5) * 0.5;
+        const out = off + side * (k === 1 ? 0.5 : 0) * scale;
+        const x = s.x + s.rx * out - s.rz * along;
+        const z = s.z + s.rz * out + s.rx * along;
+        const near = nearest(x, z);
+        if (!near || near.d < Math.abs(off) - 1.2 || blocked(x, z, 1.5)) continue;
+        trees.push({
+          species: 'shrub',
+          x,
+          y: ground ? ground(x, z).y - 0.12 : groundAt(s, Math.abs(off), Math.abs(off) - 2) - 0.1,
+          z,
+          scale: scale * (0.85 + rnd() * 0.3),
+          rotY: rnd() * Math.PI * 2,
+          tint: rnd(),
+          trackDist: near.d,
+        });
+      }
     }
   }
   return { trees, center, halfSize };

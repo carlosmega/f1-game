@@ -20,7 +20,9 @@ import { framingFov, nextBattleShot, operatorSway, placeBattleCamera, type ShotS
 import { AtmosphericSkyFallback, GP_SUN_OFFSET } from './AtmosphericSkyFallback';
 import { cameraCuts } from './cameraCuts';
 import { overcastAmount } from './overcast';
+import { NightSky } from './NightSky';
 import { OvercastSky } from './OvercastSky';
+import { isNightRace } from '../themes/circuitThemes';
 
 /**
  * Broadcast Camera, Photographic 360-degree HDRI / Procedural IBL Sky & Dynamic Tracking Sun Shadow Camera Rig.
@@ -32,6 +34,11 @@ const SUN_INTENSITY = 5.4;
 const SKY_FILL = 0.72;
 /** The same for the procedural sky, whose environment is dimmer than the HDRI's. */
 const SKY_FILL_PROCEDURAL = 1.05;
+/** Floodlights: a cooler, steeper key than the sun and far less fill around it. */
+const NIGHT_KEY_INTENSITY = 4.3;
+const NIGHT_FILL = 0.85;
+/** Where the floodlights stand relative to whatever the camera follows: high and to one side. */
+const NIGHT_KEY_OFFSET = [34, 82, 26] as const;
 
 export function BroadcastCameraAndAtmosphere({
   simClient,
@@ -117,7 +124,9 @@ export function BroadcastCameraAndAtmosphere({
   const shadowsEnabled = profile.shadows && !isSoftwareGpu;
   const shadowMapSize = profile.shadowMapSize;
   const shadowExtent = profile.shadowExtent;
-  const useHdriSky = profile.hdriSky && !isSoftwareGpu;
+  const night = isNightRace(circuit.id, clean);
+  const useHdriSky = profile.hdriSky && !isSoftwareGpu && !night;
+  const keyOffset = night ? NIGHT_KEY_OFFSET : GP_SUN_OFFSET;
 
   useEffect(() => {
     if (dirLightRef.current && sunTargetRef.current) {
@@ -253,9 +262,9 @@ export function BroadcastCameraAndAtmosphere({
       sunTargetRef.current.position.set(sx, sy, sz);
       sunTargetRef.current.updateMatrixWorld();
       dirLightRef.current.position.set(
-        sx + GP_SUN_OFFSET[0],
-        sy + GP_SUN_OFFSET[1],
-        sz + GP_SUN_OFFSET[2]
+        sx + keyOffset[0],
+        sy + keyOffset[1],
+        sz + keyOffset[2]
       );
     }
 
@@ -612,20 +621,29 @@ export function BroadcastCameraAndAtmosphere({
 
     const wetness = state.trackWetness / 100;
     if (dirLightRef.current) {
-      dirLightRef.current.intensity = clean ? 2.4 - wetness * 1.85 : SUN_INTENSITY * (1 - 0.9 * overcastAmount(wetness));
+      // Rain closes the sky over the sun; floodlights only lose a little to the water in the air.
+      dirLightRef.current.intensity = clean
+        ? 2.4 - wetness * 1.85
+        : night
+          ? NIGHT_KEY_INTENSITY * (1 - 0.18 * overcastAmount(wetness))
+          : SUN_INTENSITY * (1 - 0.9 * overcastAmount(wetness));
     }
     if ('backgroundIntensity' in scene) {
       scene.backgroundIntensity = 1.0 - wetness * 0.52;
       scene.environmentIntensity = clean
         ? 0.95 - wetness * 0.42
-        : (useHdriSky ? SKY_FILL : SKY_FILL_PROCEDURAL) * (1 + 0.55 * overcastAmount(wetness));
+        : night
+          ? NIGHT_FILL
+          : (useHdriSky ? SKY_FILL : SKY_FILL_PROCEDURAL) * (1 + 0.55 * overcastAmount(wetness));
     }
     if (scene.fog instanceof THREE.FogExp2) {
       const fogHex = clean
         ? wetness > 0.5 ? '#b3bfcc' : wetness > 0.16 ? '#c9d5e1' : '#dcedf6'
-        : wetness > 0.5 ? '#939ea6' : wetness > 0.16 ? '#a5b1ba' : '#c4d7e8';
+        : night
+          ? wetness > 0.16 ? '#1a1f29' : '#0e121b'
+          : wetness > 0.5 ? '#939ea6' : wetness > 0.16 ? '#a5b1ba' : '#c4d7e8';
       scene.fog.color.lerp(fogTarget.set(fogHex), Math.min(1, clampedDt * 1.2));
-      const targetDensity = 0.00036 + wetness * (clean ? 0.0019 : 0.0042);
+      const targetDensity = (night ? 0.0007 : 0.00036) + wetness * (clean ? 0.0019 : night ? 0.0016 : 0.0027);
       scene.fog.density += (targetDensity - scene.fog.density) * Math.min(1, clampedDt * 2);
     }
 
@@ -640,7 +658,9 @@ export function BroadcastCameraAndAtmosphere({
 
   return (
     <>
-      {useHdriSky && !clean ? (
+      {night ? (
+        <NightSky />
+      ) : useHdriSky && !clean ? (
         <SilentPropBoundary fallback={<AtmosphericSkyFallback simClient={simClient} />}>
           <Suspense fallback={<AtmosphericSkyFallback simClient={simClient} />}>
             <Environment
@@ -654,16 +674,16 @@ export function BroadcastCameraAndAtmosphere({
         <AtmosphericSkyFallback simClient={simClient} clean={clean} />
       )}
 
-      {!clean && <OvercastSky simClient={simClient} />}
-      <fogExp2 attach="fog" args={['#c4d7e8', 0.0004]} />
+      {!clean && <OvercastSky simClient={simClient} night={night} />}
+      <fogExp2 key={night ? 'night' : 'day'} attach="fog" args={night ? ['#0e121b', 0.0007] : ['#c4d7e8', 0.0004]} />
       <object3D ref={sunTargetRef} />
 
       <ambientLight intensity={clean ? 0.45 : 0.05} color="#dbeafe" />
       <directionalLight
         ref={dirLightRef}
-        position={[GP_SUN_OFFSET[0], GP_SUN_OFFSET[1], GP_SUN_OFFSET[2]]}
-        intensity={SUN_INTENSITY}
-        color="#ffeed4"
+        position={[keyOffset[0], keyOffset[1], keyOffset[2]]}
+        intensity={night ? NIGHT_KEY_INTENSITY : SUN_INTENSITY}
+        color={night ? '#eef3ff' : '#ffeed4'}
         castShadow={shadowsEnabled}
         shadow-mapSize={[shadowMapSize, shadowMapSize]}
         shadow-camera-left={-shadowExtent}
@@ -677,8 +697,8 @@ export function BroadcastCameraAndAtmosphere({
         shadow-normalBias={0.015}
       />
       <hemisphereLight
-        key={clean ? 'clean' : 'real'}
-        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : ['#a9d2ff', '#39452c', 0.34]}
+        key={clean ? 'clean' : night ? 'night' : 'real'}
+        args={clean ? ['#f1f8ff', '#9ccf96', 1.0] : night ? ['#3b4a6b', '#14161b', 0.3] : ['#a9d2ff', '#39452c', 0.34]}
       />
       <pointLight ref={scLightRef} color="#f59e0b" intensity={0} distance={75} />
     </>

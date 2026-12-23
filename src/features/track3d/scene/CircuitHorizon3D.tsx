@@ -66,7 +66,7 @@ export function CircuitHorizon3D({
     const dummy = new THREE.Object3D();
     const colorTmp = new THREE.Color();
     const monacoPalette = ['#efe7db', '#e6d8c5', '#dce3eb', '#e2c9b0', '#f1eee8'];
-    const cityPalette = ['#e9e4da', '#cfd6dc', '#d9cdbd', '#b9c4cd', '#dcdcd8', '#c9b9a8'];
+    const cityPalette = ['#efe9de', '#b9c6d2', '#e3d2bc', '#9fb1c0', '#dedcd4', '#cdb79f', '#a9b4bb'];
     const hangarBaseDist = Math.max(540, trackMaxR + 110);
     const cityBaseDist = Math.max(640, trackMaxR + 140);
 

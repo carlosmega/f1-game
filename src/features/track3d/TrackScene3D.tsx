@@ -25,7 +25,7 @@ import { buildFootprints, buildStandPlacements } from './geometry/tracksideLayou
 import { buildTracksideCameras } from './geometry/tracksideCameras';
 import { createGroundProbe } from './geometry/terrain';
 import { buildForestLayout } from './geometry/vegetation';
-import { getCircuitVisualTheme } from './themes/circuitThemes';
+import { getCircuitVisualTheme, isNightRace } from './themes/circuitThemes';
 import { CircuitScenery, hasCircuitScenery } from './scene/CircuitScenery';
 
 interface TrackScene3DProps {
@@ -154,7 +154,7 @@ export function TrackScene3D({
             <ShaderWarmup />
           </Suspense>
           {withScenery ? (
-            <CircuitScenery circuitId={circuit.id} />
+            <CircuitScenery circuitId={circuit.id} night={isNightRace(circuit.id, clean)} />
           ) : (
             <CircuitHorizon3D
               circuit={circuit}
@@ -171,6 +171,7 @@ export function TrackScene3D({
                 teams={roster.teams}
                 stands={stands}
                 withScenery={withScenery}
+                night={isNightRace(circuit.id, clean)}
               />
               <ShaderWarmup />
             </Suspense>

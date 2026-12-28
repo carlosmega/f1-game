@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Lightbulb, RotateCcw, TriangleAlert, X } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import {
@@ -6,7 +6,6 @@ import {
   divergenceLap,
   findStopDuels,
   isClear,
-  planDebrief,
   stopsOf,
   type DebriefPlan,
   type PlannedStop,
@@ -14,13 +13,16 @@ import {
 import { wallStyleOf } from '../../domain/strategy/rivalWall';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
 import type { CarState, RaceState } from '../../domain/types';
-import { runDebrief, type DebriefProgress } from '../../sim/debriefRunner';
-import type { SimWorkerClient } from '../../sim/simClient';
+import type { DebriefProgress } from '../../sim/debriefRunner';
+import type { DebriefAnalysis } from './debriefAnalysis';
 import { StintChart } from './StintChart';
 
 interface DebriefModalProps {
   race: RaceState;
-  simClient: SimWorkerClient;
+  /** Shared with the strategist's mark, so nothing is simulated twice. */
+  analysis: DebriefAnalysis | undefined;
+  driverId: string;
+  onSelectDriver: (driverId: string) => void;
   onReplayFrom: (checkpoint: RaceState, driverId: string) => void;
   onClose: () => void;
 }
@@ -130,47 +132,22 @@ function Verdict({
   );
 }
 
-export function DebriefModal({ race, simClient, onReplayFrom, onClose }: DebriefModalProps) {
+export function DebriefModal({
+  race,
+  analysis,
+  driverId,
+  onSelectDriver,
+  onReplayFrom,
+  onClose,
+}: DebriefModalProps) {
   // The cool-down lap keeps sending snapshots: analyse the race as it was when opened.
   const [final] = useState(race);
   const players = final.cars.filter((c) => c.isPlayer);
-  const [driverId, setDriverId] = useState(
-    () => (players.find((c) => c.driverId === final.selectedDriverId && !c.dnf) ?? players.find((c) => !c.dnf) ?? players[0]).driverId
-  );
-  const [checkpoints, setCheckpoints] = useState<RaceState[] | null>(null);
-  const [progress, setProgress] = useState<Record<string, DebriefProgress>>({});
-  const [error, setError] = useState<string | null>(null);
-  const finished = useRef(new Set<string>());
-
-  useEffect(() => {
-    let live = true;
-    void simClient.getCheckpoints().then((list) => {
-      if (live) setCheckpoints(list);
-    });
-    return () => {
-      live = false;
-    };
-  }, [simClient]);
-
   const car = players.find((c) => c.driverId === driverId)!;
-  const plan = useMemo(
-    () => (checkpoints ? planDebrief(final, checkpoints, driverId) : undefined),
-    [checkpoints, final, driverId]
-  );
-  const duels = useMemo(() => findStopDuels(final, car, 3), [final, car]);
-
-  useEffect(() => {
-    if (!plan || finished.current.has(plan.driverId)) return;
-    return runDebrief(
-      plan,
-      final,
-      (p) => {
-        if (p.done === p.total) finished.current.add(plan.driverId);
-        setProgress((prev) => ({ ...prev, [plan.driverId]: p }));
-      },
-      setError
-    );
-  }, [plan, final]);
+  const plan = analysis?.plan;
+  const checkpoints = analysis?.checkpoints;
+  const error = analysis?.error ?? null;
+  const duels = findStopDuels(final, car, 3);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -178,7 +155,7 @@ export function DebriefModal({ race, simClient, onReplayFrom, onClose }: Debrief
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const mine = progress[driverId];
+  const mine = analysis?.progress;
   const chartCars = [
     car,
     ...duels.map((d) => final.cars.find((c) => c.code === d.rivalCode)!),
@@ -210,10 +187,7 @@ export function DebriefModal({ race, simClient, onReplayFrom, onClose }: Debrief
                 type="button"
                 aria-pressed={c.driverId === driverId}
                 className={c.driverId === driverId ? 'active' : ''}
-                onClick={() => {
-                  setError(null);
-                  setDriverId(c.driverId);
-                }}
+                onClick={() => onSelectDriver(c.driverId)}
               >
                 <b>{c.code}</b> {c.dnf ? 'DNF' : c.disqualified ? 'DSQ' : `P${c.position}`}
                 <small>{stopsText(stopsOf(c))}</small>
@@ -222,6 +196,28 @@ export function DebriefModal({ race, simClient, onReplayFrom, onClose }: Debrief
           </div>
 
           <Verdict car={car} plan={plan} progress={mine} error={error} />
+
+          {analysis?.grade && (
+            <section>
+              <h3>
+                Tu nota de estratega: {analysis.grade.letter} ({analysis.grade.score}/100)
+              </h3>
+              <ul className="db-grade-lines">
+                {analysis.grade.lines.map((l) => (
+                  <li key={l.text}>
+                    <span>{l.text}</span>
+                    <b className={l.points > 0 ? 'up' : l.points < 0 ? 'down' : ''}>
+                      {l.points > 0 ? `+${l.points}` : l.points < 0 ? `−${-l.points}` : '='}
+                    </b>
+                  </li>
+                ))}
+              </ul>
+              <p className="db-note">
+                Todos empiezan con 70. La nota mide tus decisiones, no la suerte ni el coche: compara tus
+                paradas con las del ingeniero repitiendo la carrera.
+              </p>
+            </section>
+          )}
 
           {plan && (
             <section>

@@ -12,6 +12,7 @@ import {
 import { runMonteCarlo } from './actions';
 import { getSimClient } from './simClient';
 import { useCampaignStore } from './stores/campaignStore';
+import { trackPitMoments } from './stores/pitMomentStore';
 import { applySnapshot, useRaceStore } from './stores/raceStore';
 
 const recordedRaceIds = new Set<string>();
@@ -20,6 +21,7 @@ let lastRaceId: string | null = null;
 /** Side effects driven by worker snapshots (formerly useEffects in App). */
 function onSnapshot(state: RaceState): void {
   applySnapshot(state);
+  trackPitMoments(state);
 
   // New race loaded → run an initial strategy analysis for the selected driver
   const key = state.quali ? null : `${state.raceId}${state.qualified ? '-grid' : ''}`;

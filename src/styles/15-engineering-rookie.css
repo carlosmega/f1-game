@@ -1542,3 +1542,156 @@
     padding: 1px 5px;
   }
 }
+
+/* ── Race to the pit exit ──────────────────────────────────────── */
+.psh-duel {
+  --duel: #4ade80;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+.psh-duel.is-behind {
+  --duel: #f87171;
+}
+.psh-duel.is-tight {
+  --duel: #fbbf24;
+}
+.psh-duel-text {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+}
+.psh-duel-text strong {
+  font-size: 0.95rem;
+  color: var(--duel);
+  font-variant-numeric: tabular-nums;
+}
+.psh-duel-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+}
+.psh-duel-track {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #b91c1c, #7f1d1d 42%, #475569 50%, #14532d 58%, #16a34a);
+}
+.psh-duel-mid {
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: #f8fafc;
+}
+.psh-duel-mark {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: #f8fafc;
+  border: 4px solid var(--duel);
+  transition: left 220ms linear;
+}
+.psh-duel.is-tight .psh-duel-mark {
+  animation: pshPulse 520ms ease-in-out infinite alternate;
+}
+.psh-duel-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.68rem;
+  color: #94a3b8;
+}
+@keyframes pshPulse {
+  to {
+    transform: scale(1.35);
+  }
+}
+
+/* ── What just happened in the pits ────────────────────────────── */
+.pitstop-hud-card.psh-moment {
+  --tone: #38bdf8;
+  flex-direction: row;
+  align-items: center;
+  gap: 11px;
+  border-color: var(--tone);
+}
+.pitstop-hud-card.psh-moment.tone-good {
+  --tone: #4ade80;
+}
+.pitstop-hud-card.psh-moment.tone-bad {
+  --tone: #f87171;
+}
+.psh-moment.is-big {
+  padding: 13px 14px;
+  animation: pshMoment 420ms cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+.psh-moment-icon {
+  flex-shrink: 0;
+  color: var(--tone);
+}
+.psh-moment-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: #cbd5e1;
+}
+.psh-moment-text strong {
+  font-size: 0.95rem;
+  color: var(--tone);
+}
+.psh-moment.is-big .psh-moment-text strong {
+  font-size: 1.2rem;
+}
+.psh-moment-pos {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  color: #f8fafc;
+}
+@keyframes pshMoment {
+  from {
+    transform: translateX(-50%) scale(0.86);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .psh-moment.is-big,
+  .psh-duel.is-tight .psh-duel-mark {
+    animation: none;
+  }
+  .psh-duel-mark {
+    transition: none;
+  }
+}
+/* Clear of the tab that folds the dock, and the battle label clear of the taller card. */
+@media (max-width: 760px) {
+  .cinema-stage:not(.dock-collapsed) .pitstop-hud-card {
+    margin-bottom: 14px;
+  }
+}
+.cinema-stage:has(.psh-duel) .battle-banner {
+  margin-bottom: 62px;
+}
+@media (max-height: 520px) {
+  .cinema-stage:has(.psh-duel) .battle-banner {
+    margin-bottom: 0;
+  }
+  .psh-duel-ends {
+    display: none;
+  }
+}

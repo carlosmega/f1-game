@@ -4,7 +4,7 @@ import { hasCircuitScenery } from '../scene/CircuitScenery';
 import { buildBarrierGeometry } from '../geometry/trackGeometry';
 import { buildHighResTrackSamples, type HighResTrackSample } from '../geometry/trackSamples';
 import { buildFootprints, buildStandPlacements, findBankingRelicSite } from '../geometry/tracksideLayout';
-import { buildTracksideCameras } from '../geometry/tracksideCameras';
+import { buildTracksideCameras, stationCoverage } from '../geometry/tracksideCameras';
 import {
   buildForestLayout,
   buildTreeGeometry,
@@ -32,6 +32,67 @@ function plant(id: string, densityScale = 0.4) {
   const layout = buildForestLayout(samples, getCircuitVisualTheme(id).forest!, { seed: 3, densityScale, obstacles, cameras });
   return { samples, stands, cameras, layout };
 }
+
+describe('grandstands', () => {
+  it.each(planted.map((c) => c.id))('%s: a full grandstand faces the pits, clear of the track', (id) => {
+    const { samples, stands } = plant(id);
+    const n = samples.length;
+    const line = samples[Math.floor(0.992 * n)];
+    // The stand across the road from the start and finish line, on the side without the pit lane.
+    const main = stands.find((st) => Math.hypot(st.x - line.x, st.z - line.z) < 30);
+    expect(main).toBeDefined();
+    expect((main!.x - line.x) * line.rx + (main!.z - line.z) * line.rz).toBeLessThan(0);
+    expect(main!.length).toBeGreaterThanOrEqual(getCircuitById(id).isStreetCircuit ? 48 : 90);
+    for (const st of stands) {
+      // The front row, along the whole stand, stays behind the barrier of every leg of the track.
+      for (let k = -4; k <= 4; k++) {
+        const x = st.x + Math.sin(st.rotationY) * (k / 8) * st.length + Math.cos(st.rotationY) * 4.5;
+        const z = st.z + Math.cos(st.rotationY) * (k / 8) * st.length - Math.sin(st.rotationY) * 4.5;
+        expect(nearest(samples, x, z)).toBeGreaterThan(10);
+      }
+    }
+  });
+});
+
+describe('TV cameras and the forest', () => {
+  it.each(planted.map((c) => c.id))('%s: no tree stands between a camera and the track it covers', (id) => {
+    const { samples, cameras, layout } = plant(id);
+    const n = samples.length;
+    let inTheWay = 0;
+    for (const cam of cameras) {
+      const [from, to] = stationCoverage(cam);
+      for (let i = Math.round(from * n); i <= Math.round(to * n); i += Math.max(1, Math.round(n / 300))) {
+        const s = samples[((i % n) + n) % n];
+        const dx = s.x - cam.x;
+        const dz = s.z - cam.z;
+        const len = Math.hypot(dx, dz);
+        for (const t of layout.trees) {
+          const px = t.x - cam.x;
+          const pz = t.z - cam.z;
+          const along = (px * dx + pz * dz) / (len * len);
+          if (along <= 0.05 || along >= 0.95) continue;
+          // The trunk and the heart of the crown: two metres either side of the line.
+          if (Math.abs(px * dz - pz * dx) / len > 2) continue;
+          if (t.y + speciesHeight(t.species) * t.scale > cam.y + (s.y + 0.9 - cam.y) * along) inTheWay++;
+        }
+      }
+    }
+    expect(inTheWay).toBe(0);
+  });
+
+  it.each(planted.map((c) => c.id))('%s: clearing the lines of sight costs few trees', (id) => {
+    const { samples, stands, cameras, layout } = plant(id);
+    const isStreet = Boolean(getCircuitVisualTheme(id).isStreetCircuit);
+    const blind = buildForestLayout(samples, getCircuitVisualTheme(id).forest!, {
+      seed: 3,
+      densityScale: 0.4,
+      obstacles: buildFootprints(samples, stands, id, isStreet),
+      cameras: cameras.map((c) => ({ x: c.x, z: c.z })),
+    });
+    expect(layout.trees.length).toBeLessThanOrEqual(blind.trees.length);
+    expect(layout.trees.length).toBeGreaterThan(blind.trees.length * 0.85);
+  });
+});
 
 describe('forest layout', () => {
   it.each(planted.map((c) => c.id))('%s: trees stay clear of the asphalt and the cameras', (id) => {

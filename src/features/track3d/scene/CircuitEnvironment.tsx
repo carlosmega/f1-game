@@ -377,12 +377,13 @@ export function CircuitEnvironment({
       normalMap: pbrPack?.grassNor ?? null,
       palette: theme.grass,
       canopy,
+      paved: Boolean(theme.pavedGround),
     };
     return {
       plainGrass: createGrassMaterial({ ...common, vertexColors: false }),
       bankGrass: createGrassMaterial({ ...common, vertexColors: true }),
     };
-  }, [pbrPack, instantGrass, theme.grass, canopy]);
+  }, [pbrPack, instantGrass, theme.grass, theme.pavedGround, canopy]);
   useEffect(
     () => () => {
       plainGrass.dispose();

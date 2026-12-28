@@ -1,4 +1,4 @@
-import { Bloom, EffectComposer, N8AO, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { Bloom, BrightnessContrast, EffectComposer, HueSaturation, N8AO, ToneMapping, Vignette } from '@react-three/postprocessing';
 import { useFrame } from '@react-three/fiber';
 import { ToneMappingMode } from 'postprocessing';
 import { useEffect, useMemo, useRef } from 'react';
@@ -15,6 +15,7 @@ import { type BlurCar, MotionBlurEffect } from './MotionBlurEffect';
  *   asphalt, under kerbs, walls and grandstands — the biggest "depth" win.
  * - Motion blur: the surroundings streak past while the cars the camera follows stay sharp.
  * - Bloom on HDR highlights only (sun glints on clearcoat, LEDs, wet track).
+ * - A light broadcast grade after the tone mapping (contrast and saturation).
  * - Khronos PBR Neutral tone mapping: keeps team liveries saturated and true to their hex
  *   colours while rolling off highlights (AgX looked washed-out on this art direction).
  * - 4x MSAA on the composer's render target: thin geometry (barriers, kerbs, building
@@ -71,6 +72,10 @@ export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; cl
         intensity={clean ? 0 : mode === 'full' ? 0.45 : 0.3}
       />
       <ToneMapping mode={ToneMappingMode.NEUTRAL} />
+      {/* The grade of a broadcast camera: a touch more contrast and colour than the neutral
+          curve leaves, so the picture does not look washed out in full sun. */}
+      <BrightnessContrast brightness={clean ? 0 : -0.012} contrast={clean ? 0 : 0.09} />
+      <HueSaturation saturation={clean ? 0 : 0.1} />
       <Vignette eskil={false} offset={0.32} darkness={clean ? 0 : 0.38} />
     </EffectComposer>
   );

@@ -56,7 +56,12 @@ function CoveredGrandstand({
     );
     const rows = [0, 1, 2, 3].map((tier) => {
       const [x, y] = tierAt(tier);
-      return new THREE.PlaneGeometry(length - 0.6, 1.05)
+      const row = new THREE.PlaneGeometry(length - 0.6, 1.05);
+      // One tile of crowd every 42 m, whatever the stand's length, and each tier starts
+      // somewhere else along it so the same faces never line up above one another.
+      const uv = row.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * (length / 42) + tier * 0.37);
+      return row
         .rotateX(-0.12)
         .rotateY(Math.PI / 2)
         .translate(x + 1.2, y + 0.1, 0);

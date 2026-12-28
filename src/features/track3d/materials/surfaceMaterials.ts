@@ -48,12 +48,15 @@ export function createGrassMaterial({
   palette,
   canopy,
   vertexColors,
+  paved = false,
 }: {
   map: THREE.Texture;
   normalMap: THREE.Texture | null;
   palette: GrassPalette;
   canopy: CanopyMap | null;
   vertexColors: boolean;
+  /** City ground: the palette is stone, laid in slabs, and nothing is mown. */
+  paved?: boolean;
 }): THREE.MeshLambertMaterial {
   // Lambert: turf has no grazing-angle sheen, which turned the distant plain white.
   const mat = new THREE.MeshLambertMaterial({
@@ -63,7 +66,7 @@ export function createGrassMaterial({
     vertexColors,
   });
   mat.name = 'grass';
-  mat.userData.clean = vertexColors ? '#82c37e' : '#74b874';
+  mat.userData.clean = paved ? '#c9cdd2' : vertexColors ? '#82c37e' : '#74b874';
   const blank = canopy ? null : whiteTexture();
   const uniforms = {
     uShade: { value: new THREE.Color(palette[0]) },
@@ -126,7 +129,16 @@ export function createGrassMaterial({
           float mowAxis = dot(vGround, vec2(0.819, 0.574));
           float mowSoft = 1.0 - smoothstep(0.2, 0.75, fwidth(mowAxis) / 3.6);
           float mow = smoothstep(-0.35, 0.35, sin(mowAxis * 0.8727)) * 2.0 - 1.0;
-          float lawn = (1.0 - woods) * smoothstep(0.5, 0.95, open);
+          float lawn = (1.0 - woods) * smoothstep(0.5, 0.95, open) * ${paved ? '0.0' : '1.0'};
+          ${
+            paved
+              ? `// Paving slabs, their joints fading out where they would only shimmer.
+          vec2 slab = abs(fract(vGround / 3.6) - 0.5);
+          float joint = smoothstep(0.478, 0.494, max(slab.x, slab.y));
+          grass *= 1.0 - 0.2 * joint * (1.0 - smoothstep(0.05, 0.3, max(fwidth(vGround.x), fwidth(vGround.y)) / 3.6));
+          grass *= 0.94 + 0.12 * sfHash(floor(vGround / 3.6));`
+              : ''
+          }
           grass *= 1.0 + 0.085 * mow * mowSoft * lawn * (0.4 + 0.6 * broad);
           grass *= 1.0 + 0.16 * (sfNoise(vGround * 0.75 + 40.0) - 0.5) * lawn;
           grass = mix(grass, vec3(dot(grass, vec3(0.3, 0.59, 0.11))), 0.16);
@@ -134,7 +146,7 @@ export function createGrassMaterial({
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'grass-v7';
+  mat.customProgramCacheKey = () => (paved ? 'grass-v8-paved' : 'grass-v8');
   if (blank) mat.addEventListener('dispose', () => blank.dispose());
   return mat;
 }

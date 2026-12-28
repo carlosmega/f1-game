@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ForestSpec, TreeSpecies } from '../themes/circuitThemes';
 import type { GroundProbe } from './terrain';
+import { stationCoverage } from './tracksideCameras';
 import type { HighResTrackSample } from './trackSamples';
 
 /** Small, fast, seedable PRNG (mulberry32): the same circuit always grows the same forest. */
@@ -290,7 +291,11 @@ export function buildForestLayout(
     seed: number;
     densityScale?: number;
     obstacles?: ForestObstacle[];
-    cameras?: ReadonlyArray<{ x: number; z: number }>;
+    /**
+     * TV cameras. Nothing grows around the tripod, and with `y`, `progress` and `reach` nothing
+     * tall grows between the lens and the stretch of track it covers either.
+     */
+    cameras?: ReadonlyArray<{ x: number; z: number; y?: number; progress?: number; reach?: number }>;
     margin?: number;
     groundY?: number;
     /** Terrain the trees stand on; without it, an estimate from the nearest stretch of track. */
@@ -353,6 +358,50 @@ export function buildForestLayout(
     return false;
   };
 
+  // Lines of sight of the TV cameras: from each lens to the car, every few metres of the track
+  // it covers. A long lens follows a car from 300 m away, and one tree on that line fills the
+  // picture with leaves.
+  const sights = cameras.flatMap((cam) => {
+    if (cam.y === undefined || cam.progress === undefined || cam.reach === undefined) return [];
+    const n = samples.length;
+    const [from, to] = stationCoverage({ progress: cam.progress, reach: cam.reach });
+    const stride = Math.max(1, Math.round(n / 480));
+    const points: Array<{ x: number; y: number; z: number }> = [];
+    let x0 = cam.x;
+    let x1 = cam.x;
+    let z0 = cam.z;
+    let z1 = cam.z;
+    for (let i = Math.round(from * n); i <= Math.round(to * n); i += stride) {
+      const s = samples[((i % n) + n) % n];
+      points.push({ x: s.x, y: s.y + 0.9, z: s.z });
+      x0 = Math.min(x0, s.x);
+      x1 = Math.max(x1, s.x);
+      z0 = Math.min(z0, s.z);
+      z1 = Math.max(z1, s.z);
+    }
+    return [{ x: cam.x, y: cam.y, z: cam.z, points, x0, x1, z0, z1 }];
+  });
+  /** Whether something `top` high and `radius` wide at (x, z) stands between a camera and the track. */
+  const hidesTrack = (x: number, z: number, top: number, radius: number): boolean => {
+    for (const cam of sights) {
+      if (x < cam.x0 - radius || x > cam.x1 + radius || z < cam.z0 - radius || z > cam.z1 + radius) continue;
+      const px = x - cam.x;
+      const pz = z - cam.z;
+      for (const p of cam.points) {
+        const dx = p.x - cam.x;
+        const dz = p.z - cam.z;
+        const len2 = dx * dx + dz * dz;
+        const t = (px * dx + pz * dz) / len2;
+        if (t <= 0.03 || t >= 0.97) continue;
+        if (Math.abs(px * dz - pz * dx) > radius * Math.sqrt(len2)) continue;
+        if (top > cam.y + (p.y - cam.y) * t - 0.6) return true;
+      }
+    }
+    return false;
+  };
+  const canopyRadius = (species: TreeSpecies, scale: number) =>
+    (species === 'poplar' ? 2.4 : species === 'conifer' ? 3.2 : species === 'shrub' ? 1.6 : 5.2) * scale + 2.5;
+
   const mix = spec.species;
   const totalWeight = mix.reduce((sum, m) => sum + m.weight, 0);
   const pickSpecies = (x: number, z: number): TreeSpecies => {
@@ -393,10 +442,17 @@ export function buildForestLayout(
         scale = Math.min(scale * 0.55, LOW_TREE_MAX_HEIGHT / speciesHeight(species));
       }
       if (blocked(x, z, 4)) continue;
+      const y = ground ? ground(x, z).y - 0.2 : near ? groundAt(near.s, d, Math.max(near.s.wallOffL, near.s.wallOffR)) : groundY - 0.25;
+      if (hidesTrack(x, z, y + speciesHeight(species) * scale, canopyRadius(species, scale))) {
+        // The two draws this tree would have made, so the rest of the forest stays where it was.
+        rnd();
+        rnd();
+        continue;
+      }
       trees.push({
         species,
         x,
-        y: ground ? ground(x, z).y - 0.2 : near ? groundAt(near.s, d, Math.max(near.s.wallOffL, near.s.wallOffR)) : groundY - 0.25,
+        y,
         z,
         scale,
         rotY: rnd() * Math.PI * 2,
@@ -424,12 +480,19 @@ export function buildForestLayout(
         const z = s.z + s.rz * out + s.rx * along;
         const near = nearest(x, z);
         if (!near || near.d < Math.abs(off) - 1.2 || blocked(x, z, 1.5)) continue;
+        const y = ground ? ground(x, z).y - 0.12 : groundAt(s, Math.abs(off), Math.abs(off) - 2) - 0.1;
+        const size = scale * (0.85 + rnd() * 0.3);
+        if (hidesTrack(x, z, y + speciesHeight('shrub') * size, canopyRadius('shrub', size))) {
+          rnd();
+          rnd();
+          continue;
+        }
         trees.push({
           species: 'shrub',
           x,
-          y: ground ? ground(x, z).y - 0.12 : groundAt(s, Math.abs(off), Math.abs(off) - 2) - 0.1,
+          y,
           z,
-          scale: scale * (0.85 + rnd() * 0.3),
+          scale: size,
           rotY: rnd() * Math.PI * 2,
           tint: rnd(),
           trackDist: near.d,

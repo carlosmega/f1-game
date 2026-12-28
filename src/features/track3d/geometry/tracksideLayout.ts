@@ -157,7 +157,8 @@ export interface StandPlacement {
 type StandSpec = [progress: number, side: -1 | 1, length: number, tricolor?: boolean];
 
 const DEFAULT_STANDS: StandSpec[] = [
-  [0.992, -1, 48],
+  // The main grandstand, facing the pits along the start and finish straight.
+  [0.992, -1, 132],
   [0.36, -1, 36],
   [0.72, 1, 36],
 ];
@@ -191,12 +192,14 @@ export function buildStandPlacements(
 ): StandPlacement[] {
   const n = samples.length;
   if (n < 10) return [];
-  const minClear = isStreet ? 10.5 : 14.5;
+  // The front row stands 5 m behind the barrier: 14.3 m from the centre line on an ordinary
+  // straight. Anything stricter than that drops the stand in front of its own piece of track.
+  const minClear = isStreet ? 10.5 : 13.4;
   const clearOfTrack = (x: number, z: number) =>
     samples.every((s) => (s.x - x) ** 2 + (s.z - z) ** 2 >= minClear * minClear);
   const out: StandPlacement[] = [];
   const specs = [...DEFAULT_STANDS, ...(EXTRA_STANDS[circuitId] ?? [])];
-  for (const [prog, side, length, tricolor] of specs) {
+  for (const [prog, side, wanted, tricolor] of specs) {
     const s = samples[Math.floor((((prog % 1) + 1) % 1) * n) % n];
     const lateral = side * ((side > 0 ? s.wallOffR : s.wallOffL) + (isStreet ? 8.5 : circuitId === 'mexico' && prog > 0.8 && prog < 0.9 ? 8.8 : 9.5));
     const x = s.x + s.rx * lateral;
@@ -205,15 +208,20 @@ export function buildStandPlacements(
     const rotationY = side > 0 ? s.heading : s.heading + Math.PI;
     const cos = Math.cos(rotationY);
     const sin = Math.sin(rotationY);
-    let clear = true;
-    for (const zf of [-0.5, -0.25, 0, 0.25, 0.5]) {
-      for (const xo of [-4, 0, 4.5]) {
-        clear &&= clearOfTrack(x + sin * zf * length + cos * xo, z + cos * zf * length - sin * xo);
+    const fits = (length: number) => {
+      const along = Math.max(5, Math.ceil(length / 12));
+      for (let k = 0; k <= along; k++) {
+        const zf = k / along - 0.5;
+        for (const xo of [-4, 0, 4.5]) {
+          if (!clearOfTrack(x + sin * zf * length + cos * xo, z + cos * zf * length - sin * xo)) return false;
+        }
       }
-    }
-    // Never on top of a stand already placed.
-    clear &&= out.every((o) => Math.hypot(o.x - x, o.z - z) > (o.length + length) / 2 - 1 || Math.hypot(o.x - x, o.z - z) > 60);
-    if (!clear) continue;
+      // Never on top of a stand already placed.
+      return out.every((o) => Math.hypot(o.x - x, o.z - z) > (o.length + length) / 2 + 1);
+    };
+    // A long stand is a straight box: where the track bends away it is built shorter.
+    const length = [wanted, wanted * 0.7, Math.min(wanted, 48), 34].find((l) => l >= 30 && fits(l));
+    if (length === undefined) continue;
     out.push({
       x,
       y: s.y - lateral * Math.sin(s.bankAngle) * 0.25,

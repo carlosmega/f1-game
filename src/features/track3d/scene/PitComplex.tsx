@@ -85,6 +85,50 @@ function drawFacade(teams: readonly TeamDefinition[], fascia: string, title: str
   return tex;
 }
 
+/** Depth of the building, front to back. */
+const DEPTH = 8.7;
+
+/**
+ * Ends and back of the building: cladding panels, a glazed stair core, the paddock doors and
+ * the same fascia band as the front. One tile is one building depth wide.
+ */
+function drawCladding(fascia: string, anisotropy: number) {
+  const S = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const px = S / DEPTH;
+  const Y = (y: number) => S - (y / HEIGHT) * S;
+  const box = (x0: number, y0: number, x1: number, y1: number, fill: string | CanvasGradient) => {
+    ctx.fillStyle = fill;
+    ctx.fillRect(x0 * px, Y(y1), (x1 - x0) * px, Y(y0) - Y(y1));
+  };
+  box(0, 0, DEPTH, HEIGHT, '#dfe3e6');
+  // Panel joints, and the shade each row of panels throws on the one below.
+  for (let x = 0; x < DEPTH; x += 1.45) box(x, 0, x + 0.03, HEIGHT, '#bcc3c9');
+  for (let y = 1.2; y < 7; y += 1.2) box(0, y, DEPTH, y + 0.035, '#c6ccd1');
+  // Stair core behind glass.
+  const glass = ctx.createLinearGradient(0, Y(7), 0, Y(0.4));
+  glass.addColorStop(0, '#6c93b1');
+  glass.addColorStop(0.45, '#a9c6d8');
+  glass.addColorStop(0.47, '#49697a');
+  glass.addColorStop(1, '#2a3f4b');
+  box(3.3, 0.4, 5.4, 7.0, glass);
+  for (let y = 0.4; y < 7; y += 1.1) box(3.3, y, 5.4, y + 0.05, '#dfe4e8');
+  box(4.32, 0.4, 4.38, 7.0, '#dfe4e8');
+  // Paddock doors and a service shutter.
+  box(0.7, 0, 1.7, 2.2, '#3a424b');
+  box(6.3, 0, 8.1, 2.9, '#aab1b8');
+  for (let y = 0.25; y < 2.9; y += 0.25) box(6.3, y, 8.1, y + 0.02, '#8f979f');
+  box(0, 0, DEPTH, 0.35, '#8d949b');
+  box(0, 7.2, DEPTH, HEIGHT, fascia);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
 /** The pit building beside the start straight: garages, hospitality floor, podium and roof. */
 export function PitComplex({
   baseX,
@@ -105,9 +149,27 @@ export function PitComplex({
 }) {
   const facade = useMemo(() => drawFacade(teams, fascia, title, anisotropy), [teams, fascia, title, anisotropy]);
   useEffect(() => () => facade.dispose(), [facade]);
+  const cladding = useMemo(() => drawCladding(fascia, anisotropy), [fascia, anisotropy]);
+  useEffect(() => () => cladding.dispose(), [cladding]);
 
   const front = baseX - 4.4;
   const mid = (Z0 + Z1) / 2;
+  // The two ends and the back, which were bare walls: one sheet each over the body.
+  const walls = useMemo(() => {
+    const x0 = front + 4.38 - DEPTH / 2;
+    const end = (z: number, turn: number) =>
+      new THREE.PlaneGeometry(DEPTH, HEIGHT).rotateY(turn).translate(x0 + DEPTH / 2, HEIGHT / 2, z);
+    const back = new THREE.PlaneGeometry(LENGTH - 0.1, HEIGHT);
+    const uv = back.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * Math.round(LENGTH / DEPTH));
+    back.rotateY(Math.PI / 2).translate(x0 + DEPTH + 0.03, HEIGHT / 2, mid);
+    const list = [end(Z0 + 0.02, Math.PI), end(Z1 - 0.02, 0), back];
+    const merged = mergeGeometries(list)!;
+    list.forEach((g) => g.dispose());
+    return merged;
+  }, [front, mid]);
+  useEffect(() => () => walls.dispose(), [walls]);
+
   const { white, glass } = useMemo(() => {
     const merge = (list: THREE.BufferGeometry[]) => {
       const g = mergeGeometries(list)!;
@@ -120,7 +182,7 @@ export function PitComplex({
     return {
       white: merge([
         // Body (its footings reach down any slope), over-hanging roof with a thin leading edge, floor slab and podium balcony.
-        box(8.7, HEIGHT + 9, LENGTH - 0.1, front + 4.38, HEIGHT / 2 - 4.5, mid),
+        box(DEPTH, HEIGHT + 9, LENGTH - 0.1, front + 4.38, HEIGHT / 2 - 4.5, mid),
         box(12.6, 0.28, LENGTH + 2.4, front + 2.7, HEIGHT + 0.55, mid),
         box(10.4, 0.3, LENGTH + 1, front + 3.6, HEIGHT + 0.28, mid),
         box(1.5, 0.14, LENGTH, front - 0.75, 4.2, mid),
@@ -168,6 +230,9 @@ export function PitComplex({
           metalness={0.05}
           userData={{ clean: 'keep' }}
         />
+      </mesh>
+      <mesh geometry={walls} receiveShadow>
+        <meshStandardMaterial map={cladding} roughness={0.6} metalness={0.05} userData={{ clean: 'keep' }} />
       </mesh>
       <mesh geometry={glass}>
         <meshStandardMaterial

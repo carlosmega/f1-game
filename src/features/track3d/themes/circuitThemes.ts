@@ -33,6 +33,8 @@ export interface CircuitVisualTheme {
   hasSea?: boolean;
   hasCitySkyline?: boolean;
   hasHangars?: boolean;
+  /** The ground beyond the barriers is city paving, not grass (`grass` then holds stone tones). */
+  pavedGround?: boolean;
   /** Raced after dark under floodlights. */
   night?: boolean;
 }
@@ -133,7 +135,9 @@ const CIRCUIT_THEMES: Record<string, CircuitVisualTheme> = {
     hasCitySkyline: true,
   },
   monaco: {
-    grass: ['#5a7436', '#7f9348', '#a69a68'],
+    // Quays and squares: Monaco has no lawns beside the track.
+    grass: ['#7d8085', '#a3a4a2', '#b3ab9c'],
+    pavedGround: true,
     forest: {
       spacing: 19,
       cover: 0.34,

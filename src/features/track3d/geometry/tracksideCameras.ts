@@ -31,6 +31,15 @@ const COVER_AFTER = 0.024;
 const MAX_AHEAD = 0.115;
 /** Furthest past a station the car may run while the next one still has a hill in the way. */
 const MAX_BEHIND = 0.065;
+/**
+ * Stretch of the lap, as [from, to] progress, over which a station is the one on air: from where
+ * it first sees the car coming until the car is past it.
+ */
+export function stationCoverage(station: Pick<TracksideCameraStation, 'progress' | 'reach'>): [number, number] {
+  const before = Math.min(MAX_AHEAD, Math.max(0.02, station.reach));
+  return [station.progress - before, station.progress + COVER_AFTER + 0.01];
+}
+
 /** Tallest crane, over the usual tripod height (m). */
 const MAX_EXTRA_HEIGHT = 14;
 /** Anything lower than this over the road on the line of sight hides the car: barriers, banks. */

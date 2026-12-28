@@ -4,7 +4,9 @@ import { applyDriverCommand, stepRaceSimulation } from '../race/raceSimulator';
 import { needsSecondCompound } from '../race/tyreRule';
 import { SeededRNG } from '../rng';
 import type { CarState, DriverStrategyCommand, RaceState, TyreCompound } from '../types';
-import { slickFor } from './rivalWall';
+import { findDriver, findTeam } from '../roster/roster';
+import { slickFor, wearFactorOf } from './rivalWall';
+import { planDryStops } from './stintModel';
 
 /**
  * Post-race debrief: what the player's stops gained or lost, and «what if» replays.
@@ -25,6 +27,8 @@ export interface DebriefScenario {
   driverId: string;
   label: string;
   stops: PlannedStop[];
+  /** The plan on paper that the engineer would have followed. */
+  engineer?: boolean;
 }
 
 export interface ScenarioComparison {
@@ -160,6 +164,26 @@ const sameStops = (a: readonly PlannedStop[], b: readonly PlannedStop[]) =>
 const lapsText = (stops: readonly PlannedStop[]) =>
   stops.map((s) => `V${s.lap} ${COMPOUND_SPECS[s.compound].label.replace(/ \(.*/, '').toLowerCase()}`).join(' + ');
 
+/** Two plans are the same call if every stop is on the same tyres within a couple of laps. */
+export function samePlan(a: readonly PlannedStop[], b: readonly PlannedStop[], laps = 2): boolean {
+  return a.length === b.length && a.every((s, i) => s.compound === b[i].compound && Math.abs(s.lap - b[i].lap) <= laps);
+}
+
+/**
+ * What the engineer would have done: the quickest plan on paper for the tyres the car started
+ * on. Null where a plan made on the grid means nothing: sprints and races on wet tyres.
+ */
+export function engineerPlan(state: RaceState, car: CarState): PlannedStop[] | null {
+  const start = car.stints?.[0]?.compound;
+  if (!start || state.raceFormat === 'SPRINT') return null;
+  if ((car.stints ?? []).some((s) => COMPOUND_SPECS[s.compound].isWet)) return null;
+  const wear = wearFactorOf(findTeam(state.roster, car.teamId), findDriver(state.roster, car.driverId));
+  const circuit = getCircuitById(state.circuitId);
+  // The walls disagree a little about each plan; the engineer goes by the numbers alone.
+  const plan = planDryStops(circuit, start, state.totalLaps, { gaussian: () => 0 }, wear);
+  return plan.laps.map((lap, i) => ({ lap, compound: plan.compounds[i] }));
+}
+
 /** The alternatives worth asking about after this race, most relevant first. */
 export function buildScenarios(state: RaceState, car: CarState, max = 5): DebriefScenario[] {
   const actual = stopsOf(car);
@@ -167,16 +191,19 @@ export function buildScenarios(state: RaceState, car: CarState, max = 5): Debrie
   const total = state.totalLaps;
   const wetRace = (car.stints ?? []).some((s) => COMPOUND_SPECS[s.compound].isWet);
   const list: DebriefScenario[] = [];
-  const add = (label: string, stops: PlannedStop[]) => {
+  const add = (label: string, stops: PlannedStop[], engineer?: boolean) => {
     const sorted = [...stops].sort((a, b) => a.lap - b.lap);
     if (list.length >= max || sameStops(sorted, actual) || !isValidPlan(state, car, sorted)) return;
     if (list.some((s) => sameStops(s.stops, sorted))) return;
-    list.push({ id: lapsText(sorted), driverId: car.driverId, label, stops: sorted });
+    list.push({ id: lapsText(sorted), driverId: car.driverId, label, stops: sorted, engineer });
   };
   const moved = (i: number, lap: number, compound = actual[i].compound) =>
     actual.map((s, k) => (k === i ? { lap, compound } : s));
   const nearest = (lap: number) =>
     actual.reduce((b, s, i) => (Math.abs(s.lap - lap) < Math.abs(actual[b].lap - lap) ? i : b), 0);
+
+  const engineer = engineerPlan(state, car);
+  if (engineer && !samePlan(engineer, actual)) add('El plan del ingeniero', engineer, true);
 
   if (actual.length === 0) {
     const start = car.stints?.[0]?.compound ?? car.compound;

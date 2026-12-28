@@ -1,23 +1,97 @@
-import { ArrowRight, CheckCircle2, Gauge, Wrench, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, CheckCircle2, Gauge, ShieldCheck, TrendingDown, Trophy, Wrench, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { COMPOUND_SPECS } from '../../domain/physics/physics';
+import { momentTone, TOO_CLOSE_SEC, type PitExitDuel, type PitMoment } from '../../domain/race/pitDuel';
 import { resolvePitStage } from '../../domain/race/pitStatus';
-import type { CarState, DriverStrategyCommand, RaceState, TyreCompound } from '../../domain/types';
+import type { CarState, DriverStrategyCommand, RaceState } from '../../domain/types';
 
 interface PitStopOverlayProps {
   raceState: RaceState;
   selectedDriverId: string;
+  /** By player car: who it is racing to the pit exit. */
+  duels: Record<string, PitExitDuel>;
+  /** A place just won or lost through the pit lane, or a car just back on track. */
+  moment: PitMoment | null;
   onSelectDriver: (driverId: string) => void;
   onUpdateCommand: (driverId: string, patch: Partial<DriverStrategyCommand>) => void;
 }
 
-interface RecentPitComplete {
-  driverId: string;
-  code: string;
-  teamColor: string;
-  position: number;
-  compound: TyreCompound;
-  expiresAtSimTime: number;
+const sec = (v: number) => Math.abs(v).toFixed(1).replace('.', ',');
+
+/** Half of the bar, in seconds. */
+const BAR_SEC = 4;
+
+/** The race to the pit exit: which side of the rival the car is going to come out on. */
+function ExitDuelBar({ duel }: { duel: PitExitDuel }) {
+  const m = duel.marginSec;
+  const tight = Math.abs(m) < TOO_CLOSE_SEC;
+  const tone = tight ? 'tight' : m > 0 ? 'ahead' : 'behind';
+  const at = 50 + (Math.max(-BAR_SEC, Math.min(BAR_SEC, m)) / BAR_SEC) * 46;
+  return (
+    <div className={`psh-duel is-${tone}`}>
+      <div className="psh-duel-text">
+        <span>
+          <i className="psh-duel-dot" style={{ backgroundColor: duel.rivalColor }} aria-hidden="true" />
+          Contra <b>{duel.rivalCode}</b>
+        </span>
+        <strong>
+          {tight ? '¡Van a la par!' : m > 0 ? `Sales ${sec(m)}\u00a0s delante` : `Sales ${sec(m)}\u00a0s detrás`}
+        </strong>
+      </div>
+      <div className="psh-duel-track" aria-hidden="true">
+        <span className="psh-duel-mid" />
+        <span className="psh-duel-mark" style={{ left: `${at}%` }} />
+      </div>
+      <div className="psh-duel-ends" aria-hidden="true">
+        <span>Detrás</span>
+        <span>Delante</span>
+      </div>
+    </div>
+  );
+}
+
+function momentText(m: PitMoment): { title: string; detail: string } {
+  const rival = m.rivalCode ?? '';
+  const gap = m.marginSec === null ? '' : `${sec(m.marginSec)}\u00a0s`;
+  switch (m.kind) {
+    case 'UNDERCUT':
+      return { title: '¡Undercut logrado!', detail: `${m.code} paró antes y le gana la posición a ${rival} por ${gap}.` };
+    case 'OVERCUT':
+      return { title: '¡Overcut logrado!', detail: `${m.code} aguantó en pista y le gana la posición a ${rival} por ${gap}.` };
+    case 'DEFENDED':
+      return { title: '¡Posición defendida!', detail: `${rival} paró antes para pasar a ${m.code} y sale ${gap} detrás.` };
+    case 'LOST':
+      return { title: 'Posición perdida en boxes', detail: `${rival} sale ${gap} por delante de ${m.code}.` };
+    case 'EXIT_AHEAD':
+      return { title: `¡Sale delante de ${rival}!`, detail: `${m.code} vuelve a pista en P${m.position}, con ${gap} de margen.` };
+    case 'EXIT_BEHIND':
+      return { title: `Sale detrás de ${rival}`, detail: `${m.code} vuelve a pista en P${m.position}, a ${gap}.` };
+    case 'EXIT_CLEAR':
+      return { title: 'Sale con pista libre', detail: `${m.code} vuelve en P${m.position}, sin nadie cerca.` };
+  }
+}
+
+function MomentCard({ moment, onSelect }: { moment: PitMoment; onSelect: () => void }) {
+  const tone = momentTone(moment.kind);
+  const big = !moment.kind.startsWith('EXIT_');
+  const { title, detail } = momentText(moment);
+  const Icon = tone === 'bad' ? TrendingDown : moment.kind === 'DEFENDED' ? ShieldCheck : big ? Trophy : CheckCircle2;
+  return (
+    <div
+      key={moment.id}
+      className={`pitstop-hud-card psh-moment tone-${tone}${big ? ' is-big' : ''}`}
+      role="status"
+      aria-live="polite"
+      onClick={onSelect}
+    >
+      <Icon size={big ? 26 : 20} className="psh-moment-icon" />
+      <div className="psh-moment-text">
+        <strong>{title}</strong>
+        <span>{detail}</span>
+      </div>
+      <b className="psh-moment-pos">P{moment.position}</b>
+    </div>
+  );
 }
 
 /**
@@ -27,12 +101,12 @@ interface RecentPitComplete {
 export function PitStopOverlay({
   raceState,
   selectedDriverId,
+  duels,
+  moment,
   onSelectDriver,
   onUpdateCommand,
 }: PitStopOverlayProps) {
   const [pitInitMap, setPitInitMap] = useState<Record<string, number>>({});
-  const [recentComplete, setRecentComplete] = useState<RecentPitComplete | null>(null);
-  const prevStopsRef = useRef<Record<string, number>>({});
 
   const playerCars = raceState.cars.filter((c) => c.isPlayer && !c.dnf);
 
@@ -50,7 +124,7 @@ export function PitStopOverlay({
   });
   const activePitCar = prioritized.find((c) => c.inPitLane || c.strategy.pitRequested) ?? null;
 
-  // Track initial pitTimer when a player car enters pit lane + detect completed stops for a brief toast
+  // Track initial pitTimer when a player car enters pit lane
   useEffect(() => {
     const players = raceState.cars.filter((c) => c.isPlayer && !c.dnf);
 
@@ -70,56 +144,20 @@ export function PitStopOverlay({
       }
       return changed ? next : prev;
     });
-
-    const prevStops = prevStopsRef.current;
-    for (const c of players) {
-      const oldStops = prevStops[c.driverId];
-      if (oldStops !== undefined && c.pitStops > oldStops && !c.inPitLane) {
-        setRecentComplete({
-          driverId: c.driverId,
-          code: c.code,
-          teamColor: c.teamColor,
-          position: c.position,
-          compound: c.compound,
-          expiresAtSimTime: raceState.elapsedTime + 5.5,
-        });
-      }
-      prevStops[c.driverId] = c.pitStops;
-    }
   }, [raceState.elapsedTime, raceState.cars]);
 
   // Reset tracking when switching to a brand new race
   useEffect(() => {
-    prevStopsRef.current = {};
     setPitInitMap({});
-    setRecentComplete(null);
   }, [raceState.raceId]);
 
   if (raceState.status !== 'RACING') return null;
 
-  // Show brief green "BOX COMPLETADO" confirmation if no car is currently pitting/scheduled
-  if (!activePitCar) {
-    if (!recentComplete || raceState.elapsedTime > recentComplete.expiresAtSimTime) return null;
-    const compSpec = COMPOUND_SPECS[recentComplete.compound];
-    return (
-      <div className="pitstop-hud-card stage-complete" role="status" aria-live="polite">
-        <div className="psh-row">
-          <span className="psh-driver" style={{ borderLeftColor: recentComplete.teamColor }}>
-            <CheckCircle2 size={14} className="psh-ic-ok" />
-            <strong>{recentComplete.code}</strong>
-            <em className="psh-phase-tag tag-ok">BOX COMPLETADO</em>
-          </span>
-          <span className="psh-meta">
-            Sale en <b>P{recentComplete.position}</b> ·{' '}
-            <i className="psh-tyre-badge" style={{ borderColor: compSpec.color, color: compSpec.color }}>
-              {compSpec.shortLabel}
-            </i>{' '}
-            {compSpec.label} (100%)
-          </span>
-        </div>
-      </div>
-    );
+  // News first, unless the other car is in the middle of its own stop and this is a plain rejoin.
+  if (moment && (!moment.kind.startsWith('EXIT_') || !activePitCar?.inPitLane)) {
+    return <MomentCard moment={moment} onSelect={() => onSelectDriver(moment.driverId)} />;
   }
+  if (!activePitCar) return null;
 
   const initTimer = pitInitMap[activePitCar.driverId] ?? Math.max(activePitCar.pitTimer, 1);
   const { stage, progressPct } = resolvePitStage({
@@ -135,6 +173,7 @@ export function PitStopOverlay({
   const curSpec = COMPOUND_SPECS[activePitCar.compound];
   const nextSpec = COMPOUND_SPECS[activePitCar.strategy.nextCompound];
   const proj = raceState.pitProjections[activePitCar.driverId];
+  const duel = stage === 'SCHEDULED' ? undefined : duels[activePitCar.driverId];
   const hasWingRepair = (activePitCar.damage ?? 0) >= 15;
 
   const phaseLabel =
@@ -233,6 +272,7 @@ export function PitStopOverlay({
           )}
         </div>
       )}
+      {duel && <ExitDuelBar duel={duel} />}
     </div>
   );
 }

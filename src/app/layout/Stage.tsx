@@ -2,6 +2,9 @@ import { useEffect } from 'react';
 import { Camera, Timer, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
+import { playCue } from '../../features/audio/cues';
+import { analyse, carToAnalyse, stopAnalysis, useDebriefAnalysis } from '../../features/debrief/debriefAnalysis';
+import { StrategistCard } from '../../features/debrief/StrategistCard';
 import { BattleBanner } from '../../features/race-hud/BattleBanner';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
 import { EngineerCoachBanner } from '../../features/race-hud/EngineerCoachBanner';
@@ -14,6 +17,7 @@ import { QualiTower } from '../../features/qualifying/QualiTower';
 import { TacticalMap2D } from '../../features/tactical-map/TacticalMap2D';
 import { TrackMiniMap } from '../../features/tactical-map/TrackMiniMap';
 import { TrackScene3D } from '../../features/track3d/TrackScene3D';
+import { triggerHaptic } from '../../shared/haptics';
 import {
   applyMonteCarloRecommendation,
   formGridFromQuali,
@@ -30,6 +34,7 @@ import {
 } from '../actions';
 import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
+import { usePitMomentStore } from '../stores/pitMomentStore';
 import { useRaceStore } from '../stores/raceStore';
 import { isDockCollapsed, ui, useUiStore } from '../stores/uiStore';
 
@@ -276,8 +281,34 @@ function PreRaceBanner() {
 function FinishBanner() {
   const raceState = useRaceStore((s) => s.raceState!);
   const podium = raceState.cars.slice(0, 3);
+  const driverId = useDebriefAnalysis((s) => s.driverId);
+  const analysis = useDebriefAnalysis((s) => (s.driverId ? s.byDriver[s.driverId] : undefined));
+  const letter = analysis?.grade?.letter;
+
+  // Works out the player's mark as soon as the flag falls, on the race as it ended.
+  useEffect(() => {
+    const race = useRaceStore.getState().raceState!;
+    void analyse(race, carToAnalyse(race), getSimClient());
+    return stopAnalysis;
+  }, [raceState.raceId]);
+
+  useEffect(() => {
+    if (!letter) return;
+    triggerHaptic(letter === 'S' || letter === 'A' ? 'success' : 'medium');
+    if (!useCampaignStore.getState().settings.soundEnabled) return;
+    if (letter === 'S' || letter === 'A') playCue('great');
+    else if (letter === 'B') playCue('good');
+  }, [letter]);
+
   return (
     <div className="stage-banner finish-banner">
+      {driverId && (
+        <StrategistCard
+          code={raceState.cars.find((c) => c.driverId === driverId)?.code ?? ''}
+          analysis={analysis}
+          onOpen={() => ui.set({ showDebrief: true })}
+        />
+      )}
       <div>
         <span className="ov-kicker">
           {raceState.exhibition
@@ -357,8 +388,12 @@ function PitWall({ collapsed }: { collapsed: boolean }) {
 
 function PitStopStatus() {
   const raceState = useRaceStore((s) => s.raceState!);
+  const duels = usePitMomentStore((s) => s.duels);
+  const moment = usePitMomentStore((s) => s.moment);
   return (
     <PitStopOverlay
+      duels={duels}
+      moment={moment}
       raceState={raceState}
       selectedDriverId={raceState.selectedDriverId}
       onSelectDriver={selectDriver}

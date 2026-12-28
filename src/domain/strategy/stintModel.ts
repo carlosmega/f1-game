@@ -73,7 +73,7 @@ export function planDryStops(
   circuit: CircuitDefinition,
   start: TyreCompound,
   totalLaps: number,
-  rng: SeededRNG,
+  rng: Pick<SeededRNG, 'gaussian'>,
   wearFactor = 1,
   startWear: (compound: TyreCompound) => number = () => 0
 ): StopPlan {

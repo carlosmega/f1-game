@@ -22,6 +22,7 @@ import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
 import { useRaceStore } from '../stores/raceStore';
 import { ui, useUiStore } from '../stores/uiStore';
+import { analyse, carToAnalyse, useDebriefAnalysis } from '../../features/debrief/debriefAnalysis';
 
 const CarPrototypeModal = lazy(() =>
   import('../../features/garage/CarPrototypeModal').then((m) => ({ default: m.CarPrototypeModal }))
@@ -117,12 +118,16 @@ function RookieGuideOverlay() {
 
 function DebriefOverlay() {
   const race = useRaceStore((s) => s.raceState!);
+  const driverId = useDebriefAnalysis((s) => s.driverId) ?? carToAnalyse(race);
+  const analysis = useDebriefAnalysis((s) => s.byDriver[driverId]);
   if (race.status !== 'FINISHED') return null;
   return (
     <Suspense fallback={null}>
       <DebriefModal
         race={race}
-        simClient={getSimClient()}
+        analysis={analysis}
+        driverId={driverId}
+        onSelectDriver={(id) => void analyse(race, id, getSimClient())}
         onReplayFrom={replayFrom}
         onClose={closeDebrief}
       />

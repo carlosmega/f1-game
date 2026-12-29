@@ -15,6 +15,7 @@ import {
   saveLeagueConfig,
   startNewRace,
   toggleEngineerCoach,
+  toggleObjectives,
   updateCircuitCarSetup,
   updateSettings,
 } from '../actions';
@@ -106,8 +107,11 @@ function EngineeringOverlay() {
 
 function RookieGuideOverlay() {
   const showCoach = useCampaignStore((s) => s.settings.showEngineerCoach ?? true);
+  const showObjectives = useCampaignStore((s) => s.settings.showObjectives ?? true);
   return (
     <RookieGuideModal
+      showObjectives={showObjectives}
+      onToggleObjectives={toggleObjectives}
       showCoach={showCoach}
       onToggleCoach={toggleEngineerCoach}
       onOpenEngineering={() => ui.set({ showEngineering: true })}

@@ -28,7 +28,7 @@ const lapSecOf = (state: RaceState, circuit: CircuitDefinition) =>
 const racing = (c: CarState) => !c.dnf && !c.finished;
 
 /** Seconds `car` is ahead of `other` on the road right now (negative: behind). */
-function leadSec(state: RaceState, circuit: CircuitDefinition, car: CarState, other: CarState): number {
+export function leadSec(state: RaceState, circuit: CircuitDefinition, car: CarState, other: CarState): number {
   const profile = getSpeedProfile(circuit);
   return (timeProgress(profile, car.totalProgress) - timeProgress(profile, other.totalProgress)) * lapSecOf(state, circuit);
 }

@@ -168,6 +168,11 @@ export function toggleEngineerCoach(): void {
   updateSettings({ showEngineerCoach: !current });
 }
 
+export function toggleObjectives(): void {
+  const current = campaign().settings.showObjectives ?? true;
+  updateSettings({ showObjectives: !current });
+}
+
 // ---- Race control ------------------------------------------------------------------------
 
 export function setSimSpeed(speed: SimSpeed): void {

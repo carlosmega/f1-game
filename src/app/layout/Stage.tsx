@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Camera, Timer, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Trophy } from 'lucide-react';
+import { Camera, Timer, ChevronLeft, ChevronRight, Flag, FlaskConical, History, ListOrdered, Map as MapIcon, Maximize2, Sparkles, Target, Trophy } from 'lucide-react';
 import { getCircuitById } from '../../domain/circuits/circuits';
 import { createDefaultRoster } from '../../domain/roster/roster';
 import { playCue } from '../../features/audio/cues';
@@ -8,6 +8,7 @@ import { StrategistCard } from '../../features/debrief/StrategistCard';
 import { BattleBanner } from '../../features/race-hud/BattleBanner';
 import { CompactPitWallDock } from '../../features/race-hud/CompactPitWallDock';
 import { EngineerCoachBanner } from '../../features/race-hud/EngineerCoachBanner';
+import { ObjectiveStrip } from '../../features/race-hud/ObjectiveStrip';
 import { PitStopOverlay } from '../../features/race-hud/PitStopOverlay';
 import { TimingTower } from '../../features/race-hud/TimingTower';
 import { StartLightsOverlay } from '../../features/race-hud/StartLightsOverlay';
@@ -28,12 +29,14 @@ import {
   startQualifying,
   startRace,
   toggleEngineerCoach,
+  toggleObjectives,
   triggerSafetyCar,
   updateCommand,
   updateSettings,
 } from '../actions';
 import { getSimClient } from '../simClient';
 import { useCampaignStore } from '../stores/campaignStore';
+import { useObjectivesStore } from '../stores/objectivesStore';
 import { usePitMomentStore } from '../stores/pitMomentStore';
 import { useRaceStore } from '../stores/raceStore';
 import { isDockCollapsed, ui, useUiStore } from '../stores/uiStore';
@@ -284,6 +287,8 @@ function FinishBanner() {
   const driverId = useDebriefAnalysis((s) => s.driverId);
   const analysis = useDebriefAnalysis((s) => (s.driverId ? s.byDriver[s.driverId] : undefined));
   const letter = analysis?.grade?.letter;
+  const goals = useObjectivesStore((s) => s.goals);
+  const goalsSet = goals ? goals.done + goals.failed : 0;
 
   // Works out the player's mark as soon as the flag falls, on the race as it ended.
   useEffect(() => {
@@ -322,6 +327,13 @@ function FinishBanner() {
             </span>
           ))}
         </div>
+        {goals && goalsSet > 0 && (
+          <p className="goals-summary">
+            <Target size={14} aria-hidden="true" /> Objetivos: <b>{goals.done} de {goalsSet}</b>
+            {goals.bestStreak >= 2 && ` · racha de ${goals.bestStreak}`}
+            {goals.earnedM > 0 && ` · +$${goals.earnedM.toFixed(1).replace('.', ',')}M de presupuesto`}
+          </p>
+        )}
       </div>
       <div className="ov-actions">
         <button
@@ -352,16 +364,34 @@ function FinishBanner() {
 function CoachOverlay() {
   const showCoach = useCampaignStore((s) => s.settings.showEngineerCoach ?? true);
   const raceState = useRaceStore((s) => s.raceState!);
-  if (!showCoach) return null;
+  const showObjectives = useCampaignStore((s) => s.settings.showObjectives ?? true);
+  const objective = useObjectivesStore((s) => s.goals?.active ?? null);
+  const news = useObjectivesStore((s) => s.news);
+  const goal = showObjectives && raceState.status === 'RACING' && (objective !== null || news !== null);
+  if (!showCoach && !goal) return null;
   return (
-    <EngineerCoachBanner
-      raceState={raceState}
-      selectedDriverId={raceState.selectedDriverId}
-      onUpdateCommand={updateCommand}
-      onSelectDriver={selectDriver}
-      onOpenGuide={() => ui.set({ showRookieGuide: true })}
-      onHideCoach={toggleEngineerCoach}
-    />
+    <div className="engineer-stack">
+      {goal && (
+        <ObjectiveStrip
+          raceState={raceState}
+          objective={objective}
+          news={news}
+          onSelectDriver={selectDriver}
+          onHide={toggleObjectives}
+        />
+      )}
+      {showCoach && (
+        <EngineerCoachBanner
+          onlyNews={goal}
+          raceState={raceState}
+          selectedDriverId={raceState.selectedDriverId}
+          onUpdateCommand={updateCommand}
+          onSelectDriver={selectDriver}
+          onOpenGuide={() => ui.set({ showRookieGuide: true })}
+          onHideCoach={toggleEngineerCoach}
+        />
+      )}
+    </div>
   );
 }
 

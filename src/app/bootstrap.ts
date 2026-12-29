@@ -12,6 +12,7 @@ import {
 import { runMonteCarlo } from './actions';
 import { getSimClient } from './simClient';
 import { useCampaignStore } from './stores/campaignStore';
+import { trackObjectives, useObjectivesStore } from './stores/objectivesStore';
 import { trackPitMoments } from './stores/pitMomentStore';
 import { applySnapshot, useRaceStore } from './stores/raceStore';
 
@@ -22,6 +23,7 @@ let lastRaceId: string | null = null;
 function onSnapshot(state: RaceState): void {
   applySnapshot(state);
   trackPitMoments(state);
+  trackObjectives(state);
 
   // New race loaded → run an initial strategy analysis for the selected driver
   const key = state.quali ? null : `${state.raceId}${state.qualified ? '-grid' : ''}`;
@@ -35,7 +37,11 @@ function onSnapshot(state: RaceState): void {
     recordedRaceIds.add(state.raceId);
     useRaceStore.setState({ simSpeed: 0 });
     if (state.exhibition) return; // replayed from the debrief: no points, no prize
-    const season = applyRaceResultToSeason(useCampaignStore.getState().season, state);
+    const season = applyRaceResultToSeason(
+      useCampaignStore.getState().season,
+      state,
+      useObjectivesStore.getState().goals?.earnedM
+    );
     useCampaignStore.setState({ season });
     void saveSeason(season);
   }

@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   visualStyle: 'REALISTIC',
   showRacingLine: true,
   showEngineerCoach: true,
+  showObjectives: true,
   difficulty: 'ROOKIE',
   raceFormat: 'GP',
   monteCarloIterations: 240,

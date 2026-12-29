@@ -8,6 +8,7 @@ import {
   FlaskConical,
   Headphones,
   Route,
+  Target,
   Trophy,
   Wind,
   Wrench,
@@ -17,6 +18,8 @@ import {
 interface RookieGuideModalProps {
   showCoach: boolean;
   onToggleCoach: () => void;
+  showObjectives: boolean;
+  onToggleObjectives: () => void;
   onOpenEngineering: () => void;
   onClose: () => void;
 }
@@ -24,6 +27,8 @@ interface RookieGuideModalProps {
 export function RookieGuideModal({
   showCoach,
   onToggleCoach,
+  showObjectives,
+  onToggleObjectives,
   onOpenEngineering,
   onClose,
 }: RookieGuideModalProps) {
@@ -223,6 +228,11 @@ export function RookieGuideModal({
         </div>
 
         <div className="guide-footer">
+          <label className="guide-coach-toggle">
+            <input type="checkbox" checked={showObjectives} onChange={onToggleObjectives} />
+            <Target size={14} />
+            <span>Darme mini objetivos durante la carrera (cumplirlos da presupuesto)</span>
+          </label>
           <label className="guide-coach-toggle">
             <input type="checkbox" checked={showCoach} onChange={onToggleCoach} />
             <Headphones size={14} />

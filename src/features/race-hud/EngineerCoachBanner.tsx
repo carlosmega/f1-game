@@ -13,6 +13,8 @@ import type { DriverStrategyCommand, RaceState } from '../../domain/types';
 interface EngineerCoachBannerProps {
   raceState: RaceState;
   selectedDriverId: string;
+  /** Leave out the plain all-is-well reading: something else is using the space. */
+  onlyNews?: boolean;
   onUpdateCommand: (driverId: string, patch: Partial<DriverStrategyCommand>) => void;
   onSelectDriver: (driverId: string) => void;
   onOpenGuide: () => void;
@@ -22,6 +24,7 @@ interface EngineerCoachBannerProps {
 export function EngineerCoachBanner({
   raceState,
   selectedDriverId,
+  onlyNews,
   onUpdateCommand,
   onSelectDriver,
   onOpenGuide,
@@ -31,7 +34,7 @@ export function EngineerCoachBanner({
   if (raceState.status === 'PRE_RACE' || raceState.status === 'FINISHED') return null;
 
   const advice = evaluateEngineerAdvice(raceState, selectedDriverId);
-  if (!advice) return null;
+  if (!advice || (onlyNews && advice.severity === 'ok')) return null;
 
   const Icon =
     advice.severity === 'critical' || advice.severity === 'warning'

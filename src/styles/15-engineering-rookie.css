@@ -603,13 +603,20 @@
 
 /* ==================== LIVE RACE ENGINEER COACH BANNER ==================== */
 
-.engineer-coach-bar {
+.engineer-stack {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
   top: 44px;
   z-index: 14;
   width: min(560px, calc(100% - 464px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.engineer-coach-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1244,9 +1251,11 @@
     grid-template-columns: 1fr;
   }
 
-  .engineer-coach-bar {
+  .engineer-stack {
     width: calc(100% - 20px);
     top: 78px;
+  }
+  .engineer-coach-bar {
     flex-wrap: wrap;
   }
 
@@ -1693,5 +1702,171 @@
   }
   .psh-duel-ends {
     display: none;
+  }
+}
+
+/* ── The engineer's goals ──────────────────────────────────────── */
+.objective-strip {
+  --obj: #38bdf8;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px 10px;
+  overflow: hidden;
+  pointer-events: auto;
+  background: rgba(11, 16, 28, 0.92);
+  backdrop-filter: blur(10px);
+  border: 1px solid color-mix(in srgb, var(--obj) 60%, transparent);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  animation: objIn 260ms ease-out;
+}
+.objective-strip.is-risk {
+  --obj: #fbbf24;
+}
+.objective-strip.is-done {
+  --obj: #4ade80;
+  padding-bottom: 7px;
+  background: color-mix(in srgb, #4ade80 16%, #0b101c);
+  animation: objDone 420ms cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+.objective-strip.is-failed,
+.objective-strip.is-void {
+  --obj: #94a3b8;
+  padding-bottom: 7px;
+}
+.objective-strip.is-failed {
+  --obj: #f87171;
+}
+.obj-icon {
+  flex-shrink: 0;
+  color: var(--obj);
+}
+.obj-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+.obj-text strong {
+  overflow: hidden;
+  font-size: 0.86rem;
+  color: #f8fafc;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.obj-text strong i {
+  margin-right: 3px;
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-style: normal;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+}
+.obj-text span {
+  font-size: 0.73rem;
+  line-height: 1.3;
+  color: #cbd5e1;
+}
+.obj-value {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+.obj-streak {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+.obj-streak.is-hot svg {
+  color: #fb923c;
+}
+.obj-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: rgba(148, 163, 184, 0.22);
+}
+.obj-bar i {
+  display: block;
+  height: 100%;
+  background: var(--obj);
+  transition: width 220ms linear;
+}
+.goals-summary {
+  margin: 7px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+.goals-summary svg {
+  margin-right: 2px;
+  vertical-align: -2px;
+}
+/* Phones: with a goal on screen the advice keeps its title and its button. */
+@media (max-width: 900px) {
+  .engineer-stack:has(.objective-strip) .ec-text span {
+    display: none;
+  }
+  .engineer-stack:has(.objective-strip) .engineer-coach-bar {
+    flex-wrap: nowrap;
+  }
+  .engineer-stack:has(.objective-strip) .ec-text strong {
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+/* Held sideways: one line each, clear of the timing tower. */
+@media (max-height: 520px) {
+  .cinema-stage:has(.floating-tower-body) .engineer-stack {
+    left: 234px;
+    width: auto;
+    right: 10px;
+    transform: none;
+  }
+  .objective-strip.is-active .obj-text span {
+    display: none;
+  }
+  .objective-strip,
+  .objective-strip.is-done {
+    padding-top: 4px;
+    padding-bottom: 5px;
+  }
+}
+@keyframes objIn {
+  from {
+    transform: translateY(-8px);
+    opacity: 0;
+  }
+}
+@keyframes objDone {
+  from {
+    transform: scale(0.92);
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .objective-strip,
+  .objective-strip.is-done {
+    animation: none;
+  }
+  .obj-bar i {
+    transition: none;
   }
 }

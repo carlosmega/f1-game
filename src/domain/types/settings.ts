@@ -12,6 +12,8 @@ export interface AppSettings {
   showRacingLine?: boolean;
   /** Show live Race Engineer advice & rookie visual explanations during the race. */
   showEngineerCoach?: boolean;
+  /** Show the engineer's short goals during the race, and play for them. */
+  showObjectives?: boolean;
   /** Preferred race difficulty for new races. */
   difficulty?: DifficultyLevel;
   /** Preferred race format (Full GP vs 10-lap Sprint). */

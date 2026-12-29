@@ -1420,7 +1420,7 @@
   .battle-banner .bb-watch {
     min-height: 30px;
   }
-  .cinema-stage:has(.battle-banner) .engineer-coach-bar {
+  .cinema-stage:has(.battle-banner) .engineer-stack {
     top: 88px;
   }
 }

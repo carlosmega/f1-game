@@ -43,10 +43,14 @@ export function createDefaultSeason(
   };
 }
 
-/** Adds a finished race's points & R&D prize resources to the season and advances the round. Pure. */
+/**
+ * Adds a finished race's points & R&D prize resources to the season and advances the round. Pure.
+ * `objectivesM` is what the engineer's goals were worth in that race.
+ */
 export function applyRaceResultToSeason(
   season: SeasonSaveData,
-  race: RaceState
+  race: RaceState,
+  objectivesM = 0
 ): SeasonSaveData {
   const ordered = [...race.cars].sort((a, b) => a.position - b.position);
   const standingsMap = new Map(season.standings.map((s) => [s.driverId, { ...s }]));
@@ -89,7 +93,7 @@ export function applyRaceResultToSeason(
         playerResults,
       },
     ],
-    engineering: nextEngineering,
+    engineering: { ...nextEngineering, budgetM: Number((nextEngineering.budgetM + objectivesM).toFixed(2)) },
   };
 }
 

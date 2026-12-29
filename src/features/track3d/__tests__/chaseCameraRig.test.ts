@@ -3,7 +3,6 @@ import {
   chaseRigOffsets,
   createChaseRig,
   lateralG,
-  onboardRigOffsets,
   stepChaseRig,
 } from "../scene/chaseCameraRig";
 
@@ -62,11 +61,5 @@ describe("chase camera rig", () => {
     const big = createChaseRig();
     stepChaseRig(big, 99, -99, 5);
     expect(Number.isFinite(big.lat) && Math.abs(big.lat) <= 1.2).toBe(true);
-  });
-
-  it("keeps the onboard head lean small", () => {
-    const o = onboardRigOffsets(run(5.5, -5, 2));
-    expect(Math.abs(o.side)).toBeLessThan(0.1);
-    expect(o.side).toBeLessThan(0);
   });
 });

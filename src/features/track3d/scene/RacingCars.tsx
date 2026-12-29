@@ -51,6 +51,8 @@ import { createLiveryPaint, createLiveryTable, LIVERY_ATTRIBUTE, roofCameraColor
 import { createRearLightFlares, rearLightIntensity } from './rearLightFlares';
 import { createSkidMarks } from './skidMarks';
 import { createTyreSpray, sprayStrength } from './tyreSpray';
+import { createRide, kerbContact, type RideOffsets, type RideState, stepRide } from '../geometry/rideDynamics';
+import { drawnCars } from './drawnCars';
 import { carAudioFeed, carAudioMeta } from './carAudioFeed';
 
 /** Tyre radius in car-model space (sidewalls span y ≈ 0 to 0.68). */
@@ -60,6 +62,10 @@ const WHEEL_RADIUS_MODEL = 0.34;
  * laid 0.08 above that line, so the tyres stand on it instead of hovering.
  */
 const TYRE_CONTACT_Y = 0.082;
+/** From the car's middle to the outer part of its tyres (world units). */
+const WHEEL_LANE_M = 0.86 * CAR_SCALE;
+/** Where the kerbs begin, from the centreline (see CircuitEnvironment). */
+const KERB_EDGE_M = { street: 4.2, permanent: 5.0 } as const;
 /** Lane (m from the centreline) beyond which a wheel is off the swept line and raises dust. */
 const DUSTY_LANE_M = 4.35;
 /** How quickly the drawn front wheels settle on a new steering angle (1/s). */
@@ -383,6 +389,9 @@ export function RacingCarsRB22Instanced({
   const farCountsRef = useRef<number[]>([]);
   const shadowsRef = useRef<THREE.InstancedMesh | null>(null);
   const highlightRef = useRef<THREE.Mesh | null>(null);
+  /** Ride of each car on its springs: aero squat, bumps and kerbs. */
+  const rideMapRef = useRef(new Map<string, RideState>());
+  const ride = useMemo<RideOffsets>(() => ({ heave: 0, pitch: 0, roll: 0 }), []);
   const pitGhostRef = useRef<THREE.Mesh | null>(null);
 
   useEffect(() => {
@@ -593,6 +602,7 @@ export function RacingCarsRB22Instanced({
     return v;
   }, [farEntries]);
 
+  const kerbEdge = isStreet ? KERB_EDGE_M.street : KERB_EDGE_M.permanent;
   const layout = useMemo(
     () =>
       new CarLayout({
@@ -641,6 +651,8 @@ export function RacingCarsRB22Instanced({
       trailMapRef.current.clear();
       steerMapRef.current.clear();
       carAudioFeed.clear();
+      rideMapRef.current.clear();
+      drawnCars.clear();
       lockupMarkRef.current.clear();
       skids.clear();
       spray.clear();
@@ -665,6 +677,11 @@ export function RacingCarsRB22Instanced({
     projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projScreen);
     const camPos = camera.position;
+    // A long lens brings far cars close: detail follows how big they look, not where they are.
+    const lensShrink =
+      camera instanceof THREE.PerspectiveCamera
+        ? Math.min(1.2, Math.tan((camera.fov * Math.PI) / 360) / Math.tan((45 * Math.PI) / 360))
+        : 1;
     const farSq = farLodSqRef.current;
     const nearCounts = nearCountsRef.current;
     const farCounts = farCountsRef.current;
@@ -947,7 +964,7 @@ export function RacingCarsRB22Instanced({
       } else if (fx && state.status === 'RACING' && !car.inPitLane && !car.dnf) {
         const dxCam = cx - camPos.x;
         const dzCam = cz - camPos.z;
-        const nearCam = isSelected || dxCam * dxCam + dzCam * dzCam < 65 * 65;
+        const nearCam = isSelected || (dxCam * dxCam + dzCam * dzCam) * lensShrink * lensShrink < 65 * 65;
         if (nearCam) {
           const backX = -Math.sin(carHeading);
           const backZ = -Math.cos(carHeading);
@@ -980,9 +997,6 @@ export function RacingCarsRB22Instanced({
           const lockupProne = overcooked || car.passStyle === 'DIVEBOMB' || car.tyreWear > 42 || isSelected;
           if (hardBraking && lockupProne && nowT >= (lockupCooldownRef.current.get(car.driverId) ?? 0)) {
             const innerSign = pose.signedCurvature >= 0 ? 1 : -1;
-            const wheelOffX = -backX * 1.28 + pose.rx * (innerSign * 0.55);
-            const wheelOffZ = -backZ * 1.28 + pose.rz * (innerSign * 0.55);
-            fx.emitLockupPuff(cx + wheelOffX, surfaceY + 0.08, cz + wheelOffZ, backX, backZ);
             lockupMarkRef.current.set(car.driverId, {
               until: nowT + 0.45,
               side: innerSign,
@@ -992,12 +1006,24 @@ export function RacingCarsRB22Instanced({
               nowT + (car.passStyle === 'DIVEBOMB' ? 3.2 : 5.5)
             );
           }
+          // The locked tyre trails smoke for as long as it slides, laid along the road it covers.
+          const lock = lockupMarkRef.current.get(car.driverId);
+          if (lock && nowT < lock.until && activeSpeed > 0) {
+            fx.emitLockupSmoke(
+              cx - backX * 1.28 + pose.rx * (lock.side * 0.55),
+              surfaceY + 0.08,
+              cz - backZ * 1.28 + pose.rz * (lock.side * 0.55),
+              carVx,
+              carVz,
+              clampedDt
+            );
+          }
         }
       }
 
       // Water in the rain, dust when a wheel runs off the swept line.
       if (activeSpeed > 0 && racingNow && !car.inPitLane) {
-        const dCam = Math.hypot(cx - camPos.x, cz - camPos.z);
+        const dCam = Math.hypot(cx - camPos.x, cz - camPos.z) * lensShrink;
         const water = sprayStrength(state.trackWetness / 100, car.speedKmh);
         const offLine = Math.abs(renderLane) - DUSTY_LANE_M;
         const dusty = water === 0 && offLine > 0 && car.speedKmh > 90 && !isStreet;
@@ -1027,8 +1053,21 @@ export function RacingCarsRB22Instanced({
           : heatWas;
       brakeHeatRef.current.set(car.driverId, brakeHeat);
 
-      const carPitch = -pose.slopePitch + body.pitch;
-      const carRoll = pose.bankAngle + body.roll;
+      let rideState = rideMapRef.current.get(car.driverId);
+      if (!rideState) {
+        rideState = createRide(i + 1);
+        rideMapRef.current.set(car.driverId, rideState);
+      }
+      const under = samples[Math.floor(smoothProg * samples.length) % samples.length];
+      const onKerb = car.inPitLane
+        ? 0
+        : kerbContact(renderLane, kerbEdge, WHEEL_LANE_M, under.kerbWeightL, under.kerbWeightR);
+      stepRide(rideState, racingNow ? car.speedKmh : 0, onKerb, activeSpeed > 0 ? clampedDt : 0, ride);
+
+      const carPitch = -pose.slopePitch + body.pitch + ride.pitch;
+      // The car's own +x is the track's −right side, so a lift on the +lane side rolls negative.
+      const carRoll = pose.bankAngle + body.roll - ride.roll;
+      const heave = ride.heave * CAR_SCALE;
       const visScale = dnfRecovery.scale;
       dynScaleVec.copy(scaleVec).multiplyScalar(visScale);
       dynShadowScaleVec.set(
@@ -1037,14 +1076,22 @@ export function RacingCarsRB22Instanced({
         1
       );
 
-      posVec.set(cx, cy, cz);
+      posVec.set(cx, cy + heave, cz);
       euler.set(carPitch, carHeading, carRoll, 'YXZ');
       quat.setFromEuler(euler);
       carMat.compose(posVec, quat, dynScaleVec);
       // Wheels are unsprung: they follow the road plane while the body above pitches and rolls.
       groundEuler.set(-pose.slopePitch, carHeading, pose.bankAngle, 'YXZ');
       groundQuat.setFromEuler(groundEuler);
+      posVec.y = cy;
       groundMat.compose(posVec, groundQuat, dynScaleVec);
+      let drawnCar = drawnCars.get(car.driverId);
+      if (!drawnCar) {
+        drawnCar = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() };
+        drawnCars.set(car.driverId, drawnCar);
+      }
+      drawnCar.position.set(cx, cy + heave, cz);
+      drawnCar.quaternion.copy(quat);
 
       // Rubber laid by locked or sliding tyres.
       layTyreMarks(car, carMat, surfaceY + 0.096, clock.elapsedTime, state.elapsedTime, visScale, cx, cz, pose.rx, pose.rz);
@@ -1116,17 +1163,19 @@ export function RacingCarsRB22Instanced({
       if (isSelected && highlightRef.current) {
         // A small pointer over the car, only when it is far enough to need finding.
         const eye = Math.hypot(cx - camPos.x, cy - camPos.y, cz - camPos.z);
-        highlightRef.current.visible = showPointerRef.current && !car.dnf && eye > 16;
+        // On a long lens a far car fills the picture and needs no arrow, as on TV.
+        const seenAt = eye * lensShrink;
+        highlightRef.current.visible = showPointerRef.current && !car.dnf && seenAt > 34;
         highlightRef.current.position.set(cx, cy + 1.75 + Math.sin(clock.elapsedTime * 3) * 0.06, cz);
         highlightRef.current.rotation.set(Math.PI, clock.elapsedTime * 0.9, 0);
-        highlightRef.current.scale.setScalar(Math.min(2, Math.max(0.7, eye / 30)));
+        highlightRef.current.scale.setScalar(Math.min(2, Math.max(0.7, seenAt / 30)));
       }
 
       // Render the selected driver using the 69.8K-tri Hero RB22 GLB with 100% crisp sponsor decals!
       const useHeroMesh = isSelected && heroGroupRef.current !== null;
       if (useHeroMesh && heroGroupRef.current) {
         heroGroupRef.current.visible = true;
-        heroGroupRef.current.position.set(cx, cy - 0.032 * CAR_SCALE, cz);
+        heroGroupRef.current.position.set(cx, cy + heave - 0.032 * CAR_SCALE, cz);
         heroGroupRef.current.quaternion.copy(quat);
         heroGroupRef.current.scale.setScalar(visScale);
 
@@ -1134,8 +1183,10 @@ export function RacingCarsRB22Instanced({
         // ground pose × inverse body pose, about the hero's own origin.
         fixPos.copy(heroGroupRef.current.position);
         fixQuat.copy(quat).invert().premultiply(groundQuat);
-        heroGroundFix.compose(fixPos, fixQuat, unitScale);
         fixTmp.makeTranslation(-fixPos.x, -fixPos.y, -fixPos.z);
+        // The wheels stay on the road while the body rises and falls over them.
+        fixPos.y -= heave;
+        heroGroundFix.compose(fixPos, fixQuat, unitScale);
         heroGroundFix.multiply(fixTmp);
         heroSteerAnglesRef.current.groundFix = heroGroundFix;
         heroSteerAnglesRef.current.flAngle = rivalSteer.flAngle;
@@ -1168,6 +1219,7 @@ export function RacingCarsRB22Instanced({
       const dy = cy - camPos.y;
       const dz = cz - camPos.z;
       const distSq = dx * dx + dy * dy + dz * dz;
+      const lookSq = distSq * lensShrink * lensShrink;
 
       // Never cull a rival sweeping close beside the camera or the selected car (onboard/chase/trackside cuts).
       const selPos = selectedPosRef.current;
@@ -1198,10 +1250,10 @@ export function RacingCarsRB22Instanced({
         const prevFar = lodFarMapRef.current.get(car.driverId);
         useFar =
           prevFar === undefined
-            ? distSq > farSq
+            ? lookSq > farSq
             : prevFar
-              ? distSq > toNearSq
-              : distSq > toFarSq;
+              ? lookSq > toNearSq
+              : lookSq > toFarSq;
       }
       lodFarMapRef.current.set(car.driverId, useFar);
       drawWheels(useFar ? 'far' : 'near', false);
@@ -1283,7 +1335,9 @@ export function RacingCarsRB22Instanced({
         pitGhostRef.current.visible = false;
       }
     }
-  });
+    // Before every other frame callback. The cars mount late (their model is loading), so by
+    // order of mounting the camera would aim at where they were on the previous frame.
+  }, -1);
 
   return (
     <group>

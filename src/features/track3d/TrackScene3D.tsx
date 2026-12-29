@@ -201,6 +201,7 @@ export function TrackScene3D({
             simSpeed={simSpeed}
             profile={profile}
             clean={clean}
+            withScenery={withScenery}
           />
           <EngineSound
             enabled={soundEnabled}

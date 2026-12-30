@@ -25,6 +25,8 @@ interface Particle {
   age: number;
   life: number;
   size: number;
+  /** How thick a smoke puff is, 0..1. */
+  density: number;
   /** Height of the road under it, where sparks bounce. */
   floor: number;
 }
@@ -55,8 +57,8 @@ export interface IncidentEffectsHandle {
     carVx?: number,
     carVz?: number
   ) => void;
-  /** Brief white tyre-smoke puff from a front-wheel lock-up under heavy braking. */
-  emitLockupPuff: (x: number, y: number, z: number, backX: number, backZ: number) => void;
+  /** This frame's share of the white smoke streaming off a locked front wheel. */
+  emitLockupSmoke: (x: number, y: number, z: number, carVx: number, carVz: number, dt: number) => void;
 }
 
 /** Share of the car's velocity a spark keeps as it leaves (HexGL keeps 70 %). */
@@ -103,6 +105,7 @@ function addInstanceFade(shader: THREE.WebGLProgramParametersWithUniforms): void
 function makePool(size: number): Particle[] {
   return Array.from({ length: size }, () => ({
     active: false,
+    density: 1,
     x: 0,
     y: 0,
     z: 0,
@@ -195,27 +198,31 @@ export function IncidentEffects({
         p.age = 0;
         p.life = (dark ? 1.5 : 0.95) + nextRand() * 0.9;
         p.size = (dark ? 0.42 : 0.34) + nextRand() * 0.35;
+        p.density = 1;
       }
     },
-    emitLockupPuff(x, y, z, backX, backZ) {
+    emitLockupSmoke(x, y, z, carVx, carVz, dt) {
       const pool = smokeRef.current;
-      const sideX = -backZ;
-      const sideZ = backX;
-      for (let i = 0; i < 7; i++) {
+      // Evenly along the stretch covered since the last frame, whatever the frame rate.
+      const n = Math.min(6, Math.max(1, Math.round((Math.hypot(carVx, carVz) * dt) / 0.24)));
+      for (let i = 0; i < n; i++) {
         const p = pool[smokeCursor.current % MAX_SMOKE];
         smokeCursor.current++;
-        const driftSpd = 2.6 + nextRand() * 3.2;
-        const spread = (nextRand() - 0.5) * 0.9;
+        const back = ((i + nextRand()) / n) * dt;
         p.active = true;
-        p.x = x + (nextRand() - 0.5) * 0.25;
-        p.y = y + 0.12 + nextRand() * 0.14;
-        p.z = z + (nextRand() - 0.5) * 0.25;
-        p.vx = backX * driftSpd + sideX * spread;
-        p.vy = 0.45 + nextRand() * 0.65;
-        p.vz = backZ * driftSpd + sideZ * spread;
+        p.x = x - carVx * back + (nextRand() - 0.5) * 0.16;
+        p.y = y + 0.05 + nextRand() * 0.1;
+        p.z = z - carVz * back + (nextRand() - 0.5) * 0.16;
+        // Dragged along in the tyre's wake at first, then left behind.
+        const drag = 0.3 + nextRand() * 0.25;
+        p.vx = carVx * drag + (nextRand() - 0.5) * 1.2;
+        p.vy = 0.35 + nextRand() * 0.6;
+        p.vz = carVz * drag + (nextRand() - 0.5) * 1.2;
         p.age = 0;
-        p.life = 0.42 + nextRand() * 0.3;
-        p.size = 0.2 + nextRand() * 0.14;
+        p.life = 0.3 + nextRand() * 0.5;
+        p.size = 0.17 + nextRand() * 0.2;
+        // Many thin puffs that overlap read as one plume, not as a string of beads.
+        p.density = 0.42;
       }
     },
   };
@@ -297,7 +304,7 @@ export function IncidentEffects({
         dummy.scale.set(scale, scale, 1);
         dummy.updateMatrix();
         smokeMesh.setMatrixAt(count, dummy.matrix);
-        fadeAttr.setX(count, Math.min(1, t * 9) * (1 - t) ** 1.3);
+        fadeAttr.setX(count, Math.min(1, t * 9) * (1 - t) ** 1.3 * p.density);
         const shade = 0.86 - t * 0.2;
         colorTmp.setRGB(shade, shade, shade);
         smokeMesh.setColorAt(count, colorTmp);

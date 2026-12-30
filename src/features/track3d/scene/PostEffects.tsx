@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { renderHeadingRad } from '../geometry/renderHold';
 import { cameraCuts } from './cameraCuts';
 import { carAudioFeed } from './carAudioFeed';
+import { tvLens } from './tvLens';
 import { type BlurCar, MotionBlurEffect } from './MotionBlurEffect';
 
 /**
@@ -13,14 +14,14 @@ import { type BlurCar, MotionBlurEffect } from './MotionBlurEffect';
  * The renderer outputs linear HDR (NoToneMapping); this chain adds, in order:
  * - N8AO ambient occlusion (full mode only): contact darkening where cars meet the
  *   asphalt, under kerbs, walls and grandstands — the biggest "depth" win.
- * - Motion blur: the surroundings streak past while the cars the camera follows stay sharp.
+ * - The TV lens: motion blur around the cars it follows, shallow focus and heat haze on long shots.
  * - Bloom on HDR highlights only (sun glints on clearcoat, LEDs, wet track).
  * - A light broadcast grade after the tone mapping (contrast and saturation).
  * - Khronos PBR Neutral tone mapping: keeps team liveries saturated and true to their hex
  *   colours while rolling off highlights (AgX looked washed-out on this art direction).
  * - 4x MSAA on the composer's render target: thin geometry (barriers, kerbs, building
  *   edges on curves) needs real geometric AA — SMAA alone left visible stair-stepping.
- * - A light vignette to frame the shot like a TV camera.
+ * - Barely any vignette: broadcast lenses are corrected for it, dark corners read as a filter.
  */
 export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; clean?: boolean }) {
   const blur = useMemo(() => new MotionBlurEffect(), []);
@@ -45,7 +46,7 @@ export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; cl
         heading: renderHeadingRad.get(id) ?? 0,
       });
     }
-    blur.track(camera, delta, cutSeen.current !== cameraCuts.current, cars);
+    blur.track(camera, delta, cutSeen.current !== cameraCuts.current, cars, tvLens);
     cutSeen.current = cameraCuts.current;
   });
 
@@ -75,8 +76,8 @@ export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; cl
       {/* The grade of a broadcast camera: a touch more contrast and colour than the neutral
           curve leaves, so the picture does not look washed out in full sun. */}
       <BrightnessContrast brightness={clean ? 0 : -0.012} contrast={clean ? 0 : 0.09} />
-      <HueSaturation saturation={clean ? 0 : 0.1} />
-      <Vignette eskil={false} offset={0.32} darkness={clean ? 0 : 0.38} />
+      <HueSaturation saturation={clean ? 0 : 0.03} />
+      <Vignette eskil={false} offset={0.3} darkness={clean ? 0 : 0.16} />
     </EffectComposer>
   );
 }

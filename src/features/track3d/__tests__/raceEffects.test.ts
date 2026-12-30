@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { wrapAround } from '../geometry/wrapAround';
-import { MotionBlurEffect, shutterShare } from '../scene/MotionBlurEffect';
+import { heatRipple, MotionBlurEffect, shutterShare } from '../scene/MotionBlurEffect';
 import { overcastAmount } from '../scene/overcast';
 import { sprayStrength } from '../scene/tyreSpray';
 
 describe('motion blur', () => {
+  const wide = { focus: 0, depth: 6, blur: 0, heat: 0, roadY: 0 };
   const car = (x: number) => ({ x, y: 0, z: 0, heading: 0, vx: 0, vz: 60, climb: 0, camber: 0 });
 
   it('smears the same distance whatever the frame rate, and never more than a frame or so', () => {
@@ -18,12 +19,12 @@ describe('motion blur', () => {
     const fx = new MotionBlurEffect();
     const cam = new THREE.PerspectiveCamera(40, 1.8, 0.5, 6400);
     const shutter = () => fx.uniforms.get('uShutter')!.value as number;
-    fx.track(cam, 1 / 60, false, []);
+    fx.track(cam, 1 / 60, false, [], wide);
     expect(shutter()).toBe(0);
     cam.position.z += 1;
-    fx.track(cam, 1 / 60, false, []);
+    fx.track(cam, 1 / 60, false, [], wide);
     expect(shutter()).toBeGreaterThan(0);
-    fx.track(cam, 1 / 60, true, []);
+    fx.track(cam, 1 / 60, true, [], wide);
     expect(shutter()).toBe(0);
   });
 
@@ -34,10 +35,10 @@ describe('motion blur', () => {
     cam.updateMatrixWorld();
     const point = new THREE.Vector3(903, 1, -730);
     const seen = point.clone().project(cam);
-    fx.track(cam, 1 / 60, false, []);
+    fx.track(cam, 1 / 60, false, [], wide);
     cam.position.z -= 1.4;
     cam.rotation.y = 0.02;
-    fx.track(cam, 1 / 60, false, []);
+    fx.track(cam, 1 / 60, false, [], wide);
     const rel = point.clone().sub(cam.position);
     const clip = new THREE.Vector4(rel.x, rel.y, rel.z, 1).applyMatrix4(
       fx.uniforms.get('uPrevClip')!.value as THREE.Matrix4
@@ -49,9 +50,24 @@ describe('motion blur', () => {
   it('tracks only the nearest cars', () => {
     const fx = new MotionBlurEffect();
     const cam = new THREE.PerspectiveCamera();
-    fx.track(cam, 1 / 60, false, [500, 40, 30, 20, 10, 5, 60, 70, 80, 90].map(car));
+    fx.track(cam, 1 / 60, false, [500, 40, 30, 20, 10, 5, 60, 70, 80, 90].map(car), wide);
     expect(fx.uniforms.get('uCarCount')!.value).toBe(8);
     expect((fx.uniforms.get('uCarPos')!.value as THREE.Vector3[])[0].x).toBe(5);
+  });
+
+  it('keeps the filmed car on a long lens, however far it is and whoever passes in between', () => {
+    const fx = new MotionBlurEffect();
+    const cam = new THREE.PerspectiveCamera(4);
+    const between = [5, 10, 15, 20, 25, 30, 35, 40, 45];
+    fx.track(cam, 1 / 60, false, [...between, 180].map(car), { ...wide, focus: 180 });
+    expect((fx.uniforms.get('uCarPos')!.value as THREE.Vector3[])[0].x).toBe(180);
+  });
+
+  it('shows hot air only through a long lens, and never enough to melt the car', () => {
+    expect(heatRipple(1, 60)).toBe(0);
+    expect(heatRipple(0, 4)).toBe(0);
+    expect(heatRipple(1, 4)).toBeGreaterThan(0.0005);
+    expect(heatRipple(1, 0.5)).toBeLessThan(0.002);
   });
 });
 

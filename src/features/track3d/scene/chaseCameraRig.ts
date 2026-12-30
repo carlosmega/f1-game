@@ -100,16 +100,3 @@ export function chaseRigOffsets(s: ChaseRigState, scale = 1): ChaseRigOffsets {
     lookLift: (-brake * 0.32 + accel * 0.2) * scale,
   };
 }
-
-/** Much smaller version for the onboard camera: the driver's head leans to the outside. */
-export function onboardRigOffsets(s: ChaseRigState): ChaseRigOffsets {
-  const brake = Math.max(0, -s.lon);
-  const accel = Math.max(0, s.lon);
-  return {
-    side: -s.lat * 0.07,
-    back: -brake * 0.05 + accel * 0.04,
-    lift: -brake * 0.03,
-    lookSide: 0,
-    lookLift: -brake * 0.35 + accel * 0.22,
-  };
-}

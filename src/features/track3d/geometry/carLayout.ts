@@ -2,6 +2,7 @@ import type { PassStyle } from '../../../domain/types';
 import type { CarFrame } from '../../../sim/protocol';
 import { evaluateDnfRecovery, evaluateIncidentPose, stepLateralKinematics } from './carKinematics';
 import { type HighResTrackSample, sampleHighResPose } from './trackSamples';
+import { startMergeEase, startMergeWindow, type StartMergeWindow } from '../../../domain/race/startMerge';
 import { holdBackOverlaps, solveTrafficLanes, type HoldBackCar, type TrafficCar } from './trafficLanes';
 
 /** Visual car footprint (RB22 model × CAR_SCALE), used to keep cars from overlapping. */
@@ -22,8 +23,6 @@ export function smoothTotalProgress(
   d -= Math.round(d);
   return car.totalProgress + d;
 }
-/** Distance after the start line over which cars leave their grid column for the racing line. */
-export const START_MERGE_M = 140;
 
 export type LayoutCar = Pick<
   CarFrame,
@@ -157,8 +156,12 @@ export class CarLayout {
 
   private readonly opts: CarLayoutOptions;
 
+  /** Where the field leaves its grid columns after the start (the same as the simulator's). */
+  readonly startMerge: StartMergeWindow;
+
   constructor(opts: CarLayoutOptions) {
     this.opts = opts;
+    this.startMerge = startMergeWindow(opts.samples, opts.trackLength);
   }
 
   reset(): void {
@@ -197,6 +200,7 @@ export class CarLayout {
     simDevs?: readonly (number | undefined)[]
   ): CarLayoutResult {
     const { samples, trackLength, isStreet, driverLineBias } = this.opts;
+    const startMerge = this.startMerge;
     const circuit = { lengthKm: this.opts.circuitLengthKm };
     // Keep pit lane cleanly outside racing asphalt and inside outer wallR (street: 6.12m, perm: 9.8m)
     const pitEntryApron = isStreet ? 4.6 : 6.35;
@@ -273,8 +277,7 @@ export class CarLayout {
       } else {
         this.pitInitialTimerMap.delete(car.driverId);
         const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
-        const merge = Math.min(1, Math.max(0, (smoothTotalProgress(car, rawProgs[i]) * trackLength) / START_MERGE_M));
-        const ease = merge * merge * (3 - 2 * merge);
+        const ease = startMergeEase(startMerge, smoothTotalProgress(car, rawProgs[i]) * trackLength);
         const basePose = sampleHighResPose(samples, prog);
         // Subtle personal line bias on straights/approach, faded near apexes so everyone hits the apex cleanly
         const cornerFade = Math.max(0.12, 1 - Math.abs(basePose.signedCurvature) * 32);
@@ -687,8 +690,7 @@ export class CarLayout {
       // cars track the C2/C3 Outside-Inside-Outside racing line dead-on (zero apex lag!) while
       // overtakes, wheel-to-wheel spacing, grid merges & pit entries stay silky S-curves.
       const gridSide = car.gridPosition % 2 === 1 ? -gridLane : gridLane;
-      const merge = Math.min(1, Math.max(0, (smoothTotalProgress(car, rawProgs[i]) * trackLength) / START_MERGE_M));
-      const mergeEase = merge * merge * (3 - 2 * merge);
+      const mergeEase = startMergeEase(startMerge, smoothTotalProgress(car, rawProgs[i]) * trackLength);
       const baseLine = gridSide + (pose.racingLineLane - gridSide) * mergeEase;
       baseLines[i] = baseLine;
       const forwardSpeedMps = (car.speedKmh / 3.6) * worldScaleRatio;
@@ -881,8 +883,7 @@ export class CarLayout {
         if (pNew < 0) pNew += 1;
         const newPose = sampleHighResPose(samples, pNew);
         const gridSide = cars[i].gridPosition % 2 === 1 ? -gridLane : gridLane;
-        const merge = Math.min(1, Math.max(0, (smoothTotalProgress(cars[i], rawProgs[i]) * trackLength) / START_MERGE_M));
-        const mergeEase = merge * merge * (3 - 2 * merge);
+        const mergeEase = startMergeEase(startMerge, smoothTotalProgress(cars[i], rawProgs[i]) * trackLength);
         const newBaseLine = gridSide + (newPose.racingLineLane - gridSide) * mergeEase;
         const dev = this.devMap.get(cars[i].driverId) ?? actualLanes[i] - baseLines[i];
         baseLines[i] = newBaseLine;

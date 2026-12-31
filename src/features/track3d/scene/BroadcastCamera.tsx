@@ -33,6 +33,7 @@ import {
   stepPan,
 } from '../geometry/tvOperator';
 import { CAR_SCALE, type QualityProfile } from '../constants';
+import { startMergeEase, startMergeWindow } from '../../../domain/race/startMerge';
 import { overcastAmount } from './overcast';
 import { NightSky } from './NightSky';
 import { OvercastSky } from './OvercastSky';
@@ -53,6 +54,15 @@ const NIGHT_KEY_INTENSITY = 4.3;
 const NIGHT_FILL = 0.85;
 /** Where the floodlights stand relative to whatever the camera follows: high and to one side. */
 const NIGHT_KEY_OFFSET = [34, 82, 26] as const;
+/** The start on TV: a low long lens facing the grid, this far past the line (world units)... */
+const GRID_CAMERA_M = 105;
+const GRID_CAMERA_MIN_M = 70;
+const GRID_CAMERA_HEIGHT = 4.4;
+/** ...until the leader is this close to it; then the helicopter, behind and above the pack. */
+const GRID_CAMERA_CUT_M = 48;
+const PACK_SHOT = { radius: 50, height: 33, swing: 0 } as const;
+/** The helicopter stays with the pack this far past the point where it has funnelled. */
+const PACK_SHOT_PAST_M = 240;
 /** Lens of the roof camera pod over the airbox, in each car model (car metres, nose at +z). */
 const ROOF_CAMERA: Record<string, THREE.Vector3> = {
   mercedes: new THREE.Vector3(0, 1.13, -0.2).multiplyScalar(CAR_SCALE),
@@ -129,6 +139,10 @@ export function BroadcastCameraAndAtmosphere({
   const battleShotRef = useRef<ShotState | null>(null);
   const sway2D = useMemo(() => ({ x: 0, y: 0 }), []);
   const heliRef = useRef(createHeli());
+  const startPhaseRef = useRef(0);
+  const gridViewRef = useRef<{ raceId: string | null; clear: boolean; at: number }>({ raceId: null, clear: true, at: 0 });
+  const sightRef = useRef({ ray: new THREE.Raycaster(), from: new THREE.Vector3(), dir: new THREE.Vector3() });
+  const packDistsRef = useRef<number[]>([]);
   const panRef = useRef(createPan());
   const roofQuat = useMemo(() => new THREE.Quaternion(), []);
   const boltedQuat = useMemo(() => new THREE.Quaternion(), []);
@@ -153,6 +167,18 @@ export function BroadcastCameraAndAtmosphere({
     );
   }, [samples]);
   const worldPerReal = trackLength / Math.max(1, circuit.lengthKm * 1000);
+  const startMerge = useMemo(() => startMergeWindow(samples, trackLength), [samples, trackLength]);
+  /** The grid camera needs a straight look at the cars: nearer where the road bends away. */
+  const gridCameraM = useMemo(() => {
+    const n = samples.length;
+    if (n < 2) return GRID_CAMERA_M;
+    let d = GRID_CAMERA_MIN_M;
+    for (; d < GRID_CAMERA_M; d += 5) {
+      const h = samples[Math.floor((d / trackLength) * n) % n].heading - samples[0].heading;
+      if (Math.abs(Math.atan2(Math.sin(h), Math.cos(h))) > 0.1) break;
+    }
+    return d;
+  }, [samples, trackLength]);
 
   const isSoftwareGpu = useMemo(() => isSoftwareWebGL(gl), [gl]);
   const shadowsEnabled = profile.shadows && !isSoftwareGpu;
@@ -195,6 +221,8 @@ export function BroadcastCameraAndAtmosphere({
 
   useFrame(({ clock }, delta) => {
     const heli = heliRef.current;
+    const packDists = packDistsRef.current;
+    const { ray: sightRay, from: rayFrom, dir: rayDir } = sightRef.current;
     const pan = panRef.current;
     const state = simClient.latestFrame;
     if (!state || samples.length === 0) return;
@@ -246,11 +274,7 @@ export function BroadcastCameraAndAtmosphere({
     const pitEntryApron = isStreet ? 4.6 : 6.35;
     const pitLane = isStreet ? 5.18 : 7.85;
     const gridSide = selected.gridPosition % 2 === 1 ? -gridLane : gridLane;
-    const merge = Math.min(
-      1,
-      Math.max(0, (smoothTotalProgress(selected, rawProg) * trackLength) / 140)
-    );
-    const mergeEase = merge * merge * (3 - 2 * merge);
+    const mergeEase = startMergeEase(startMerge, smoothTotalProgress(selected, rawProg) * trackLength);
     const liveRenderedLane = renderLaneMetres.get(selected.driverId);
     let desiredCarLane =
       liveRenderedLane !== undefined
@@ -430,7 +454,112 @@ export function BroadcastCameraAndAtmosphere({
     duelBlendRef.current += (duelBlendTarget - duelBlendRef.current) * duelK;
     const duelBlend = duelBlendRef.current;
 
-    if (mode === 'TV_TRACKSIDE' && tracksideStations.length > 0) {
+    // The start is directed as on TV whichever TV camera is on: the grid head-on through a long
+    // lens while the lights come on, then the helicopter behind the pack down to the first corner.
+    let fixedShot: { fov: number; cut: boolean } | null = null;
+    const lapPoint = (metres: number) =>
+      sampleHighResPose(samples, (((metres / trackLength) % 1) + 1) % 1);
+    let startPhase = 0;
+    let leaderM = 0;
+    let midM = 0;
+    let leaderId = selected.driverId;
+    const lightsOutAt = state.lightsOutAt;
+    if (
+      (mode === 'TV_HELI' || mode === 'TV_TRACKSIDE') &&
+      lightsOutAt !== undefined &&
+      state.status === 'RACING' &&
+      state.elapsedTime < lightsOutAt + 45
+    ) {
+      packDists.length = 0;
+      leaderM = -Infinity;
+      for (const c of state.cars) {
+        if (c.dnf || c.inGarage || c.inPitLane) continue;
+        const d = smoothTotalProgress(c, simClient.renderLapProgress(c.driverId) ?? c.lapProgress) * trackLength;
+        packDists.push(d);
+        if (d > leaderM) {
+          leaderM = d;
+          leaderId = c.driverId;
+        }
+      }
+      if (packDists.length > 0 && leaderM < startMerge.toM + PACK_SHOT_PAST_M) {
+        packDists.sort((a, b) => b - a);
+        midM = packDists[Math.min(9, packDists.length - 1)];
+        startPhase = leaderM < gridCameraM - GRID_CAMERA_CUT_M ? 1 : 2;
+        if (startPhase === 1) {
+          // Where a building stands in the way, the helicopter has the grid. Checked again now
+          // and then: the scenery can arrive after the first frames.
+          const seen = gridViewRef.current;
+          if (seen.raceId !== state.raceId || (seen.clear && clock.elapsedTime - seen.at > 0.5)) {
+            seen.raceId = state.raceId;
+            seen.at = clock.elapsedTime;
+            const from = lapPoint(gridCameraM);
+            const to = lapPoint(-12);
+            rayFrom.set(from.x, from.y + GRID_CAMERA_HEIGHT, from.z);
+            rayDir.set(to.x - from.x, to.y + 1 - from.y - GRID_CAMERA_HEIGHT, to.z - from.z);
+            const reach = rayDir.length();
+            sightRay.set(rayFrom, rayDir.normalize());
+            sightRay.near = 2;
+            sightRay.far = reach - 22;
+            seen.clear = !sightRay
+              .intersectObjects(scene.children, true)
+              .some((hit) => {
+                const o = hit.object as THREE.Mesh;
+                return o.isMesh && o.visible;
+              });
+          }
+          if (!seen.clear) startPhase = 2;
+        }
+      }
+    }
+    const startCut = startPhaseRef.current !== startPhase;
+    startPhaseRef.current = startPhase;
+    if (startCut) {
+      // Into, between and out of the start shots: always a cut, never a swoop.
+      cameraCuts.current++;
+      heli.ready = false;
+      activeStationIdxRef.current = null;
+      followingMode.current = null;
+    }
+
+    if (startPhase === 1) {
+      const aspect = camera instanceof THREE.PerspectiveCamera ? camera.aspect : 1.78;
+      const at = lapPoint(gridCameraM);
+      targetPos.set(at.x, at.y + GRID_CAMERA_HEIGHT, at.z);
+      // On the second row while they wait, then on the leader as the field comes at the lens.
+      const aim = lapPoint(leaderM - 12);
+      const frameM = Math.max(7.6, 12.5 / aspect);
+      operatorSway(clock.elapsedTime, sway2D);
+      lookAtPos.set(aim.x + aim.rx * sway2D.x * frameM * 0.01, aim.y + 1.0 + sway2D.y * frameM * 0.008, aim.z + aim.rz * sway2D.x * frameM * 0.01);
+      const reach = targetPos.distanceTo(lookAtPos);
+      fixedShot = { fov: Math.max(3.5, Math.min(50, framingFov(frameM, reach))), cut: startCut };
+      framedM = frameM * 2.2;
+      focusM = reach;
+    } else if (startPhase === 2) {
+      const aspect = camera instanceof THREE.PerspectiveCamera ? camera.aspect : 1.78;
+      const spread = Math.min(110, Math.max(0, leaderM - midM));
+      const centre = lapPoint(leaderM - 8 - spread * 0.5);
+      const lead = carAudioFeed.get(leaderId);
+      if (activeSpeed > 0 || startCut) {
+        stepHeli(
+          heli,
+          { x: centre.x, y: centre.y, z: centre.z, heading: centre.heading, vx: lead?.vx ?? 0, vz: lead?.vz ?? 0 },
+          PACK_SHOT,
+          camDt,
+          speedBoost
+        );
+      }
+      targetPos.set(heli.x, heli.y, heli.z);
+      operatorSway(clock.elapsedTime, sway2D);
+      // Seen from behind at a shallow angle, a pack this long takes about this much picture.
+      const frameM = Math.max(20, 15 / aspect, (spread + 30) * 0.36);
+      lookAtPos.set(
+        centre.x + Math.sin(centre.heading) * 6 + sway2D.x * frameM * 0.006,
+        centre.y + 0.5,
+        centre.z + Math.cos(centre.heading) * 6 + sway2D.y * frameM * 0.006
+      );
+      fixedShot = { fov: Math.min(52, framingFov(frameM, targetPos.distanceTo(lookAtPos))), cut: startCut };
+      focusM = targetPos.distanceTo(lookAtPos);
+    } else if (mode === 'TV_TRACKSIDE' && tracksideStations.length > 0) {
       const station = selectTracksideCamera(
         tracksideStations,
         camProg,
@@ -613,8 +742,12 @@ export function BroadcastCameraAndAtmosphere({
       camera.position.copy(ROOF_CAMERA[selected.teamId] ?? ROOF_CAMERA_DEFAULT).applyQuaternion(bolted.quaternion).add(bolted.position);
       boltedQuat.slerp(roofQuat, fresh ? 1 : 1 - Math.exp(-camDt * 32));
       smoothLookAt.set(0, 0, -20).applyQuaternion(boltedQuat).add(camera.position);
+    } else if (fixedShot) {
+      camera.position.copy(targetPos);
+      if (fixedShot.cut) smoothLookAt.copy(lookAtPos);
+      else smoothLookAt.lerp(lookAtPos, 1 - Math.exp(-camDt * 9));
     } else if (mode === 'TV_HELI' || (mode === 'TV_TRACKSIDE' && tracksideFov !== null)) {
-      const snap = didTracksideCut || (mode === 'TV_HELI' && followingMode.current !== mode);
+      const snap = startCut || didTracksideCut || (mode === 'TV_HELI' && followingMode.current !== mode);
       followingMode.current = mode === 'TV_HELI' ? mode : null;
       // Fixed tripod: instant clean broadcast cut to new gantry, then silky telephoto pan on the car
       camera.position.copy(targetPos);
@@ -670,8 +803,9 @@ export function BroadcastCameraAndAtmosphere({
       }
       // Portrait phones have narrow horizontal framing at 45° vertical FOV; boost FOV gently so the full track fits!
       const portraitBoost = camera.aspect < 0.85 ? Math.min(16, (0.85 - camera.aspect) * 38) : 0;
-      const targetFov =
-        mode === 'TV_TRACKSIDE' && tracksideFov !== null
+      const targetFov = fixedShot
+        ? fixedShot.fov
+        : mode === 'TV_TRACKSIDE' && tracksideFov !== null
           ? tracksideFov
           : (mode === 'ONBOARD'
               ? 60 + flowNorm * 4 - brakeNorm
@@ -680,7 +814,7 @@ export function BroadcastCameraAndAtmosphere({
                 : mode === 'BATTLE'
                   ? battleFov
                   : heliFov) + (mode === 'CHASE' || mode === 'ONBOARD' ? portraitBoost : 0);
-      if (newShot || didTracksideCut || didBattleCut) {
+      if (newShot || startCut || didTracksideCut || didBattleCut) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
       } else if (Math.abs(camera.fov - targetFov) > 0.08) {

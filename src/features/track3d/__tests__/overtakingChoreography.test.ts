@@ -222,7 +222,7 @@ describe('organic F1 overtaking choreography', () => {
     let sawDefence = false;
     let sawPeek = false;
 
-    for (let i = 0; i < 1600; i++) {
+    for (let i = 0; i < 2400; i++) {
       stepRaceSimulation(state, 0.2, rng);
       for (const car of state.cars) {
         if (car.passStyle) seenStyles.add(car.passStyle);

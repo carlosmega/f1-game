@@ -6,6 +6,7 @@ import {
 } from '../circuits/cleanCenterline';
 import { solveOptimalRacingLine } from '../circuits/racingLine';
 import type { CircuitDefinition } from '../types';
+import { startMergeWindow, type StartMergeWindow } from './startMerge';
 
 const SIM_TRACK_SAMPLES = 960;
 const MIN_CORNER_RADIUS_PERM = 18;
@@ -33,6 +34,8 @@ export interface SimTrack2D {
   gridLane: number;
   pitEntryApron: number;
   pitLane: number;
+  /** Where the field leaves its grid columns after the start. */
+  startMerge: StartMergeWindow;
 }
 
 const cache = new WeakMap<CircuitDefinition, SimTrack2D>();
@@ -202,6 +205,7 @@ export function getSimTrack2D(circuit: CircuitDefinition): SimTrack2D {
     gridLane: isStreet ? 1.5 : 1.75,
     pitEntryApron: isStreet ? 4.6 : 6.35,
     pitLane: isStreet ? 5.18 : 7.85,
+    startMerge: startMergeWindow(samples, worldLenM),
   };
   cache.set(circuit, profile);
   return profile;

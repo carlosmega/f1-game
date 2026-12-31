@@ -23,7 +23,8 @@ import {
   wheelSpinStep,
 } from '../geometry/frontWheelSteer';
 import { type HighResTrackSample, sampleHighResPose } from '../geometry/trackSamples';
-import { CarLayout, START_MERGE_M, smoothTotalProgress } from '../geometry/carLayout';
+import { CarLayout, smoothTotalProgress } from '../geometry/carLayout';
+import { startMergeEase } from '../../../domain/race/startMerge';
 import { renderHeadingRad, renderHoldMetres, renderLaneMetres } from '../geometry/renderHold';
 import { IncidentEffects, type IncidentEffectsHandle } from './IncidentEffects';
 import { getCarShadowTexture } from '../textures/proceduralTextures';
@@ -527,6 +528,8 @@ export function RacingCarsRB22Instanced({
   const glintShade = useMemo(() => new THREE.Color('#05070a'), []);
   /** Seconds of spray each car still owes (it leaves puffs at a steady rate, not per frame). */
   const sprayDebtRef = useRef(new Map<string, number>());
+  const launchDebtRef = useRef(new Map<string, number>());
+  const launchSideRef = useRef(0);
   /** Brake disc heat per car, 0 (cold) to 1 (glowing). */
   const brakeHeatRef = useRef(new Map<string, number>());
   const skids = useMemo(() => createSkidMarks(900), []);
@@ -545,7 +548,8 @@ export function RacingCarsRB22Instanced({
     cx: number,
     cz: number,
     rx: number,
-    rz: number
+    rz: number,
+    launching: boolean
   ) => {
     const inc = car.incident;
     const age = inc ? raceT - inc.startedAt : 0;
@@ -564,6 +568,9 @@ export function RacingCarsRB22Instanced({
       } else if (lock && clockT < lock.until) {
         front = 0.7;
         onlySide = lock.side;
+      } else if (launching && car.speedKmh < 90) {
+        // Two black lines out of the grid slot.
+        rear = 0.5 * (1 - car.speedKmh / 90);
       }
     }
     const width = 0.3 * CAR_SCALE;
@@ -657,6 +664,7 @@ export function RacingCarsRB22Instanced({
       skids.clear();
       spray.clear();
       sprayDebtRef.current.clear();
+      launchDebtRef.current.clear();
       brakeHeatRef.current.clear();
       joltSeenRef.current.clear();
       yawMapRef.current.clear();
@@ -682,6 +690,11 @@ export function RacingCarsRB22Instanced({
       camera instanceof THREE.PerspectiveCamera
         ? Math.min(1.2, Math.tan((camera.fov * Math.PI) / 360) / Math.tan((45 * Math.PI) / 360))
         : 1;
+    const launchWindow =
+      state.lightsOutAt !== undefined &&
+      state.elapsedTime > state.lightsOutAt &&
+      state.elapsedTime < state.lightsOutAt + 6 &&
+      state.trackWetness < 30;
     const farSq = farLodSqRef.current;
     const nearCounts = nearCountsRef.current;
     const farCounts = farCountsRef.current;
@@ -762,11 +775,7 @@ export function RacingCarsRB22Instanced({
       if (smoothProg < 0) smoothProg += 1;
       const pose = sampleHighResPose(samples, smoothProg);
       const actualLane = actualLanes[i];
-      const merge = Math.min(
-        1,
-        Math.max(0, (smoothTotalProgress(car, rawProgs[i]) * trackLength) / START_MERGE_M)
-      );
-      const mergeEase = merge * merge * (3 - 2 * merge);
+      const mergeEase = startMergeEase(layout.startMerge, smoothTotalProgress(car, rawProgs[i]) * trackLength);
 
       const prevSpd = prevSpeedMapRef.current.get(car.driverId) ?? car.speedKmh;
       const smoothSpd = prevSpd + (car.speedKmh - prevSpd) * (1 - Math.exp(-clampedDt * 6));
@@ -1006,6 +1015,24 @@ export function RacingCarsRB22Instanced({
               nowT + (car.passStyle === 'DIVEBOMB' ? 3.2 : 5.5)
             );
           }
+          // Leaving the grid: the rear tyres spin up in smoke, more on a poor getaway.
+          if (launchWindow && car.speedKmh > 1 && car.speedKmh < 105 && activeSpeed > 0) {
+            const spin = Math.min(1, Math.max(0.3, (1.12 - (car.launchGrip ?? 1)) * 2.4)) * (1 - car.speedKmh / 105);
+            let owed = (launchDebtRef.current.get(car.driverId) ?? 0) + clampedDt * 16 * (0.4 + spin);
+            while (owed >= 1) {
+              owed -= 1;
+              const side = launchSideRef.current++ % 2 === 0 ? 0.6 : -0.6;
+              fx.emitLaunchSmoke(
+                cx + backX * 1.3 + pose.rx * side,
+                surfaceY,
+                cz + backZ * 1.3 + pose.rz * side,
+                carVx,
+                carVz,
+                spin
+              );
+            }
+            launchDebtRef.current.set(car.driverId, owed);
+          }
           // The locked tyre trails smoke for as long as it slides, laid along the road it covers.
           const lock = lockupMarkRef.current.get(car.driverId);
           if (lock && nowT < lock.until && activeSpeed > 0) {
@@ -1094,7 +1121,7 @@ export function RacingCarsRB22Instanced({
       drawnCar.quaternion.copy(quat);
 
       // Rubber laid by locked or sliding tyres.
-      layTyreMarks(car, carMat, surfaceY + 0.096, clock.elapsedTime, state.elapsedTime, visScale, cx, cz, pose.rx, pose.rz);
+      layTyreMarks(car, carMat, surfaceY + 0.096, clock.elapsedTime, state.elapsedTime, visScale, cx, cz, pose.rx, pose.rz, launchWindow);
 
       // Rear LED glow (rain light / harvest flash) as an additive flare sprite.
       const ledI = car.inPitLane

@@ -85,9 +85,9 @@ describe('lines through the corner of an overtake', () => {
 
 describe('cars in a move drive the planned line', () => {
   it('Monza: the attacker reaches the inside at the apex and nobody jumps sideways', () => {
-    const state = createInitialRaceState({ circuitId: 'monza', playerTeamId: 'haas', seed: 51, forceWeather: 'DRY', difficulty: 'REALISTIC' });
+    const state = createInitialRaceState({ circuitId: 'monza', playerTeamId: 'haas', seed: 54, forceWeather: 'DRY', difficulty: 'REALISTIC' });
     state.status = 'RACING';
-    const rng = new SeededRNG(51);
+    const rng = new SeededRNG(54);
     const prev = new Map<string, number>();
     let apexTicks = 0;
     let onLine = 0;

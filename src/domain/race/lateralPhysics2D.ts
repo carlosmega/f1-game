@@ -1,13 +1,13 @@
 import type { CarState, CircuitDefinition, PassStyle } from '../types';
 import { DUEL_CROSS_M, DUEL_ROOM_M, duelGeometry, duelLanes } from './duels';
 import { getSpeedProfile, type SpeedProfile } from './speedProfile';
+import { startMergeEase } from './startMerge';
 import { getSimTrack2D, sampleSimTrack2D, type SimTrack2D } from './simTrack2D';
 
 /** Visual car footprint constants matching track3d (CAR_SCALE = 0.76). */
 export const SIM_CAR_SCALE = 0.76;
 export const SIM_CAR_LENGTH_M = 5.5 * SIM_CAR_SCALE; // 4.18 m
 export const SIM_CAR_WIDTH_M = 2.0 * SIM_CAR_SCALE; // 1.52 m
-export const SIM_START_MERGE_M = 140;
 
 const pitInitialTimers = new WeakMap<CarState, number>();
 /** Cars closer than this along the track (centre to centre) count as side by side. */
@@ -353,8 +353,7 @@ function stepLateralSubstep(
     }
 
     const gridSide = initialGridLane2D(track, car.gridPosition);
-    const merge = clamp((car.totalProgress * L) / SIM_START_MERGE_M, 0, 1);
-    const mergeEase = merge * merge * (3 - 2 * merge);
+    const mergeEase = startMergeEase(track.startMerge, car.totalProgress * L);
     const baseLine = gridSide + (racingLineLane - gridSide) * mergeEase;
     bases[i] = baseLine;
     const cornerFade = Math.max(0.12, 1 - Math.abs(signedCurv * scaleRatio) * 32);

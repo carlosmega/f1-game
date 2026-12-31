@@ -12,7 +12,7 @@ import * as THREE from 'three';
  */
 
 const MAX_SPARKS = 480;
-const MAX_SMOKE = 150;
+const MAX_SMOKE = 340;
 
 interface Particle {
   active: boolean;
@@ -57,6 +57,8 @@ export interface IncidentEffectsHandle {
     carVx?: number,
     carVz?: number
   ) => void;
+  /** One puff of the smoke a spinning rear tyre throws up as the car leaves the grid. */
+  emitLaunchSmoke: (x: number, y: number, z: number, carVx: number, carVz: number, amount: number) => void;
   /** This frame's share of the white smoke streaming off a locked front wheel. */
   emitLockupSmoke: (x: number, y: number, z: number, carVx: number, carVz: number, dt: number) => void;
 }
@@ -200,6 +202,22 @@ export function IncidentEffects({
         p.size = (dark ? 0.42 : 0.34) + nextRand() * 0.35;
         p.density = 1;
       }
+    },
+    emitLaunchSmoke(x, y, z, carVx, carVz, amount) {
+      const p = smokeRef.current[smokeCursor.current % MAX_SMOKE];
+      smokeCursor.current++;
+      p.active = true;
+      p.x = x + (nextRand() - 0.5) * 0.3;
+      p.y = y + 0.08 + nextRand() * 0.12;
+      p.z = z + (nextRand() - 0.5) * 0.3;
+      // Thrown back off the tread, then it hangs over the grid slot while the car leaves.
+      p.vx = -carVx * 0.12 + (nextRand() - 0.5) * 1.1;
+      p.vy = 0.5 + nextRand() * 0.8;
+      p.vz = -carVz * 0.12 + (nextRand() - 0.5) * 1.1;
+      p.age = 0;
+      p.life = 0.7 + nextRand() * 0.7;
+      p.size = 0.3 + nextRand() * 0.3;
+      p.density = 0.2 + 0.3 * amount;
     },
     emitLockupSmoke(x, y, z, carVx, carVz, dt) {
       const pool = smokeRef.current;

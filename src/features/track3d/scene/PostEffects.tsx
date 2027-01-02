@@ -1,10 +1,11 @@
-import { Bloom, BrightnessContrast, EffectComposer, HueSaturation, N8AO, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { Bloom, EffectComposer, N8AO, ToneMapping, Vignette } from '@react-three/postprocessing';
 import { useFrame } from '@react-three/fiber';
 import { ToneMappingMode } from 'postprocessing';
 import { useEffect, useMemo, useRef } from 'react';
 import { renderHeadingRad } from '../geometry/renderHold';
 import { cameraCuts } from './cameraCuts';
 import { carAudioFeed } from './carAudioFeed';
+import { GradeEffect } from './GradeEffect';
 import { tvLens } from './tvLens';
 import { type BlurCar, MotionBlurEffect } from './MotionBlurEffect';
 
@@ -26,6 +27,8 @@ import { type BlurCar, MotionBlurEffect } from './MotionBlurEffect';
 export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; clean?: boolean }) {
   const blur = useMemo(() => new MotionBlurEffect(), []);
   useEffect(() => () => blur.dispose(), [blur]);
+  const grade = useMemo(() => new GradeEffect(), []);
+  useEffect(() => () => grade.dispose(), [grade]);
   const cutSeen = useRef(-1);
   const carsRef = useRef<BlurCar[]>([]);
 
@@ -73,10 +76,9 @@ export function PostEffects({ mode, clean = false }: { mode: 'full' | 'lite'; cl
         intensity={clean ? 0 : mode === 'full' ? 0.45 : 0.3}
       />
       <ToneMapping mode={ToneMappingMode.NEUTRAL} />
-      {/* The grade of a broadcast camera: a touch more contrast and colour than the neutral
-          curve leaves, so the picture does not look washed out in full sun. */}
-      <BrightnessContrast brightness={clean ? 0 : -0.012} contrast={clean ? 0 : 0.09} />
-      <HueSaturation saturation={clean ? 0 : 0.03} />
+      {/* A touch more contrast and colour than the neutral curve leaves, so the picture does not
+          look washed out in full sun. */}
+      {clean ? <></> : <primitive object={grade} dispose={null} />}
       <Vignette eskil={false} offset={0.3} darkness={clean ? 0 : 0.16} />
     </EffectComposer>
   );

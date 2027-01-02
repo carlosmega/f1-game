@@ -411,7 +411,8 @@ function stepLateralSubstep(
           want = clamp(other + away * DUEL_ROOM_M, 0.3 - maxPassLane, maxPassLane - 0.3);
         }
       }
-      urgencies[i] = 1.4;
+      // The car that attacks throws the wheel; the one that covers moves over more calmly.
+      urgencies[i] = cars[i].duel ? 1.6 : 1.4;
       committingPass = true;
       car.simSide = undefined;
     } else if (car.passTargetId && !car.incident) {
@@ -515,7 +516,9 @@ function stepLateralSubstep(
       else if (ds < -half) ds += L;
       if (ds < -1.2 || ds >= closestBlockerDs) continue;
       const closingMps = mySpeedMps - speeds[k];
-      const extraLook = closingMps > 0 ? Math.min(18, closingMps * 1.25) : 0;
+      // Braking late into a corner is a closing speed that is about to vanish: a car in a move
+      // does not swerve off its line for someone it will never reach.
+      const extraLook = closingMps > 0 ? Math.min(cars[i].duel ? 3 : 18, closingMps * 1.25) : 0;
       const pairOverlap = baseOverlap + extraLook * 0.45;
       const pairRamp = 4.2 + extraLook * 0.55;
       if (ds >= pairOverlap + pairRamp) continue;

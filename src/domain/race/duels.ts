@@ -14,6 +14,11 @@ import type { SimTrack2D } from './simTrack2D';
 const ATTACK_RANGE_M = 25;
 /** The attacker leaves the slipstream this far (world m) before the braking point. */
 const PULL_OUT_M = 135;
+/** ...and is across on its chosen line this much further on: one sharp move, not a long drift. */
+const SWERVE_M = 55;
+/** Stretch before pulling out in which a dummy is sold, and how far to the wrong side it goes. */
+const DUMMY_FROM_M = 245;
+const DUMMY_LANE_M = 1.15;
 /** Clear gap (world m) after which a completed move is over. */
 const CLEAR_GAP_M = 6.2;
 const MAX_DUEL_SEC = 16;
@@ -47,7 +52,7 @@ const SCRIPT: Record<PassStyle, { win: number[]; lose: number[]; deep?: number[]
   STRAIGHT_TOW: { win: [-2.5, -6.5, -9, -10], lose: [4.6, 8, 11, 13], tail: 60 },
   // Brakes later on the inside; when it fails, the outside car holds on and drives away.
   // The lunge that goes in too deep arrives a car's length ahead, runs wide and loses it again.
-  DIVEBOMB: { win: [2.2, -2.8, -6.5, -10], lose: [2.4, 2, 7, 13], deep: [0.4, -6.9, 1.8, 12], tail: 90 },
+  DIVEBOMB: { win: [3.3, -2.8, -6.5, -10], lose: [3.6, 1.8, 7, 13], deep: [3, -6.9, 1.8, 12], tail: 90 },
   // Side by side all the way round the outside.
   OUTSIDE: { win: [1.2, -1.2, -5, -10], lose: [1.8, 2.8, 8, 13], tail: 110 },
   // Lets the defender run deep, crosses behind and gets a better exit.
@@ -207,6 +212,18 @@ const smooth01 = (t: number) => {
 };
 
 /**
+ * The dummy: some drivers show a wheel on one side so that the car ahead looks there, and then
+ * go the other way. No draw: the gap the move started from decides who does it.
+ */
+export function dummyOffset(duel: DuelState, geo: DuelGeometry): number {
+  if (Math.floor(duel.startGapM * 10) % 5 > 1) return 0;
+  const from = Math.max(duel.startAtM, -DUMMY_FROM_M);
+  const u = (geo.at - from) / (-PULL_OUT_M - from);
+  if (!(u > 0 && u < 1)) return 0;
+  return -duel.side * DUMMY_LANE_M * Math.sin(Math.PI * u) ** 2;
+}
+
+/**
  * Lanes (world m, + right) both cars want during a move. `defender` is null while the car ahead
  * keeps to its own line. Through the corner the two lines are the ones drivers really take: the
  * car that owns the apex runs out to the exit kerb, and whoever is behind gives way to the
@@ -242,7 +259,9 @@ export function duelLanes(
   const insideOf = (lane: number) => (inSide > 0 ? Math.min(inLane, lane + DUEL_ROOM_M) : Math.max(inLane, lane - DUEL_ROOM_M));
 
   // In the slipstream, right behind the gearbox.
-  if (geo.at < -PULL_OUT_M && gapM > 6) return { attacker: defenderLane, defender: covering };
+  if (geo.at < -PULL_OUT_M && gapM > 6) {
+    return { attacker: clamp(defenderLane + dummyOffset(duel, geo), -max, max), defender: covering };
+  }
   // The move is done or given up: back to the racing line.
   if (geo.at > geo.apex && gapM > 6.5) {
     const crossing = duel.style === 'SWITCHBACK' && duel.win;
@@ -270,7 +289,7 @@ export function duelLanes(
   }
 
   // Inside line: next to the target first, then down to the apex.
-  const dive = clamp((geo.at + PULL_OUT_M) / PULL_OUT_M, 0, 1);
+  const dive = smooth01((geo.at + PULL_OUT_M) / SWERVE_M);
   const next = clamp(defenderLane + inSide * DUEL_ROOM_M, -max, max);
   // Too late on the brakes. Once the lunge has carried the attacker a length clear it cannot
   // hold the inside: it slides out towards the exit kerb and the other car turns in underneath.

@@ -443,7 +443,7 @@ export function BroadcastCameraAndAtmosphere({
         const rx = rPose.x + rPose.rx * rLane;
         const ry = rPose.y - rLane * Math.sin(rPose.bankAngle);
         const rz = rPose.z + rPose.rz * rLane;
-        duelMidOffset.set((rx - sx) * 0.42, (ry - sy) * 0.42, (rz - sz) * 0.42);
+        duelMidOffset.set((rx - sx) * 0.5, (ry - sy) * 0.5, (rz - sz) * 0.5);
         duelSepM = bestDistM;
         hasLiveDuel = true;
       }
@@ -725,7 +725,8 @@ export function BroadcastCameraAndAtmosphere({
         sy + 0.5 + duelMidOffset.y * shared,
         sz + duelMidOffset.z * shared + Math.cos(liveHeading) * lead + sway2D.y * frameM * 0.009
       );
-      trailAim(targetPos.x, targetPos.z, reach, frameM, cut);
+      // A fight is framed on both cars, so the operator cannot afford to trail one of them.
+      trailAim(targetPos.x, targetPos.z, reach, frameM * (1 - 0.7 * shared), cut);
     }
 
     // Frame-rate independent damping: the same response at 30, 60 or 120 fps
